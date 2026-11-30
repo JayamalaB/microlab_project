@@ -30,6 +30,7 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
   // ── Optional ──────────────────────────────────────────────
   final _emailController = TextEditingController();
   final _dobController = TextEditingController();
+  final _ageController = TextEditingController();
   String? _relation;
   final _healthController = TextEditingController();
   DateTime? _selectedDob;
@@ -47,7 +48,7 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
   final List<String> _genders = ['Male', 'Female', 'Other'];
   final List<String> _relations = [
     'Self', 'Spouse', 'Father', 'Mother',
-    'Son', 'Daughter', 'Brother', 'Sister', 'Other'
+    'Son', 'Daughter', 'Brother', 'Sister', 'Friend', 'Other'
   ];
 
   @override
@@ -81,6 +82,10 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
       _selectedDob = m.dob;
       _dobController.text = _formatDate(m.dob!);
       _calculatedAge = m.age;
+      if (_calculatedAge != null) _ageController.text = _calculatedAge.toString();
+    } else if (m.age != null) {
+      _calculatedAge = m.age;
+      _ageController.text = m.age.toString();
     }
   }
 
@@ -183,6 +188,20 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
 
   // ── Date picker ───────────────────────────────────────────
 
+  void _onAgeChanged(String val) {
+    final age = int.tryParse(val.trim());
+    if (age == null) return;
+    final now = DateTime.now();
+    // age 0 = infant born this year; use today's day+month, current year
+    final dobYear = age == 0 ? now.year : now.year - age;
+    final dob = DateTime(dobYear, now.month, now.day);
+    setState(() {
+      _selectedDob = dob;
+      _dobController.text = _formatDate(dob);
+      _calculatedAge = age;
+    });
+  }
+
   Future<void> _pickDate() async {
     final now = DateTime.now();
     final picked = await showDatePicker(
@@ -206,6 +225,7 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
         if (today.month < picked.month ||
             (today.month == picked.month && today.day < picked.day)) age--;
         _calculatedAge = age;
+        _ageController.text = age.toString();
       });
     }
   }
@@ -222,8 +242,8 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
       AppMessages.error(context, 'Please select a gender');
       return;
     }
-    if (_selectedDob == null) {
-      AppMessages.error(context, 'Please select a date of birth');
+    if (_selectedDob == null && _ageController.text.trim().isEmpty) {
+      AppMessages.error(context, 'Please enter a date of birth or age');
       return;
     }
 
@@ -324,6 +344,7 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
     _addressController.dispose();
     _emailController.dispose();
     _dobController.dispose();
+    _ageController.dispose();
     _healthController.dispose();
     _scrollController.dispose();
     super.dispose();
@@ -355,7 +376,7 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
         child: ListView(
           controller: _scrollController,
           keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-          padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.xl, CxSpace.gutter, 100),
+          padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 12, CxSpace.gutter, 100),
           children: [
             // ── Photo Picker ──────────────────────────────
             _PhotoPickerWidget(
@@ -366,10 +387,10 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
               onTap: _showImageSourceSheet,
             ),
 
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
 
             // ── Mandatory ─────────────────────────────────
-            _SectionHeader(label: 'Required Information'),
+            _SectionHeader(label: 'Required'),
             _FormCard(children: [
               _FieldLabel(label: 'Full Name', required: true),
               _AppTextField(
@@ -382,7 +403,7 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                     : null,
               ),
 
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               _FieldLabel(label: 'Mobile Number', required: true),
               _AppTextField(
                 controller: _mobileController,
@@ -401,22 +422,73 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                 },
               ),
 
-              const SizedBox(height: 16),
-              _FieldLabel(label: 'Gender', required: true),
+              const SizedBox(height: 12),
               Row(
-                children: List.generate(_genders.length, (i) => Expanded(
-                  child: Padding(
-                    padding: EdgeInsets.only(right: i < _genders.length - 1 ? 8 : 0),
-                    child: _GenderChip(
-                      label: _genders[i],
-                      selected: _gender == _genders[i],
-                      onTap: () => setState(() => _gender = _genders[i]),
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _FieldLabel(label: 'Gender', required: true),
+                        DropdownButtonFormField<String>(
+                          value: _gender,
+                          hint: const Text('Select', style: TextStyle(fontSize: 13, color: AppColors.textHint)),
+                          decoration: const InputDecoration(
+                            prefixIcon: Icon(Icons.wc_outlined, size: 18, color: AppColors.textHint),
+                            filled: true,
+                            fillColor: AppColors.white,
+                            border: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.border)),
+                            enabledBorder: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.border)),
+                            focusedBorder: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.brand, width: 1.5)),
+                            isDense: true,
+                            prefixIconConstraints: BoxConstraints(minWidth: 40, minHeight: 40),
+                            contentPadding: EdgeInsets.fromLTRB(0, 12, 10, 12),
+                          ),
+                          isDense: true,
+                          style: const TextStyle(fontSize: 13, color: AppColors.textPrimary),
+                          dropdownColor: AppColors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          items: _genders.map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
+                          onChanged: (v) => setState(() => _gender = v),
+                        ),
+                      ],
                     ),
                   ),
-                )),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const _FieldLabel(label: 'Relation'),
+                        DropdownButtonFormField<String>(
+                          value: _relation,
+                          hint: const Text('Select', style: TextStyle(fontSize: 13, color: AppColors.textHint)),
+                          decoration: const InputDecoration(
+                            prefixIcon: Icon(Icons.people_outline, size: 18, color: AppColors.textHint),
+                            filled: true,
+                            fillColor: AppColors.white,
+                            border: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.border)),
+                            enabledBorder: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.border)),
+                            focusedBorder: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.brand, width: 1.5)),
+                            isDense: true,
+                            prefixIconConstraints: BoxConstraints(minWidth: 40, minHeight: 40),
+                            contentPadding: EdgeInsets.fromLTRB(0, 12, 10, 12),
+                          ),
+                          isDense: true,
+                          style: const TextStyle(fontSize: 13, color: AppColors.textPrimary),
+                          dropdownColor: AppColors.white,
+                          borderRadius: BorderRadius.circular(12),
+                          items: _relations.map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
+                          onChanged: (v) => setState(() => _relation = v),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
 
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               _FieldLabel(label: 'City / Location', required: true),
               _AppTextField(
                 controller: _locationController,
@@ -428,70 +500,94 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                     : null,
               ),
 
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               _FieldLabel(label: 'Full Address', required: true),
               _AppTextField(
                 controller: _addressController,
                 hint: 'House no, Street, Area, Pincode',
                 icon: Icons.home_outlined,
+                minLines: 1,
                 maxLines: 3,
                 validator: (v) => (v == null || v.trim().isEmpty)
                     ? 'Address is required'
                     : null,
               ),
 
-              const SizedBox(height: 16),
-              _FieldLabel(label: 'Date of Birth', required: true),
-              Semantics(
-                button: true,
-                label: 'Date of birth',
-                value: _dobController.text,
-                child: Material(
-                color: AppColors.white,
-                shape: const RoundedRectangleBorder(
-                  borderRadius: CxRadius.mdAll,
-                  side: BorderSide(color: CxColors.border),
-                ),
-                clipBehavior: Clip.antiAlias,
-                child: InkWell(
-                onTap: _pickDate,
-                child: Container(
-                  height: CxSize.minTouch + 2,
-                  padding: const EdgeInsets.symmetric(horizontal: 14),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.cake_outlined,
-                          size: 18, color: AppColors.textHint),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          _dobController.text.isEmpty
-                              ? 'DD/MM/YYYY'
-                              : _dobController.text,
-                          style: TextStyle(
-                              fontSize: 14,
-                              color: _dobController.text.isEmpty
-                                  ? AppColors.textHint
-                                  : AppColors.textPrimary),
+              const SizedBox(height: 12),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(
+                    flex: 3,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        _FieldLabel(label: 'DOB', required: true),
+                        Semantics(
+                          button: true,
+                          label: 'Date of birth',
+                          value: _dobController.text,
+                          child: Material(
+                            color: AppColors.white,
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: CxRadius.mdAll,
+                              side: BorderSide(color: CxColors.border),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              onTap: _pickDate,
+                              child: Container(
+                                height: 44,
+                                padding: const EdgeInsets.symmetric(horizontal: 12),
+                                child: Row(
+                                  children: [
+                                    const Icon(Icons.cake_outlined, size: 18, color: AppColors.textHint),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        _dobController.text.isEmpty ? 'DD/MM/YYYY' : _dobController.text,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: _dobController.text.isEmpty ? AppColors.textHint : AppColors.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                    const Icon(Icons.calendar_month_outlined, size: 18, color: CxColors.brand),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
                         ),
-                      ),
-                      if (_calculatedAge != null)
-                        CxChip(label: '${_calculatedAge ?? 0} yrs', tone: CxTone.brand),
-                      const SizedBox(width: 8),
-                      const Icon(Icons.calendar_month_outlined,
-                          size: 20, color: CxColors.brand),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-                ),
-                ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const _FieldLabel(label: 'Age'),
+                        _AppTextField(
+                          controller: _ageController,
+                          hint: 'e.g. 25',
+                          icon: Icons.numbers_outlined,
+                          keyboardType: TextInputType.number,
+                          inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                          onChanged: _onAgeChanged,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ),
             ]),
 
             const SizedBox(height: 16),
 
             // ── Optional ──────────────────────────────────
-            _SectionHeader(label: 'Optional Information'),
+            _SectionHeader(label: 'Optional'),
             _FormCard(children: [
               _FieldLabel(label: 'Email Address'),
               _AppTextField(
@@ -509,61 +605,25 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                 },
               ),
 
-              const SizedBox(height: 16),
-              _FieldLabel(label: 'Relation'),
-              DropdownButtonFormField<String>(
-                value: _relation,
-                hint: const Text('Select relation',
-                    style: TextStyle(
-                        fontSize: 14, color: AppColors.textHint)),
-                decoration: const InputDecoration(
-                  prefixIcon: Icon(Icons.people_outline,
-                      size: 18, color: AppColors.textHint),
-                  filled: true,
-                  fillColor: AppColors.white,
-                  border: OutlineInputBorder(
-                    borderRadius: CxRadius.mdAll,
-                    borderSide: BorderSide(color: CxColors.border),
-                  ),
-                  enabledBorder: OutlineInputBorder(
-                    borderRadius: CxRadius.mdAll,
-                    borderSide: BorderSide(color: CxColors.border),
-                  ),
-                  focusedBorder: OutlineInputBorder(
-                    borderRadius: CxRadius.mdAll,
-                    borderSide: BorderSide(
-                        color: CxColors.brand, width: 1.5),
-                  ),
-                  contentPadding: EdgeInsets.symmetric(vertical: 15),
-                ),
-                style: const TextStyle(
-                    fontSize: 14, color: AppColors.textPrimary),
-                dropdownColor: AppColors.white,
-                borderRadius: BorderRadius.circular(12),
-                items: _relations
-                    .map((r) => DropdownMenuItem(value: r, child: Text(r)))
-                    .toList(),
-                onChanged: (v) => setState(() => _relation = v),
-              ),
-
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               _FieldLabel(label: 'Health Condition / Notes'),
               _AppTextField(
                 controller: _healthController,
                 hint: 'e.g. Diabetes, Hypertension, Thyroid…',
                 icon: Icons.medical_information_outlined,
-                maxLines: 2,
+                minLines: 1,
+                maxLines: 3,
               ),
             ]),
 
-            const SizedBox(height: 24),
+            const SizedBox(height: 12),
           ],
         ),
       ),
 
       bottomNavigationBar: Container(
         padding: EdgeInsets.fromLTRB(
-            CxSpace.gutter, CxSpace.md, CxSpace.gutter, MediaQuery.of(context).padding.bottom + CxSpace.md),
+            CxSpace.gutter, 10, CxSpace.gutter, MediaQuery.of(context).padding.bottom + 10),
         decoration: const BoxDecoration(
           color: AppColors.white,
           border: Border(top: BorderSide(color: CxColors.border)),
@@ -608,8 +668,8 @@ class _PhotoPickerWidget extends StatelessWidget {
               children: [
                 // Avatar circle
                 Container(
-                  width: 100,
-                  height: 100,
+                  width: 80,
+                  height: 80,
                   decoration: BoxDecoration(
                     color: AppColors.brandGreenSurface,
                     shape: BoxShape.circle,
@@ -627,8 +687,8 @@ class _PhotoPickerWidget extends StatelessWidget {
 
                 // Camera badge
                 Container(
-                  width: 32,
-                  height: 32,
+                  width: 28,
+                  height: 28,
                   decoration: BoxDecoration(
                     color: AppColors.brandGreen,
                     shape: BoxShape.circle,
@@ -652,7 +712,7 @@ class _PhotoPickerWidget extends StatelessWidget {
             ),
           ),
 
-          const SizedBox(height: 10),
+          const SizedBox(height: 6),
 
           // Label
           Text(
@@ -694,11 +754,11 @@ class _PhotoPickerWidget extends StatelessWidget {
   Widget _buildImage() {
     final bytes = imageBytes ?? existingBytes;
     if (bytes != null && bytes.isNotEmpty) {
-      return Image.memory(bytes, fit: BoxFit.cover, width: 100, height: 100,
+      return Image.memory(bytes, fit: BoxFit.cover, width: 80, height: 80,
           errorBuilder: (_, __, ___) => _placeholder());
     }
     if (existingPhotoUrl != null && existingPhotoUrl!.isNotEmpty) {
-      return Image.network(existingPhotoUrl!, fit: BoxFit.cover, width: 100, height: 100,
+      return Image.network(existingPhotoUrl!, fit: BoxFit.cover, width: 80, height: 80,
           errorBuilder: (_, __, ___) => _placeholder());
     }
     return _placeholder();
@@ -706,7 +766,7 @@ class _PhotoPickerWidget extends StatelessWidget {
 
   Widget _placeholder() {
     return const Center(
-      child: Icon(Icons.person_outline, size: 42, color: AppColors.brandGreen),
+      child: Icon(Icons.person_outline, size: 34, color: AppColors.brandGreen),
     );
   }
 }
@@ -783,8 +843,13 @@ class _SectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(bottom: CxSpace.sm, left: 2),
-        child: Text(label, style: CxText.sectionTitle),
+        padding: const EdgeInsets.only(bottom: 6, left: 2),
+        child: Text(label.toUpperCase(),
+            style: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                letterSpacing: 0.6,
+                color: CxColors.textSecondary)),
       );
 }
 
@@ -794,7 +859,7 @@ class _FormCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(CxSpace.lg),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: AppColors.white,
           borderRadius: CxRadius.lgAll,
@@ -813,7 +878,7 @@ class _FieldLabel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(bottom: 6),
+        padding: const EdgeInsets.only(bottom: 4),
         child: RichText(
           text: TextSpan(
             text: label,
@@ -837,9 +902,11 @@ class _AppTextField extends StatelessWidget {
   final TextInputType keyboardType;
   final int? maxLength;
   final int maxLines;
+  final int? minLines;
   final List<TextInputFormatter>? inputFormatters;
   final String? Function(String?)? validator;
   final String? prefix;
+  final void Function(String)? onChanged;
 
   const _AppTextField({
     required this.controller,
@@ -848,9 +915,11 @@ class _AppTextField extends StatelessWidget {
     this.keyboardType = TextInputType.text,
     this.maxLength,
     this.maxLines = 1,
+    this.minLines,
     this.inputFormatters,
     this.validator,
     this.prefix,
+    this.onChanged,
   });
 
   @override
@@ -859,14 +928,17 @@ class _AppTextField extends StatelessWidget {
         keyboardType: keyboardType,
         maxLength: maxLength,
         maxLines: maxLines,
+        minLines: minLines,
         inputFormatters: inputFormatters,
         validator: validator,
+        onChanged: onChanged,
         style: const TextStyle(fontSize: 14, color: AppColors.textPrimary),
         decoration: InputDecoration(
           hintText: hint,
           hintStyle:
               const TextStyle(fontSize: 14, color: AppColors.textHint),
           prefixIcon: Icon(icon, size: 18, color: AppColors.textHint),
+          prefixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 40),
           prefixText: prefix,
           isDense: true,
           prefixStyle: const TextStyle(
@@ -901,58 +973,7 @@ class _AppTextField extends StatelessWidget {
             borderSide:
                 BorderSide(color: CxColors.error, width: 1.5),
           ),
-          contentPadding: EdgeInsets.symmetric(
-              vertical: maxLines > 1 ? 14 : 15, horizontal: 14),
-        ),
-      );
-}
-
-class _GenderChip extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-  const _GenderChip(
-      {required this.label, required this.selected, required this.onTap});
-
-  @override
-  Widget build(BuildContext context) => Semantics(
-        button: true,
-        selected: selected,
-        label: 'Gender $label',
-        excludeSemantics: true,
-        child: GestureDetector(
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          height: CxSize.minTouch,
-          decoration: BoxDecoration(
-            color: selected ? CxColors.brand : AppColors.white,
-            borderRadius: CxRadius.mdAll,
-            border: Border.all(
-                color: selected ? CxColors.brand : CxColors.border,
-                width: selected ? 1.5 : 1),
-          ),
-          alignment: Alignment.center,
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (selected) ...[
-                const Icon(Icons.check_rounded, size: 16, color: Colors.white),
-                const SizedBox(width: 4),
-              ],
-              Flexible(
-                child: Text(
-                  label,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                      color: selected ? Colors.white : AppColors.textSecondary),
-                ),
-              ),
-            ],
-          ),
-        ),
+          contentPadding: const EdgeInsets.fromLTRB(0, 12, 12, 12),
         ),
       );
 }

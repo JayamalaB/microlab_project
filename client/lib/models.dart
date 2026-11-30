@@ -224,6 +224,61 @@ class BranchModel {
       );
 }
 
+// ─── Address Model ────────────────────────────────────────────────────────────
+
+class AddressModel {
+  final int id;
+  final String label;
+  final String fullAddress;
+  final String? pincode;
+  final String? city;
+  final double? lat;
+  final double? lng;
+  final bool isDefault;
+
+  const AddressModel({
+    required this.id,
+    required this.label,
+    required this.fullAddress,
+    this.pincode,
+    this.city,
+    this.lat,
+    this.lng,
+    this.isDefault = false,
+  });
+
+  factory AddressModel.fromJson(Map<String, dynamic> j) => AddressModel(
+        id:          j['address_id'] as int,
+        label:       j['label']?.toString() ?? 'Home',
+        fullAddress: j['full_address']?.toString() ?? '',
+        pincode:     j['pincode']?.toString(),
+        city:        j['city']?.toString(),
+        // DECIMAL columns come back as text ("11.00890000") — parse either.
+        lat:         double.tryParse(j['lat']?.toString() ?? ''),
+        lng:         double.tryParse(j['lng']?.toString() ?? ''),
+        isDefault:   j['is_default'] == 1 || j['is_default'] == true || j['is_default'] == '1',
+      );
+
+  AddressModel copyWith({
+    String? label,
+    String? fullAddress,
+    String? pincode,
+    String? city,
+    double? lat,
+    double? lng,
+    bool? isDefault,
+  }) => AddressModel(
+        id: id,
+        label: label ?? this.label,
+        fullAddress: fullAddress ?? this.fullAddress,
+        pincode: pincode ?? this.pincode,
+        city: city ?? this.city,
+        lat: lat ?? this.lat,
+        lng: lng ?? this.lng,
+        isDefault: isDefault ?? this.isDefault,
+      );
+}
+
 // ─── Booking Model ────────────────────────────────────────────────────────────
 
 class BookingModel {
@@ -285,7 +340,8 @@ class BookingModel {
   // bill yet (shown as "Collected on the spot"); 'applied' = in the bill,
   // from the technician's arrival.
   final String? serviceChargeStatus;
-  final double? serviceChargeKm; // km up & down the service charge was picked for
+  final double? serviceChargeKm;
+  final bool hasReport;
 
   BookingModel({
     required this.id,
@@ -341,6 +397,7 @@ class BookingModel {
     this.serviceChargeProductName,
     this.serviceChargeStatus,
     this.serviceChargeKm,
+    this.hasReport = false,
   });
 
   // Service charge not in the bill yet — collected by the technician on the spot.
@@ -380,7 +437,7 @@ class BookingDraft {
     this.selectedBranch,
   }) : cart = cart ?? [];
 
-  bool get isEmpty => cart.isEmpty && address == null && pincode == null;
+  bool get isEmpty => cart.isEmpty && address == null && pincode == null && !modeChosen;
 }
 
 // ─── Time Slot ────────────────────────────────────────────────────────────────

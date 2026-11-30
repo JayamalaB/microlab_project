@@ -35,8 +35,9 @@
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>MicroLab uses your location to find your nearest branch and calculate the Home Collection service charge.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>MicroLab needs microphone access so you can speak your questions to the support assistant.
-</string>
+	<string>MicroLab needs microphone access so you can search for tests by voice and speak your questions to the support assistant.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>MicroLab uses speech recognition to convert your voice into a test search.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>MicroLab needs permission to save photos.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

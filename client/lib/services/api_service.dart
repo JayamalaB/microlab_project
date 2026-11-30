@@ -127,6 +127,21 @@ class ApiService {
         .timeout(const Duration(seconds: 15));
   }
 
+  static Future<bool> deleteAccount(String token) async {
+    try {
+      final res = await http
+          .delete(
+            Uri.parse('$baseUrl/api/auth/account'),
+            headers: {'Authorization': 'Bearer $token'},
+          )
+          .timeout(const Duration(seconds: 15));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      return data['success'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<void> saveToken(String token) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString('auth_token', token);
@@ -922,6 +937,100 @@ class ApiService {
     }
   }
 
+  /// Technician profile: saves name + email (PUT /api/technicians/profile).
+  static Future<Map<String, dynamic>> updateTechnicianProfile({
+    required String name,
+    required String email,
+  }) async {
+    final token = await getToken();
+    if (token == null) return {'success': false, 'message': 'Not logged in'};
+    try {
+      final res = await _client.put(
+        Uri.parse('$baseUrl/api/technicians/profile'),
+        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        body: jsonEncode({'name': name, 'email': email}),
+      ).timeout(const Duration(seconds: 15));
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('[updateTechnicianProfile] ERROR: $e');
+      return {'success': false, 'message': 'Network error'};
+    }
+  }
+
+  /// Technician's own profile photo. Returns {success, tech_photo (URL)}.
+  static Future<Map<String, dynamic>> uploadTechnicianPhoto(Uint8List bytes, String filename) async {
+    final token = await getToken();
+    if (token == null) return {'success': false, 'message': 'Not logged in'};
+    try {
+      final req = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/technicians/profile/photo'))
+        ..headers['Authorization'] = 'Bearer $token'
+        ..files.add(http.MultipartFile.fromBytes('photo', bytes,
+            filename: filename, contentType: MediaType('image', 'jpeg')));
+      final streamed = await _client.send(req).timeout(const Duration(seconds: 30));
+      final res = await http.Response.fromStream(streamed).timeout(const Duration(seconds: 15));
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('[uploadTechnicianPhoto] ERROR: $e');
+      return {'success': false, 'message': 'Network error'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> removeTechnicianPhoto() async {
+    final token = await getToken();
+    if (token == null) return {'success': false, 'message': 'Not logged in'};
+    try {
+      final res = await _client.delete(
+        Uri.parse('$baseUrl/api/technicians/profile/photo'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 15));
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('[removeTechnicianPhoto] ERROR: $e');
+      return {'success': false, 'message': 'Network error'};
+    }
+  }
+
+  /// The technician's own free times for the next few days, to reschedule an
+  /// accepted job: [{date: 'YYYY-MM-DD', slots: [{available_slot_id, time, label}]}].
+  static Future<Map<String, dynamic>> getTechnicianRescheduleSlots() async {
+    final token = await getToken();
+    if (token == null) return {'success': false, 'message': 'Not logged in'};
+    try {
+      final res = await _client.get(
+        Uri.parse('$baseUrl/api/technicians/reschedule-slots'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 15));
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('[getTechnicianRescheduleSlots] ERROR: $e');
+      return {'success': false, 'message': 'Network error'};
+    }
+  }
+
+  /// Technician moves an accepted (not yet started) job to one of their own
+  /// free times and keeps it. Returns {success, message, new_date, new_slot}.
+  static Future<Map<String, dynamic>> rescheduleAssignedBooking({
+    required int bookingId,
+    required int availableSlotId,
+  }) async {
+    final token = await getToken();
+    if (token == null) return {'success': false, 'message': 'Not logged in'};
+    try {
+      final res = await _client.post(
+        Uri.parse('$baseUrl/api/technicians/reschedule-booking'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({'bookingId': bookingId, 'availableSlotId': availableSlotId}),
+      ).timeout(const Duration(seconds: 15));
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('[rescheduleAssignedBooking] ERROR: $e');
+      return {'success': false, 'message': 'Network error'};
+    }
+  }
+
   // Returns [{patientId, patientName, patientMobile}] for additional patients linked to a booking
   // Returns {payment_status, amount_paid, amount_due, total_amount, items_total}
   // for a booking — used by the technician detail screen to get fresh payment
@@ -1153,13 +1262,14 @@ class ApiService {
       if (body['success'] == true && body['booking'] != null) {
         final b = body['booking'] as Map<String, dynamic>;
         return {
-          'collection_status':   b['collection_status'],
-          'tech_name':           b['tech_name'],
-          'tech_mobile':         b['tech_mobile'],
-          'tech_photo':          b['tech_photo'],
-          'technician_id':       b['technician_id'],
-          'collection_latitude': b['collection_latitude'],
+          'collection_status':    b['collection_status'],
+          'tech_name':            b['tech_name'],
+          'tech_mobile':          b['tech_mobile'],
+          'tech_photo':           b['tech_photo'],
+          'technician_id':        b['technician_id'],
+          'collection_latitude':  b['collection_latitude'],
           'collection_longitude': b['collection_longitude'],
+          'has_report':           ((b['asmx_report_count'] as num?) ?? 0) > 0,
         };
       }
     } catch (_) {}
@@ -1609,6 +1719,79 @@ class ApiService {
       if (data['success'] == true) return data;
     } catch (_) {}
     return null;
+  }
+
+  // ─── Saved Addresses ────────────────────────────────────────────────────────
+
+  static Future<List<AddressModel>> getAddresses() async {
+    try {
+      final token = await getToken();
+      final res = await _client.get(
+        Uri.parse('$baseUrl/api/addresses'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 10));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (data['success'] == true) {
+        return (data['addresses'] as List)
+            .map((j) => AddressModel.fromJson(j as Map<String, dynamic>))
+            .toList();
+      }
+    } catch (_) {}
+    return [];
+  }
+
+  static Future<int?> addAddress(Map<String, dynamic> body) async {
+    try {
+      final token = await getToken();
+      final res = await _client.post(
+        Uri.parse('$baseUrl/api/addresses'),
+        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      ).timeout(const Duration(seconds: 10));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (data['success'] == true) return data['addressId'] as int?;
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<bool> updateAddress(int id, Map<String, dynamic> body) async {
+    try {
+      final token = await getToken();
+      final res = await _client.put(
+        Uri.parse('$baseUrl/api/addresses/$id'),
+        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        body: jsonEncode(body),
+      ).timeout(const Duration(seconds: 10));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      return data['success'] == true;
+    } catch (_) {}
+    return false;
+  }
+
+  static Future<bool> deleteAddress(int id) async {
+    try {
+      final token = await getToken();
+      final res = await _client.delete(
+        Uri.parse('$baseUrl/api/addresses/$id'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 10));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      return data['success'] == true;
+    } catch (_) {}
+    return false;
+  }
+
+  static Future<bool> setDefaultAddress(int id) async {
+    try {
+      final token = await getToken();
+      final res = await _client.put(
+        Uri.parse('$baseUrl/api/addresses/$id/default'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 10));
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      return data['success'] == true;
+    } catch (_) {}
+    return false;
   }
 }
 

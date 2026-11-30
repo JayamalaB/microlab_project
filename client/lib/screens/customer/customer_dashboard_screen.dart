@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
@@ -13,6 +14,7 @@ import 'package:microlab/services/api_service.dart';
 import 'package:microlab/services/notification_service.dart';
 import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/geocode.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
 import '../shared/location_picker_screen.dart';
 import 'customer_home_screen.dart';
@@ -58,6 +60,11 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   final TextEditingController _searchController = TextEditingController();
   final ScrollController _scrollController = ScrollController();
 
+  // ── Voice search ──────────────────────────────────────────
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _speechAvailable = false;
+  bool _isListening = false;
+
   // ── Collection mode ───────────────────────────────────────
   String _mode = 'Home Collection'; // or 'Lab Test'
   bool _modeChosen = false;         // true once user explicitly taps a mode
@@ -71,6 +78,12 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   double? _lng;
   // Silently auto-detected from pincode — patient never sees or selects this.
   BranchModel? _selectedBranch;
+  // Saved address in use (ticked in the location sheet), and whether it was
+  // put in automatically on open — that one is confirmed at Proceed.
+  AddressModel? _savedAddressInUse;
+  bool _addressAutoApplied = false;
+  bool _addressConfirmed   = false;
+  bool _pointLookup        = false; // finding a saved address's map point
   bool _branchDetecting = false;
   int  _branchLookupId  = 0;
   // Real patientId from auth session — falls back to 1 if socket not yet connected
@@ -117,6 +130,13 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     _loadTests();
     _loadCategories();
     NotificationService.instance.loadCustomerToken();
+    _speech.initialize(onStatus: (s) {
+      if (s == 'done' || s == 'notListening') {
+        if (mounted) setState(() => _isListening = false);
+      }
+    }).then((ok) {
+      if (mounted) setState(() => _speechAvailable = ok);
+    });
     final draft = widget.initialDraft;
     if (draft != null && !draft.isEmpty) {
       _cart.addAll(draft.cart);
@@ -131,6 +151,22 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     } else if (widget.initialCartTests.isNotEmpty) {
       _cart.addAll(widget.initialCartTests);
     }
+    // Seed address from member profile if no draft address was restored.
+    if (_address == null || _address!.isEmpty) {
+      final memberAddr = widget.member.address;
+      final memberCity = widget.member.location;
+      if (memberAddr.isNotEmpty) {
+        _address = memberAddr;
+        if (memberCity.isNotEmpty) _city = memberCity;
+        final pinMatch = RegExp(r'\b(\d{6})\b').firstMatch(memberAddr);
+        if (pinMatch != null) _pincode = pinMatch.group(1);
+      }
+    }
+    // Still no location for a home collection: use the customer's saved
+    // address (Default first) — confirmed when they tap Proceed.
+    if ((_address == null || _address!.isEmpty) && _mode == 'Home Collection') {
+      _useSavedAddressOnOpen();
+    }
     _searchController.addListener(() {
       if (_searchController.text == _searchQuery) return;
       setState(() => _searchQuery = _searchController.text);
@@ -138,6 +174,40 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       _searchDebounce?.cancel();
       _searchDebounce = Timer(const Duration(milliseconds: 400), _loadTests);
     });
+  }
+
+  Future<void> _toggleVoiceSearch() async {
+    if (!_speechAvailable) {
+      AppMessages.error(context, 'Voice search is not available on this device.');
+      return;
+    }
+    if (_isListening) {
+      await _speech.stop();
+      setState(() => _isListening = false);
+      return;
+    }
+    setState(() => _isListening = true);
+    await _speech.listen(
+      onResult: (result) {
+        final words = result.recognizedWords;
+        if (words.isNotEmpty) {
+          _searchController.text = words;
+          _searchController.selection = TextSelection.fromPosition(
+            TextPosition(offset: words.length),
+          );
+        }
+        if (result.finalResult) {
+          setState(() => _isListening = false);
+          _loadTests();
+        }
+      },
+      listenOptions: stt.SpeechListenOptions(
+        listenFor: const Duration(seconds: 10),
+        pauseFor: const Duration(seconds: 3),
+        localeId: 'en_IN',
+        cancelOnError: true,
+      ),
+    );
   }
 
   // First page for the current search + filters (also pull-to-refresh).
@@ -237,7 +307,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => _PrescriptionUploadSheet(member: widget.member),
+      builder: (_) => PrescriptionUploadSheet(member: widget.member),
     );
   }
 
@@ -355,12 +425,112 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     }
   }
 
+  // ── Saved address on open ────────────────────────────────
+  Future<void> _useSavedAddressOnOpen() async {
+    final list = await ApiService.getAddresses();
+    if (!mounted || list.isEmpty) return;
+    // The customer may have set a location while this was loading.
+    if ((_address?.isNotEmpty ?? false) || _mode != 'Home Collection') return;
+    final addr = list.firstWhere((a) => a.isDefault, orElse: () => list.first);
+    debugPrint('\n🏠 [SAVED ADDRESS] using "${addr.label}" (default=${addr.isDefault}) — confirm at Proceed');
+    _applySavedAddress(addr);
+    setState(() { _addressAutoApplied = true; _addressConfirmed = false; });
+  }
+
+  // Same as tapping a saved address in the location sheet.
+  void _applySavedAddress(AddressModel addr) {
+    final pin = (addr.pincode ?? '').trim();
+    setState(() {
+      _savedAddressInUse = addr;
+      _address = addr.fullAddress;
+      if (addr.city != null && addr.city!.isNotEmpty) _city = addr.city;
+      // Its own point only — never one left over from an earlier choice.
+      _lat = addr.lat;
+      _lng = addr.lng;
+      _pincode = pin.isNotEmpty ? pin : null;
+      _selectedBranch = null;
+    });
+    if (pin.length == 6) {
+      _autoDetectBranch(pin, place: _city);
+    } else {
+      _tryExtractPincodeFromAddress(addr.fullAddress);
+    }
+    _fillMissingPoint(addr);
+  }
+
+  // A saved address with no map point (saved before the point was
+  // collected): find it from the address / pincode, use it, and save it
+  // back so this happens once. Home Collection needs the point to price
+  // the service charge and to book.
+  Future<void> _fillMissingPoint(AddressModel addr) async {
+    if (addr.lat != null && addr.lng != null) return;
+    setState(() => _pointLookup = true);
+    final p = await geocodeAddress(address: addr.fullAddress, pincode: addr.pincode, city: addr.city);
+    if (!mounted) return;
+    setState(() => _pointLookup = false);
+    if (p == null) {
+      debugPrint('🗺  [SAVED ADDRESS] no map point found for "${addr.label}"');
+      return;
+    }
+    // The customer moved on to another location meanwhile.
+    if (_savedAddressInUse?.id != addr.id) return;
+    debugPrint('🗺  [SAVED ADDRESS] map point found for "${addr.label}" — saved back');
+    setState(() {
+      _lat = p.lat;
+      _lng = p.lng;
+      _savedAddressInUse = addr.copyWith(lat: p.lat, lng: p.lng);
+    });
+    ApiService.updateAddress(addr.id, {
+      'label':        addr.label,
+      'full_address': addr.fullAddress,
+      if (addr.pincode != null) 'pincode': addr.pincode,
+      if (addr.city != null) 'city': addr.city,
+      'lat':          p.lat,
+      'lng':          p.lng,
+      'is_default':   addr.isDefault,
+    });
+  }
+
+  // Proceed with an address that was put in automatically: ask first.
+  void _confirmAddressThenCheckout() {
+    final addr = _savedAddressInUse;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => _AddressConfirmSheet(
+        label:     addr?.label ?? 'Address',
+        isDefault: addr?.isDefault ?? false,
+        address:   _address ?? '',
+        cityPin:   [if (_city?.isNotEmpty ?? false) _city!, if (_pincode?.isNotEmpty ?? false) _pincode!].join(' · '),
+        onConfirm: () {
+          Navigator.pop(sheetCtx);
+          setState(() => _addressConfirmed = true);
+          _navigateToCheckout();
+        },
+        onChange: () {
+          Navigator.pop(sheetCtx);
+          _showLocationSheet();
+        },
+      ),
+    );
+  }
+
   void _showLocationSheet() {
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => _LocationSheet(
+        selectedSavedAddressId: _savedAddressInUse?.id,
+        onSavedAddressPicked: (a) {
+          setState(() {
+            _savedAddressInUse = a;
+            // The sheet sends the address's own point next (when it has one).
+            _lat = null;
+            _lng = null;
+          });
+          _fillMissingPoint(a);
+        },
         mode: _mode,
         modes: _modes,
         branches: _branches,
@@ -420,7 +590,11 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
         // GPS / manual address — try to extract pincode from the address string.
         onAddressChanged: (a) {
           debugPrint('\n🏠 [ADDRESS SET] "$a"');
-          setState(() => _address = a);
+          setState(() {
+            _address = a;
+            // GPS / typed address: no saved address in use any more.
+            if (a != _savedAddressInUse?.fullAddress) _savedAddressInUse = null;
+          });
           if (a != null && a.isNotEmpty &&
               _pincode == null && _mode == 'Home Collection') {
             debugPrint('   → no pincode yet — scanning address for 6-digit code');
@@ -432,7 +606,11 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
           setState(() { _lat = lat; _lng = lng; });
         },
       ),
-    );
+    ).whenComplete(() {
+      // The customer has looked at the location and closed the sheet with
+      // one set — no need to ask again at Proceed.
+      if (mounted && (_address?.isNotEmpty ?? false)) _addressConfirmed = true;
+    });
   }
 
   // Recommended packages for whatever's in the cart right now, mapped to the
@@ -469,6 +647,23 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   }
 
   void _navigateToCheckout() {
+    // Home Collection needs the address's point on the map (service charge,
+    // booking) — say so here, not at Confirm Booking.
+    if (_mode == 'Home Collection' && (_lat == null || _lng == null)) {
+      if (_pointLookup) {
+        AppMessages.info(context, 'Finding your address on the map... please wait a moment');
+        return;
+      }
+      AppMessages.error(context, 'We couldn\'t place this address on the map — please choose your location');
+      _showLocationSheet();
+      return;
+    }
+    // Saved address put in automatically on open: confirm it once first.
+    if (_mode == 'Home Collection' && _addressAutoApplied && !_addressConfirmed &&
+        (_address?.isNotEmpty ?? false)) {
+      _confirmAddressThenCheckout();
+      return;
+    }
     // Guard: branch detection still in flight — don't proceed with null branchId
     if (_branchDetecting && _mode == 'Home Collection') {
       debugPrint('🛑 [CHECKOUT BLOCKED] branch detection still running — showing wait message');
@@ -515,6 +710,9 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
               _lat            = null;
               _lng            = null;
               _selectedBranch = null;
+              _savedAddressInUse  = null;
+              _addressAutoApplied = false;
+              _addressConfirmed   = false;
             });
           },
         ),
@@ -579,75 +777,87 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   Widget _buildCartBar(BuildContext context) {
     final bottomPad = MediaQuery.of(context).padding.bottom;
 
-    final pill = Container(
-      padding: const EdgeInsets.fromLTRB(CxSpace.md, 10, 10, 10),
-      decoration: BoxDecoration(
-        color: CxColors.brand,
-        borderRadius: CxRadius.lgAll,
-        boxShadow: [
-          BoxShadow(
-            color: CxColors.brand.withValues(alpha: 0.30),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
-          ),
-        ],
-      ),
-      child: Row(
-        children: [
-          Container(
-            width: 38, height: 38,
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.18),
-              borderRadius: CxRadius.mdAll,
+    // One-line cart bar (~50px): bag + count, "7 items · ₹7,190", View Cart.
+    // Tapping anywhere on it opens the cart.
+    final count = _cart.length;
+    final pill = Material(
+      color: CxColors.brand,
+      borderRadius: CxRadius.lgAll,
+      elevation: 0,
+      shadowColor: Colors.transparent,
+      child: Ink(
+        decoration: BoxDecoration(
+          borderRadius: CxRadius.lgAll,
+          boxShadow: [
+            BoxShadow(
+              color: CxColors.brand.withValues(alpha: 0.30),
+              blurRadius: 12,
+              offset: const Offset(0, 3),
             ),
-            child: Stack(alignment: Alignment.center, children: [
-              const Icon(Icons.shopping_bag_outlined, color: Colors.white, size: 20),
-              Positioned(
-                right: 2, top: 2,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 4),
-                  constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
-                  decoration: const BoxDecoration(color: Colors.white, borderRadius: CxRadius.pill),
-                  child: Text('${_cart.length}',
-                      textAlign: TextAlign.center,
-                      style: const TextStyle(
-                          color: CxColors.brand, fontSize: 11, fontWeight: FontWeight.w700)),
-                ),
-              ),
-            ]),
-          ),
-          const SizedBox(width: CxSpace.md),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
+          ],
+        ),
+        child: InkWell(
+          borderRadius: CxRadius.lgAll,
+          onTap: _showCart,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(10, 7, 7, 7),
+            child: Row(
               children: [
-                Text('₹${_cartTotal.toInt()} total',
-                    style: const TextStyle(
-                        color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700)),
-                Text('${_cart.length} item${_cart.length > 1 ? 's' : ''} added',
-                    style: TextStyle(
-                        color: Colors.white.withValues(alpha: 0.85), fontSize: 12)),
+                // Bag with item count
+                SizedBox(
+                  width: 30, height: 30,
+                  child: Stack(clipBehavior: Clip.none, alignment: Alignment.center, children: [
+                    const Icon(Icons.shopping_bag_outlined, color: Colors.white, size: 22),
+                    Positioned(
+                      right: -4, top: -3,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                        decoration: const BoxDecoration(color: Colors.white, borderRadius: CxRadius.pill),
+                        child: Text('$count',
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                                color: CxColors.brand, fontSize: 10.5, fontWeight: FontWeight.w800)),
+                      ),
+                    ),
+                  ]),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text.rich(
+                    TextSpan(children: [
+                      TextSpan(
+                        text: '$count item${count == 1 ? '' : 's'}  ·  ',
+                        style: TextStyle(color: Colors.white.withValues(alpha: 0.9), fontSize: 13),
+                      ),
+                      TextSpan(
+                        text: '₹${_inrGroup(_cartTotal.toInt())}',
+                        style: const TextStyle(color: Colors.white, fontSize: 15.5, fontWeight: FontWeight.w800),
+                      ),
+                    ]),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Container(
+                  height: 36,
+                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                  decoration: const BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: CxRadius.mdAll,
+                  ),
+                  child: const Row(mainAxisSize: MainAxisSize.min, children: [
+                    Text('View Cart',
+                        style: TextStyle(color: CxColors.brand, fontSize: 13.5, fontWeight: FontWeight.w700)),
+                    SizedBox(width: 4),
+                    Icon(Icons.arrow_forward_rounded, size: 17, color: CxColors.brand),
+                  ]),
+                ),
               ],
             ),
           ),
-          FilledButton(
-            onPressed: _showCart,
-            style: FilledButton.styleFrom(
-              backgroundColor: Colors.white,
-              foregroundColor: CxColors.brand,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              minimumSize: const Size(0, 42),
-              shape: const RoundedRectangleBorder(borderRadius: CxRadius.mdAll),
-              textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
-            ),
-            child: const Row(mainAxisSize: MainAxisSize.min, children: [
-              Text('View Cart'),
-              SizedBox(width: 4),
-              Icon(Icons.arrow_forward_rounded, size: 18),
-            ]),
-          ),
-        ],
+        ),
       ),
     );
 
@@ -769,6 +979,163 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
             ),
           ),
         ),
+
+        // ── Sticky search + filter bar ────────────────────
+        SliverAppBar(
+          automaticallyImplyLeading: false,
+          toolbarHeight: 0,
+          pinned: true,
+          elevation: 0,
+          scrolledUnderElevation: 2,
+          shadowColor: CxColors.border,
+          backgroundColor: CxColors.page,
+          bottom: PreferredSize(
+            // Exactly the content below: 8 + 48 search + 6 + 30 chips + 5 +
+            // 30 chips + 8 = 135. A larger number left an empty band.
+            preferredSize: const Size.fromHeight(135),
+            child: Container(
+              color: CxColors.page,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // Search + upload
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 8, CxSpace.gutter, 0),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            height: 48,
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: CxRadius.mdAll,
+                              border: Border.all(color: CxColors.border),
+                              boxShadow: const [
+                                BoxShadow(color: Color(0x0A000000), blurRadius: 8, offset: Offset(0, 2)),
+                              ],
+                            ),
+                            child: TextField(
+                              controller: _searchController,
+                              textInputAction: TextInputAction.search,
+                              style: const TextStyle(fontSize: 14, color: CxColors.textPrimary),
+                              decoration: InputDecoration(
+                                hintText: _isListening ? 'Listening…' : 'Search tests & packages…',
+                                hintStyle: TextStyle(
+                                  fontSize: 14,
+                                  color: _isListening ? CxColors.brand : CxColors.textHint,
+                                  fontStyle: _isListening ? FontStyle.italic : FontStyle.normal,
+                                ),
+                                prefixIcon: const Icon(Icons.search_rounded, size: 22, color: CxColors.textHint),
+                                suffixIcon: _speechAvailable
+                                    ? IconButton(
+                                        icon: Icon(
+                                          _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                                          size: 22,
+                                          color: _isListening ? CxColors.brand : CxColors.textHint,
+                                        ),
+                                        tooltip: _isListening ? 'Stop listening' : 'Search by voice',
+                                        onPressed: _toggleVoiceSearch,
+                                      )
+                                    : null,
+                                filled: false,
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                contentPadding: const EdgeInsets.symmetric(vertical: 13),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Tooltip(
+                          message: 'Upload prescription',
+                          child: Material(
+                            color: CxColors.brandSurface,
+                            shape: const RoundedRectangleBorder(
+                              borderRadius: CxRadius.mdAll,
+                              side: BorderSide(color: CxColors.brandLight),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              onTap: _uploadPrescription,
+                              child: const SizedBox(
+                                width: 48,
+                                height: 48,
+                                child: Icon(Icons.upload_file_outlined, size: 22, color: CxColors.brand),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  // Group tabs: Offers + General/Men/Women/Kids
+                  SizedBox(
+                    height: 30,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+                      children: [
+                        _CategoryTab(
+                          label: '🏷 Offers',
+                          selected: _showOffersOnly,
+                          selectedColor: CxColors.offer,
+                          onTap: () {
+                            setState(() => _showOffersOnly = !_showOffersOnly);
+                            _loadTests();
+                          },
+                        ),
+                        ...['General', 'Men', 'Women', 'Kids'].map((g) => Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: _CategoryTab(
+                            label: g == 'General' ? 'All' : g,
+                            selected: _selectedAudience == g,
+                            onTap: () {
+                              setState(() => _selectedAudience = g);
+                              _loadTests();
+                            },
+                          ),
+                        )),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  // Category tabs
+                  SizedBox(
+                    height: 30,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+                      children: [
+                        _CategoryTab(
+                          label: 'All',
+                          selected: _selectedPackageCategoryId == null,
+                          onTap: () {
+                            setState(() => _selectedPackageCategoryId = null);
+                            _loadTests();
+                          },
+                        ),
+                        ..._packageCategories.map((cat) => Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: _CategoryTab(
+                            label: cat.name,
+                            selected: _selectedPackageCategoryId == cat.id,
+                            onTap: () {
+                              setState(() => _selectedPackageCategoryId = cat.id);
+                              _loadTests();
+                            },
+                          ),
+                        )),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                ],
+              ),
+            ),
+          ),
+        ),
       ],
       body: RefreshIndicator(
         onRefresh: () async {
@@ -783,206 +1150,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const SizedBox(height: CxSpace.lg),
-
-              // ── Search + Upload ───────────────────────
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Container(
-                        height: 48,
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: CxRadius.mdAll,
-                          border: Border.all(color: CxColors.border),
-                          boxShadow: const [
-                            BoxShadow(color: Color(0x0A000000), blurRadius: 8, offset: Offset(0, 2)),
-                          ],
-                        ),
-                        child: TextField(
-                          controller: _searchController,
-                          textInputAction: TextInputAction.search,
-                          style: const TextStyle(
-                              fontSize: 14, color: CxColors.textPrimary),
-                          decoration: const InputDecoration(
-                            hintText: 'Search tests & packages…',
-                            hintStyle: TextStyle(
-                                fontSize: 14, color: CxColors.textHint),
-                            prefixIcon: Icon(Icons.search_rounded,
-                                size: 22, color: CxColors.textHint),
-                            filled: false,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            contentPadding:
-                                EdgeInsets.symmetric(vertical: 13),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    // Upload prescription
-                    Tooltip(
-                      message: 'Upload prescription',
-                      child: Material(
-                        color: CxColors.brandSurface,
-                        shape: const RoundedRectangleBorder(
-                          borderRadius: CxRadius.mdAll,
-                          side: BorderSide(color: CxColors.brandLight),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          onTap: _uploadPrescription,
-                          child: const SizedBox(
-                            width: 48,
-                            height: 48,
-                            child: Icon(Icons.upload_file_outlined,
-                                size: 22, color: CxColors.brand),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
               const SizedBox(height: CxSpace.md),
-
-              // ── Filters: Special Offers + Group dropdown + Category dropdown ───
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
-                child: Row(
-                  children: [
-                    // Special Offers chip
-                    Semantics(
-                      button: true,
-                      selected: _showOffersOnly,
-                      child: Material(
-                        color: _showOffersOnly ? CxColors.offer : CxColors.offerSurface,
-                        shape: StadiumBorder(
-                          side: BorderSide(
-                            color: _showOffersOnly ? CxColors.offer : CxColors.offer.withValues(alpha: 0.25),
-                          ),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: InkWell(
-                          onTap: () {
-                            setState(() => _showOffersOnly = !_showOffersOnly);
-                            _loadTests();
-                          },
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(minHeight: 38),
-                            child: Padding(
-                              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.local_offer_rounded,
-                                      size: 15,
-                                      color: _showOffersOnly ? Colors.white : CxColors.offer),
-                                  const SizedBox(width: 5),
-                                  Text('Special Offers',
-                                      style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600,
-                                          color: _showOffersOnly ? Colors.white : CxColors.offer)),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: CxSpace.sm),
-                    // Group dropdown
-                    Expanded(
-                      child: PopupMenuButton<String>(
-                        onSelected: (v) {
-                          setState(() => _selectedAudience = v);
-                          _loadTests();
-                        },
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        itemBuilder: (_) => ['General', 'Men', 'Women', 'Kids']
-                            .map((g) => PopupMenuItem(
-                                  value: g,
-                                  height: 40,
-                                  child: Row(children: [
-                                    if (_selectedAudience == g)
-                                      const Icon(Icons.check_rounded, size: 14, color: AppColors.brandGreen),
-                                    if (_selectedAudience == g) const SizedBox(width: 6),
-                                    Text(g, style: TextStyle(
-                                        fontSize: 13,
-                                        color: _selectedAudience == g ? AppColors.brandGreen : AppColors.textPrimary,
-                                        fontWeight: _selectedAudience == g ? FontWeight.w600 : FontWeight.w400)),
-                                  ]),
-                                ))
-                            .toList(),
-                        tooltip: 'Filter by group',
-                        child: _DropdownPill(
-                          icon: Icons.people_outline_rounded,
-                          label: _selectedAudience == 'General' ? 'Group' : _selectedAudience,
-                          active: _selectedAudience != 'General',
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    // Category dropdown — uses 0 as sentinel for "All" because
-                    // PopupMenuButton<int?> never fires onSelected for null values.
-                    Expanded(
-                      child: PopupMenuButton<int>(
-                        onSelected: (v) {
-                          setState(() => _selectedPackageCategoryId = v == 0 ? null : v);
-                          _loadTests();
-                        },
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                        itemBuilder: (_) => [
-                          PopupMenuItem<int>(
-                            value: 0,
-                            height: 40,
-                            child: Row(children: [
-                              if (_selectedPackageCategoryId == null)
-                                const Icon(Icons.check_rounded, size: 14, color: AppColors.brandGreen),
-                              if (_selectedPackageCategoryId == null) const SizedBox(width: 6),
-                              Text('All', style: TextStyle(
-                                  fontSize: 13,
-                                  color: _selectedPackageCategoryId == null ? AppColors.brandGreen : AppColors.textPrimary,
-                                  fontWeight: _selectedPackageCategoryId == null ? FontWeight.w600 : FontWeight.w400)),
-                            ]),
-                          ),
-                          ..._packageCategories.map((cat) => PopupMenuItem<int>(
-                                value: cat.id,
-                                height: 40,
-                                child: Row(children: [
-                                  if (_selectedPackageCategoryId == cat.id)
-                                    const Icon(Icons.check_rounded, size: 14, color: AppColors.brandGreen),
-                                  if (_selectedPackageCategoryId == cat.id) const SizedBox(width: 6),
-                                  Text(cat.name, style: TextStyle(
-                                      fontSize: 13,
-                                      color: _selectedPackageCategoryId == cat.id ? AppColors.brandGreen : AppColors.textPrimary,
-                                      fontWeight: _selectedPackageCategoryId == cat.id ? FontWeight.w600 : FontWeight.w400)),
-                                ]),
-                              )),
-                        ],
-                        tooltip: 'Filter by category',
-                        child: _DropdownPill(
-                          icon: Icons.category_outlined,
-                          label: _selectedPackageCategoryId == null
-                              ? 'Category'
-                              : (_packageCategories
-                                      .where((c) => c.id == _selectedPackageCategoryId)
-                                      .firstOrNull
-                                      ?.name ?? 'Category'),
-                          active: _selectedPackageCategoryId != null,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              const SizedBox(height: 20),
 
               // ── Content ───────────────────────────────
               if (!_modeChosen)
@@ -991,6 +1159,28 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                   child: CxEmptyState(
                     icon: Icons.touch_app_outlined,
                     title: 'Select a booking type to see available tests',
+                  ),
+                )
+              else if (_isLabTest && _selectedBranch == null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: CxSpace.xl),
+                  child: CxEmptyState(
+                    icon: Icons.store_outlined,
+                    title: 'Please select a branch',
+                    message: 'Tap "Select branch" above to choose your nearest branch.',
+                    actionLabel: 'Select Branch',
+                    onAction: _showLocationSheet,
+                  ),
+                )
+              else if (!_isLabTest && (_pincode == null || _pincode!.isEmpty) && (_city == null || _city!.isEmpty))
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: CxSpace.xl),
+                  child: CxEmptyState(
+                    icon: Icons.location_on_outlined,
+                    title: 'Please set your collection location',
+                    message: 'Tap "Set location" above to enter your address or pincode.',
+                    actionLabel: 'Set Location',
+                    onAction: _showLocationSheet,
                   ),
                 )
               else if (_loadingTests)
@@ -1015,17 +1205,29 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                         : 'Tests & Packages',
                   ),
                   const SizedBox(height: 10),
-                  ListView.separated(
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
+                  // One bordered list with thin dividers (compact rows).
+                  Padding(
                     padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
-                    itemCount: _filteredTests.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: 10),
-                    itemBuilder: (_, i) => _TestCard(
-                      test: _filteredTests[i],
-                      inCart: _inCart(_filteredTests[i]),
-                      onAdd: () => _toggleCart(_filteredTests[i]),
-                      onTap: () => _showTestDetail(_filteredTests[i]),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: CxRadius.lgAll,
+                        border: Border.all(color: CxColors.border),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        padding: EdgeInsets.zero,
+                        itemCount: _filteredTests.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1, color: CxColors.border),
+                        itemBuilder: (_, i) => _TestCard(
+                          test: _filteredTests[i],
+                          inCart: _inCart(_filteredTests[i]),
+                          onAdd: () => _toggleCart(_filteredTests[i]),
+                          onTap: () => _showTestDetail(_filteredTests[i]),
+                        ),
+                      ),
                     ),
                   ),
                   // Next page on its way (fetched by _onTestsScroll).
@@ -1180,39 +1382,39 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   }
 }
 
-// Visual for the Group / Category filter menus (the PopupMenuButton around
-// it handles the tap and the choices).
-class _DropdownPill extends StatelessWidget {
-  final IconData icon;
+// Horizontally scrollable filter chip (category tabs, group tabs, offers toggle).
+class _CategoryTab extends StatelessWidget {
   final String label;
-  final bool active;
-  const _DropdownPill({required this.icon, required this.label, required this.active});
+  final bool selected;
+  final VoidCallback onTap;
+  final Color? selectedColor;
+  const _CategoryTab({required this.label, required this.selected, required this.onTap, this.selectedColor});
 
   @override
   Widget build(BuildContext context) {
-    final fg = active ? Colors.white : CxColors.textPrimary;
-    return AnimatedContainer(
-      duration: const Duration(milliseconds: 180),
-      constraints: const BoxConstraints(minHeight: 38),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: active ? CxColors.brand : Colors.white,
-        borderRadius: CxRadius.pill,
-        border: Border.all(color: active ? CxColors.brand : CxColors.border),
-      ),
-      child: Row(
-        children: [
-          Icon(icon, size: 15, color: active ? Colors.white : CxColors.textSecondary),
-          const SizedBox(width: 5),
-          Expanded(
-            child: Text(
-              label,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: fg),
-            ),
+    final activeColor = selectedColor ?? CxColors.brand;
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        decoration: BoxDecoration(
+          color: selected ? activeColor : Colors.white,
+          borderRadius: CxRadius.pill,
+          border: Border.all(
+            color: selected ? activeColor : CxColors.border,
+            width: selected ? 1.5 : 1,
           ),
-          Icon(Icons.keyboard_arrow_down_rounded, size: 18, color: fg),
-        ],
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: selected ? Colors.white : CxColors.textSecondary,
+          ),
+        ),
       ),
     );
   }
@@ -1364,6 +1566,120 @@ class _LocationBar extends StatelessWidget {
 
 // ─── Location Sheet ───────────────────────────────────────────────────────────
 
+// ─── Address confirmation (at Proceed) ───────────────────────────────────────
+// Shown when the saved address was put in automatically on open: the
+// customer confirms it, or changes it in the location sheet.
+class _AddressConfirmSheet extends StatelessWidget {
+  final String label;
+  final bool isDefault;
+  final String address;
+  final String cityPin;
+  final VoidCallback onConfirm;
+  final VoidCallback onChange;
+  const _AddressConfirmSheet({
+    required this.label,
+    required this.isDefault,
+    required this.address,
+    required this.cityPin,
+    required this.onConfirm,
+    required this.onChange,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isHome = label.toLowerCase() == 'home';
+    return Container(
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      padding: EdgeInsets.fromLTRB(
+          CxSpace.lg, 10, CxSpace.lg, MediaQuery.of(context).padding.bottom + CxSpace.lg),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Center(
+            child: Container(
+              width: 40, height: 4,
+              decoration: const BoxDecoration(color: CxColors.border, borderRadius: CxRadius.pill),
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(children: [
+            const Icon(Icons.location_on_outlined, size: 20, color: CxColors.brand),
+            const SizedBox(width: 8),
+            const Expanded(child: Text('Collect samples here?', style: CxText.sectionTitle)),
+            CxIconButton(
+              icon: Icons.close_rounded,
+              tooltip: 'Close',
+              onPressed: () => Navigator.pop(context),
+            ),
+          ]),
+          const SizedBox(height: 4),
+          const Text('The technician will come to this address.', style: CxText.bodySecondary),
+          const SizedBox(height: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(
+              color: CxColors.brandSurface,
+              borderRadius: CxRadius.lgAll,
+              border: Border.all(color: CxColors.brand),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(isHome ? Icons.home_outlined : Icons.place_outlined, size: 22, color: CxColors.brand),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(children: [
+                        Flexible(child: Text(label, style: CxText.cardTitle, overflow: TextOverflow.ellipsis)),
+                        if (isDefault) ...[
+                          const SizedBox(width: 6),
+                          const CxChip(label: 'Default', tone: CxTone.brand),
+                        ],
+                      ]),
+                      const SizedBox(height: 4),
+                      Text(address, style: CxText.bodySecondary, maxLines: 3, overflow: TextOverflow.ellipsis),
+                      if (cityPin.isNotEmpty) ...[
+                        const SizedBox(height: 2),
+                        Text(cityPin, style: CxText.caption),
+                      ],
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: CxSpace.lg),
+          Row(children: [
+            Expanded(
+              child: CxButton.secondary(
+                onPressed: onChange,
+                icon: Icons.edit_location_alt_outlined,
+                label: 'Change',
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              flex: 2,
+              child: CxButton(
+                onPressed: onConfirm,
+                icon: Icons.check_rounded,
+                label: 'Yes, collect here',
+              ),
+            ),
+          ]),
+        ],
+      ),
+    );
+  }
+}
+
 class _LocationSheet extends StatefulWidget {
   final String mode;
   final List<String> modes;
@@ -1378,6 +1694,9 @@ class _LocationSheet extends StatefulWidget {
   final ValueChanged<String?> onCityChanged;
   final ValueChanged<String?> onAddressChanged;
   final void Function(double? lat, double? lng)? onLatLngChanged;
+  // The saved address in use (shown ticked), and a tap on one.
+  final int? selectedSavedAddressId;
+  final ValueChanged<AddressModel>? onSavedAddressPicked;
 
   const _LocationSheet({
     required this.mode,
@@ -1393,6 +1712,8 @@ class _LocationSheet extends StatefulWidget {
     required this.onCityChanged,
     required this.onAddressChanged,
     this.onLatLngChanged,
+    this.selectedSavedAddressId,
+    this.onSavedAddressPicked,
   });
 
   @override
@@ -1474,6 +1795,10 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
   // Location and Address stay disabled until the lookup finishes.
   bool _isPincodeLookup = false;
 
+  // Saved addresses for quick-select in Home Collection mode
+  List<AddressModel> _savedAddresses = [];
+  AddressModel? _selectedSavedAddress;
+
   @override
   void initState() {
     super.initState();
@@ -1484,7 +1809,9 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
     _cityCtrl.text    = widget.city    ?? '';
 
     // Restore previously entered address so user sees it when going back
-    if (widget.address != null && widget.address!.isNotEmpty) {
+    // (a saved address in use is shown ticked in the list instead).
+    if (widget.selectedSavedAddressId == null &&
+        widget.address != null && widget.address!.isNotEmpty) {
       _addressCtrl.text = widget.address!;
       _manualAddress    = widget.address;
       _manualSelected   = true;
@@ -1497,12 +1824,25 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
 
     if (_mode == 'Lab Test') {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadBranches());
-    } else if (!_manualSelected) {
+    } else if (!_manualSelected && widget.selectedSavedAddressId == null) {
       // Home Collection with no location chosen yet: check that location is
       // on and permission is given straight away, instead of waiting for
       // the "Use Current Location" tap.
       WidgetsBinding.instance.addPostFrameCallback((_) => _getCurrentLocation());
     }
+    // Load saved addresses for Home Collection quick-select.
+    ApiService.getAddresses().then((list) {
+      if (!mounted) return;
+      setState(() {
+        _savedAddresses = list;
+        final inUse = widget.selectedSavedAddressId;
+        if (inUse != null) {
+          for (final a in list) {
+            if (a.id == inUse) _selectedSavedAddress = a;
+          }
+        }
+      });
+    });
 
     // React when the customer switches location on (from settings, the
     // quick panel or the notification shade). Not available on web.
@@ -2118,7 +2458,7 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const CxDragHandle(),
+            const CxSheetHandleBar(),
 
             const Text('Collection Mode', style: CxText.sheetTitle),
             const SizedBox(height: CxSpace.md),
@@ -2154,24 +2494,29 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                           _getCurrentLocation();
                         }
                       },
+                      // Icon beside the label (one ~48px row).
                       child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 14),
-                        child: Column(
+                        padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 8),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
                           children: [
                             Icon(
                               m == 'Home Collection'
                                   ? Icons.home_outlined
                                   : Icons.local_hospital_outlined,
-                              size: 24,
+                              size: 20,
                               color: sel ? Colors.white : CxColors.textSecondary,
                             ),
-                            const SizedBox(height: 6),
-                            Text(m,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                    fontSize: 13,
-                                    fontWeight: FontWeight.w600,
-                                    color: sel ? Colors.white : CxColors.textPrimary)),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(m,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: sel ? Colors.white : CxColors.textPrimary)),
+                            ),
                           ],
                         ),
                       ),
@@ -2182,11 +2527,113 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
               }).toList(),
             ),
 
-            const SizedBox(height: 20),
+            const SizedBox(height: 12),
 
             if (_mode == 'Home Collection') ...[
-              const Text('Select Location Method', style: CxText.label),
-              const SizedBox(height: CxSpace.md),
+              // ── Saved Addresses quick-select ──────────────────────────────
+              if (_savedAddresses.isNotEmpty) ...[
+                const Text('Saved Addresses', style: CxText.label),
+                const SizedBox(height: CxSpace.sm),
+                ..._savedAddresses.map((addr) {
+                  final selected = _selectedSavedAddress?.id == addr.id;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: Material(
+                      color: selected ? CxColors.brandSurface : Colors.white,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: CxRadius.lgAll,
+                        side: BorderSide(color: selected ? CxColors.brand : CxColors.border, width: selected ? 2 : 1),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        onTap: () {
+                          setState(() {
+                            _selectedSavedAddress = addr;
+                            _gpsSelected   = false;
+                            _manualSelected = false;
+                            _isManualMode  = false;
+                          });
+                          widget.onSavedAddressPicked?.call(addr);
+                          widget.onAddressChanged(addr.fullAddress);
+                          if (addr.pincode != null && addr.pincode!.isNotEmpty) {
+                            widget.onPincodeChanged(addr.pincode);
+                          }
+                          if (addr.city != null && addr.city!.isNotEmpty) {
+                            widget.onCityChanged(addr.city);
+                            _cityCtrl.text = addr.city!;
+                          }
+                          if (addr.pincode != null) _pincodeCtrl.text = addr.pincode!;
+                          if (addr.lat != null && addr.lng != null) {
+                            widget.onLatLngChanged?.call(addr.lat, addr.lng);
+                          }
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.all(14),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 40, height: 40,
+                                decoration: BoxDecoration(
+                                  color: selected ? CxColors.brand : CxColors.brandSurface,
+                                  borderRadius: CxRadius.mdAll,
+                                ),
+                                child: Icon(
+                                  addr.label.toLowerCase() == 'home'
+                                      ? Icons.home_outlined
+                                      : addr.label.toLowerCase() == 'work'
+                                          ? Icons.work_outline_rounded
+                                          : Icons.location_on_outlined,
+                                  size: 20,
+                                  color: selected ? Colors.white : CxColors.brand,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(children: [
+                                      Text(addr.label,
+                                          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: CxColors.textPrimary)),
+                                      if (addr.isDefault) ...[
+                                        const SizedBox(width: 6),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                          decoration: BoxDecoration(color: CxColors.brandSurface, borderRadius: BorderRadius.circular(8)),
+                                          child: const Text('Default', style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: CxColors.brand)),
+                                        ),
+                                      ],
+                                    ]),
+                                    const SizedBox(height: 2),
+                                    Text(addr.fullAddress,
+                                        style: const TextStyle(fontSize: 12, color: CxColors.textSecondary),
+                                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                                    if (addr.city != null || addr.pincode != null) ...[
+                                      const SizedBox(height: 2),
+                                      Text(
+                                        [if (addr.city != null) addr.city!, if (addr.pincode != null) addr.pincode!].join(' – '),
+                                        style: const TextStyle(fontSize: 11, color: CxColors.textHint),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                              if (selected)
+                                const Icon(Icons.check_circle_rounded, color: CxColors.brand, size: 22),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+                const SizedBox(height: 12),
+                const Text('Or choose a location', style: CxText.label),
+                const SizedBox(height: CxSpace.md),
+              ] else ...[
+                const Text('Select Location Method', style: CxText.label),
+                const SizedBox(height: CxSpace.sm),
+              ],
 
               // Option 1: GPS Current Location Button
               Material(
@@ -2202,12 +2649,12 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                 child: InkWell(
                 onTap: _isGeocoding ? null : _getCurrentLocation,
                 child: Container(
-                  padding: const EdgeInsets.all(CxSpace.lg),
+                  padding: const EdgeInsets.all(CxSpace.md),
                   child: Row(
                     children: [
                       Container(
-                        width: 48,
-                        height: 48,
+                        width: 36,
+                        height: 36,
                         decoration: const BoxDecoration(
                           color: CxColors.brandSurface,
                           borderRadius: CxRadius.mdAll,
@@ -2215,7 +2662,7 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                         child: _isGeocoding && !_manualSelected
                             ? const Center(
                                 child: SizedBox(
-                                  width: 24, height: 24,
+                                  width: 18, height: 18,
                                   child: CircularProgressIndicator(
                                     strokeWidth: 2,
                                     color: AppColors.brandGreen,
@@ -2223,15 +2670,15 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                                 ),
                               )
                             : const Icon(Icons.my_location_rounded,
-                                size: 26, color: CxColors.brand),
+                                size: 20, color: CxColors.brand),
                       ),
-                      const SizedBox(width: 14),
+                      const SizedBox(width: 12),
                       Expanded(
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const Text('Use Current Location', style: CxText.cardTitle),
-                            const SizedBox(height: 4),
+                            const SizedBox(height: 2),
                             Text(
                               _gpsSelected && _gpsAddress != null
                                   ? _gpsAddress!
@@ -2304,8 +2751,8 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                 },
               ),
 
-              const SizedBox(height: 16),
-              
+              const SizedBox(height: 10),
+
               // Option 2: Manual Address with Pincode
               GestureDetector(
                 onTap: () {
@@ -2315,7 +2762,7 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                   });
                 },
                 child: Container(
-                  padding: const EdgeInsets.all(CxSpace.lg),
+                  padding: const EdgeInsets.all(CxSpace.md),
                   decoration: BoxDecoration(
                     color: _manualSelected ? CxColors.brandSurface : Colors.white,
                     borderRadius: CxRadius.lgAll,
@@ -2329,14 +2776,14 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                     children: [
                       Row(
                         children: [
-                          const CxIconBadge(icon: Icons.edit_location_rounded, tone: CxTone.info, size: 48),
-                          const SizedBox(width: 14),
+                          const CxIconBadge(icon: Icons.edit_location_rounded, tone: CxTone.info, size: 36),
+                          const SizedBox(width: 12),
                           Expanded(
                             child: Column(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 const Text('Enter Address Manually', style: CxText.cardTitle),
-                                const SizedBox(height: 4),
+                                const SizedBox(height: 2),
                                 Text(
                                   _manualSelected && _manualAddress != null
                                       ? _manualAddress!
@@ -2358,9 +2805,7 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                       
                       // Manual entry form (shown when manual mode is active)
                       if (_manualSelected || _isManualMode) ...[
-                        const SizedBox(height: 16),
-                        const Divider(),
-                        const SizedBox(height: 12),
+                        const Divider(height: 20),
                         
                         // PIN Code (left) + Location (right). Location and
                         // Address below stay disabled while the PIN is
@@ -2376,6 +2821,8 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                                 style: const TextStyle(fontSize: 14),
                                 decoration: InputDecoration(
                                   hintText: 'Pincode *',
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
                                   hintStyle: const TextStyle(color: AppColors.textHint),
                                   counterText: '',
                                   prefixIcon: const Icon(Icons.pin_outlined, size: 18, color: AppColors.textHint),
@@ -2395,6 +2842,8 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                                 style: const TextStyle(fontSize: 14),
                                 decoration: InputDecoration(
                                   hintText: 'Location',
+                                  isDense: true,
+                                  contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
                                   hintStyle: const TextStyle(color: AppColors.textHint),
                                   prefixIcon: const Icon(Icons.location_city_outlined, size: 18, color: AppColors.textHint),
                                   filled: true,
@@ -2414,10 +2863,13 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                         TextField(
                           controller: _addressCtrl,
                           enabled: !_isPincodeLookup,
-                          maxLines: 2,
+                          minLines: 1,
+                          maxLines: 3,
                           style: const TextStyle(fontSize: 14),
                           decoration: InputDecoration(
                             hintText: 'House no, Street, Area (optional)',
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
                             hintStyle: const TextStyle(color: AppColors.textHint),
                             prefixIcon: const Icon(Icons.home_outlined, size: 18, color: AppColors.textHint),
                             filled: true,
@@ -2443,11 +2895,9 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                           ]),
                         ],
                         
-                        // Detected area result
-                        if (_detectedArea != null && _detectedArea != 'Not found' && _manualSelected) ...[
-                          const SizedBox(height: CxSpace.sm),
-                          CxBanner(tone: CxTone.success, message: 'Detected: $_detectedArea'),
-                        ] else if (_detectedArea == 'Not found') ...[
+                        // The detected area already shows (green) under the
+                        // card title — only "not found" needs a message here.
+                        if (_detectedArea == 'Not found') ...[
                           const SizedBox(height: CxSpace.sm),
                           const CxBanner(
                             tone: CxTone.warning,
@@ -2488,6 +2938,8 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                     style: const TextStyle(fontSize: 14),
                     decoration: InputDecoration(
                       hintText: 'Pincode',
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
                       hintStyle: const TextStyle(color: AppColors.textHint),
                       counterText: '',
                       prefixIcon: const Icon(Icons.pin_outlined, size: 18, color: AppColors.textHint),
@@ -2506,6 +2958,8 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                     style: const TextStyle(fontSize: 14),
                     decoration: InputDecoration(
                       hintText: 'City',
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
                       hintStyle: const TextStyle(color: AppColors.textHint),
                       prefixIcon: const Icon(Icons.location_city_outlined, size: 18, color: AppColors.textHint),
                       filled: true,
@@ -2530,7 +2984,7 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                       style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
                 ]),
               ],
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
               RichText(
                 text: const TextSpan(
                   text: 'Select Branch',
@@ -2579,7 +3033,8 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
                     border: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: _branchError ? const Color(0xFFD32F2F) : AppColors.divider)),
                     enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: BorderSide(color: _branchError ? const Color(0xFFD32F2F) : AppColors.divider)),
                     focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(12), borderSide: const BorderSide(color: AppColors.brandGreen, width: 1.5)),
-                    contentPadding: const EdgeInsets.symmetric(vertical: 14),
+                    isDense: true,
+                    contentPadding: const EdgeInsets.symmetric(vertical: 12),
                   ),
                   style: const TextStyle(fontSize: 14, color: AppColors.textPrimary),
                   dropdownColor: AppColors.white,
@@ -2622,7 +3077,7 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
               ],
             ],
 
-            const SizedBox(height: CxSpace.xxl),
+            const SizedBox(height: CxSpace.lg),
 
             CxButton(
               onPressed: _apply,
@@ -2654,23 +3109,21 @@ class _TestCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Tapping the card adds / removes the test (same as before).
+    // A compact row inside the bordered list. Tapping it adds / removes the
+    // test (same as before).
+    final meta = [
+      if (test.reportStatus.trim().isNotEmpty) 'Report in ${formatReportTat(test.reportStatus)}',
+      if (test.category.trim().isNotEmpty) test.category,
+    ].join(' · ');
     return Semantics(
       button: true,
       selected: inCart,
       child: Material(
       color: inCart ? CxColors.brandSurface : Colors.white,
-      shape: RoundedRectangleBorder(
-        borderRadius: CxRadius.lgAll,
-        side: BorderSide(
-            color: inCart ? CxColors.brand : CxColors.border,
-            width: inCart ? 1.5 : 1),
-      ),
-      clipBehavior: Clip.antiAlias,
       child: InkWell(
       onTap: onAdd,
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(CxSpace.md, CxSpace.md, CxSpace.lg, CxSpace.md),
+        padding: const EdgeInsets.fromLTRB(CxSpace.md, 10, CxSpace.lg, 10),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
@@ -2689,75 +3142,50 @@ class _TestCard extends StatelessWidget {
               ),
             ),
             const SizedBox(width: CxSpace.md),
-            // Content
+            // Content: name, then one details line.
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 4,
-                    children: [
-                      CxChip(
-                        label: test.type == 'package' ? 'Package' : 'Test',
-                        icon: test.type == 'package' ? Icons.inventory_2_outlined : Icons.science_outlined,
-                        tone: test.type == 'package' ? CxTone.brand : CxTone.info,
-                      ),
-                      if (test.hasOffer)
-                        CxChip(
-                          label: '${(test.offerPercent ?? 0).toInt()}% OFF',
-                          tone: CxTone.offer,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text(test.name,
-                      style: CxText.cardTitle),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 2,
-                    crossAxisAlignment: WrapCrossAlignment.center,
-                    children: [
-                      Row(mainAxisSize: MainAxisSize.min, children: [
-                        const Icon(Icons.schedule_outlined,
-                            size: 14, color: CxColors.textHint),
-                        const SizedBox(width: 3),
-                        Text(test.reportStatus, style: CxText.caption),
+                  Text(test.name, style: CxText.cardTitle),
+                  if (meta.isNotEmpty || test.docRequired) ...[
+                    const SizedBox(height: 3),
+                    Text.rich(
+                      TextSpan(children: [
+                        if (meta.isNotEmpty) TextSpan(text: meta),
+                        if (test.docRequired)
+                          TextSpan(
+                            text: '${meta.isNotEmpty ? ' · ' : ''}⚠ Rx',
+                            style: const TextStyle(fontWeight: FontWeight.w700, color: CxColors.warning),
+                          ),
                       ]),
-                      Row(mainAxisSize: MainAxisSize.min, children: [
-                        const Icon(Icons.category_outlined,
-                            size: 14, color: CxColors.textHint),
-                        const SizedBox(width: 3),
-                        Text(test.category, style: CxText.caption),
-                      ]),
-                      if (test.docRequired)
-                        const Row(mainAxisSize: MainAxisSize.min, children: [
-                          Icon(Icons.description_outlined,
-                              size: 14, color: CxColors.warning),
-                          SizedBox(width: 3),
-                          Text('Rx',
-                              style: TextStyle(
-                                  fontSize: 12, fontWeight: FontWeight.w600, color: CxColors.warning)),
-                        ]),
-                    ],
-                  ),
+                      style: CxText.caption,
+                    ),
+                  ],
                 ],
               ),
             ),
-            const SizedBox(width: CxSpace.md),
-            // Price
+            const SizedBox(width: CxSpace.sm),
+            // Price, with Package / offer tags under it.
             Column(
               crossAxisAlignment: CrossAxisAlignment.end,
               children: [
-                Text('₹${test.finalPrice.toInt()}',
-                    style: CxText.price),
+                Text('₹${test.finalPrice.toInt()}', style: CxText.price),
                 if (test.hasOffer)
                   Text('₹${test.originalPrice.toInt()}',
                       style: const TextStyle(
                           fontSize: 12,
                           color: CxColors.textHint,
                           decoration: TextDecoration.lineThrough)),
+                if (test.type == 'package' || test.hasOffer) ...[
+                  const SizedBox(height: 3),
+                  Wrap(spacing: 4, runSpacing: 4, alignment: WrapAlignment.end, children: [
+                    if (test.type == 'package')
+                      const _MiniTag(label: 'Package', color: CxColors.brand),
+                    if (test.hasOffer)
+                      _MiniTag(label: '${(test.offerPercent ?? 0).toInt()}% OFF', color: const Color(0xFFE65100)),
+                  ]),
+                ],
               ],
             ),
           ],
@@ -2767,6 +3195,49 @@ class _TestCard extends StatelessWidget {
       ),
     );
   }
+}
+
+// Small coloured tag (Package / % OFF) beside a test's price.
+class _MiniTag extends StatelessWidget {
+  final String label;
+  final Color color;
+  const _MiniTag({required this.label, required this.color});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+        decoration: BoxDecoration(
+          color: color.withValues(alpha: 0.1),
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Text(label,
+            style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: color)),
+      );
+}
+
+/// 7190 → "7,190", 123456 → "1,23,456" (Indian grouping).
+String _inrGroup(int n) {
+  final neg = n < 0;
+  final s = n.abs().toString();
+  if (s.length <= 3) return '${neg ? '-' : ''}$s';
+  final last3 = s.substring(s.length - 3);
+  var rest = s.substring(0, s.length - 3);
+  final parts = <String>[];
+  while (rest.length > 2) {
+    parts.insert(0, rest.substring(rest.length - 2));
+    rest = rest.substring(0, rest.length - 2);
+  }
+  if (rest.isNotEmpty) parts.insert(0, rest);
+  return '${neg ? '-' : ''}${parts.join(',')},$last3';
+}
+
+/// "24" (hours) → "1 day", "6" → "6 hours"; anything else as it is.
+String formatReportTat(String raw) {
+  final hours = int.tryParse(raw.trim());
+  if (hours == null) return raw.trim();
+  if (hours < 24) return '$hours hour${hours == 1 ? '' : 's'}';
+  final days = hours ~/ 24;
+  return '$days day${days == 1 ? '' : 's'}';
 }
 
 // ─── Section Header ───────────────────────────────────────────────────────────
@@ -2798,13 +3269,7 @@ class _TestDetailSheet extends StatelessWidget {
     required this.onToggleCart,
   });
 
-  String _formatTat(String raw) {
-    final hours = int.tryParse(raw);
-    if (hours == null) return raw;
-    if (hours < 24) return '$hours hour${hours == 1 ? '' : 's'}';
-    final days = hours ~/ 24;
-    return '$days day${days == 1 ? '' : 's'}';
-  }
+  String _formatTat(String raw) => formatReportTat(raw);
 
   @override
   Widget build(BuildContext context) {
@@ -2822,7 +3287,7 @@ class _TestDetailSheet extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const CxDragHandle(),
+          const CxSheetHandleBar(),
           Flexible(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(CxSpace.xl, 0, CxSpace.xl, CxSpace.xl),
@@ -3035,7 +3500,7 @@ class _RecommendedTestsSheetState extends State<_RecommendedTestsSheet> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const CxDragHandle(),
+          const CxSheetHandleBar(),
           const Padding(
             padding: EdgeInsets.fromLTRB(CxSpace.xl, 0, CxSpace.xl, 4),
             child: Column(
@@ -3242,7 +3707,7 @@ class _CartSheetState extends State<_CartSheet> {
           ? Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const CxDragHandle(),
+                const CxSheetHandleBar(),
                 const CxEmptyState(
                   icon: Icons.shopping_cart_outlined,
                   title: 'Cart is empty',
@@ -3250,9 +3715,11 @@ class _CartSheetState extends State<_CartSheet> {
                 SizedBox(height: MediaQuery.of(context).padding.bottom + CxSpace.lg),
               ],
             )
+          // Height follows the items (small for 1–2), up to 75% then scrolls.
           : Column(
+              mainAxisSize: MainAxisSize.min,
               children: [
-                const CxDragHandle(),
+                const CxSheetHandleBar(),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(CxSpace.xl, 0, CxSpace.xl, CxSpace.md),
                   child: Row(
@@ -3266,50 +3733,55 @@ class _CartSheetState extends State<_CartSheet> {
                   ),
                 ),
                 const Divider(height: 1),
-                Expanded(
-                  child: ListView.separated(
+                Flexible(
+                  child: Padding(
                     padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, CxSpace.md),
-                    itemCount: cart.length,
-                    separatorBuilder: (_, __) => const SizedBox(height: CxSpace.sm),
-                    itemBuilder: (_, i) {
-                      final t = cart[i];
-                      return Container(
-                        padding: const EdgeInsets.fromLTRB(CxSpace.md, CxSpace.md, 4, CxSpace.md),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: CxRadius.lgAll,
-                          border: Border.all(color: CxColors.border),
-                        ),
-                        child: Row(
-                          children: [
-                            CxIconBadge(
-                              icon: t.type == 'package' ? Icons.inventory_2_outlined : Icons.science_outlined,
-                              tone: t.type == 'package' ? CxTone.brand : CxTone.info,
-                              size: 40,
-                            ),
-                            const SizedBox(width: CxSpace.md),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(t.name, style: CxText.cardTitle),
-                                  const SizedBox(height: 2),
-                                  Text(t.category, style: CxText.caption),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: CxRadius.lgAll,
+                        border: Border.all(color: CxColors.border),
+                      ),
+                      clipBehavior: Clip.antiAlias,
+                      child: ListView.separated(
+                        shrinkWrap: true,
+                        padding: EdgeInsets.zero,
+                        itemCount: cart.length,
+                        separatorBuilder: (_, __) => const Divider(height: 1, color: CxColors.border),
+                        itemBuilder: (_, i) {
+                          final t = cart[i];
+                          final isPackage = t.type == 'package';
+                          return Padding(
+                            padding: const EdgeInsets.fromLTRB(CxSpace.md, 8, 4, 8),
+                            child: Row(
+                              children: [
+                                if (isPackage) ...[
+                                  const Icon(Icons.inventory_2_outlined, size: 18, color: CxColors.brand),
+                                  const SizedBox(width: 8),
                                 ],
-                              ),
+                                Expanded(
+                                  child: Text.rich(
+                                    TextSpan(children: [
+                                      TextSpan(text: t.name, style: CxText.cardTitle),
+                                      if (t.category.trim().isNotEmpty)
+                                        TextSpan(text: ' · ${t.category}', style: CxText.caption),
+                                    ]),
+                                  ),
+                                ),
+                                const SizedBox(width: CxSpace.sm),
+                                Text('₹${t.finalPrice.toInt()}', style: CxText.price),
+                                CxIconButton(
+                                  icon: Icons.delete_outline_rounded,
+                                  tooltip: 'Remove ${t.name}',
+                                  color: CxColors.error,
+                                  onPressed: () => _remove(t),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: CxSpace.sm),
-                            Text('₹${t.finalPrice.toInt()}', style: CxText.price),
-                            CxIconButton(
-                              icon: Icons.delete_outline_rounded,
-                              tooltip: 'Remove ${t.name}',
-                              color: CxColors.error,
-                              onPressed: () => _remove(t),
-                            ),
-                          ],
-                        ),
-                      );
-                    },
+                          );
+                        },
+                      ),
+                    ),
                   ),
                 ),
                 Container(
@@ -3482,15 +3954,15 @@ class _DrawerItem extends StatelessWidget {
 
 // ─── Prescription Upload Sheet ────────────────────────────────────────────────
 
-class _PrescriptionUploadSheet extends StatefulWidget {
+class PrescriptionUploadSheet extends StatefulWidget {
   final MemberModel member;
-  const _PrescriptionUploadSheet({required this.member});
+  const PrescriptionUploadSheet({super.key, required this.member});
 
   @override
-  State<_PrescriptionUploadSheet> createState() => _PrescriptionUploadSheetState();
+  State<PrescriptionUploadSheet> createState() => _PrescriptionUploadSheetState();
 }
 
-class _PrescriptionUploadSheetState extends State<_PrescriptionUploadSheet> {
+class _PrescriptionUploadSheetState extends State<PrescriptionUploadSheet> {
   static const int _maxFiles = 5;
   final List<_PresDoc> _uploads = [];
   bool _isPicking = false;
@@ -3689,7 +4161,7 @@ class _PrescriptionUploadSheetState extends State<_PrescriptionUploadSheet> {
       child: Column(
         children: [
           // ── Handle ──────────────────────────────────────
-          const CxDragHandle(),
+          const CxSheetHandleBar(),
 
           // ── Header ──────────────────────────────────────
           Padding(
