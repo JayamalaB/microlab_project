@@ -101,7 +101,6 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   bool _loadingTests = false;
   String _searchQuery = '';
   int?   _selectedPackageCategoryId;  // null = All
-  String _selectedAudience = 'General'; // General (= all) / Men / Women / Kids
   bool _showOffersOnly = false;
 
   final List<BranchModel> _branches = [];
@@ -219,7 +218,6 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       final page = await ApiService.getPackagesPage(
         search:             _searchQuery,
         packageCategoryId:  _selectedPackageCategoryId,
-        audience:           _selectedAudience == 'General' ? null : _selectedAudience.toLowerCase(),
         offersOnly:         _showOffersOnly,
         limit:              _pageSize,
         mode:               _isLabTest ? 'lab' : 'home',
@@ -246,7 +244,6 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       final page = await ApiService.getPackagesPage(
         search:             _searchQuery,
         packageCategoryId:  _selectedPackageCategoryId,
-        audience:           _selectedAudience == 'General' ? null : _selectedAudience.toLowerCase(),
         offersOnly:         _showOffersOnly,
         limit:              _pageSize,
         offset:             _allTests.length,
@@ -1070,7 +1067,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  // Group tabs: Offers + General/Men/Women/Kids
+                  // Offers chip + category tabs in one scrollable row
                   SizedBox(
                     height: 30,
                     child: ListView(
@@ -1086,28 +1083,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                             _loadTests();
                           },
                         ),
-                        ...['General', 'Men', 'Women', 'Kids'].map((g) => Padding(
-                          padding: const EdgeInsets.only(left: 8),
-                          child: _CategoryTab(
-                            label: g == 'General' ? 'All' : g,
-                            selected: _selectedAudience == g,
-                            onTap: () {
-                              setState(() => _selectedAudience = g);
-                              _loadTests();
-                            },
-                          ),
-                        )),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 5),
-                  // Category tabs
-                  SizedBox(
-                    height: 30,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
-                      children: [
+                        const SizedBox(width: 8),
                         _CategoryTab(
                           label: 'All',
                           selected: _selectedPackageCategoryId == null,
@@ -3112,8 +3088,7 @@ class _TestCard extends StatelessWidget {
     // A compact row inside the bordered list. Tapping it adds / removes the
     // test (same as before).
     final meta = [
-      if (test.reportStatus.trim().isNotEmpty) 'Report in ${formatReportTat(test.reportStatus)}',
-      if (test.category.trim().isNotEmpty) test.category,
+      if (test.reportStatus.trim().isNotEmpty) 'Report within ${formatReportTat(test.reportStatus)}',
     ].join(' · ');
     return Semantics(
       button: true,
@@ -3147,7 +3122,18 @@ class _TestCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(test.name, style: CxText.cardTitle),
+                  Text.rich(TextSpan(children: [
+                    TextSpan(text: test.name, style: CxText.cardTitle),
+                    if (test.testCode != null) ...[
+                      const TextSpan(text: ' '),
+                      TextSpan(
+                        text: '(${test.testCode})',
+                        style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w400,
+                          color: CxColors.textSecondary),
+                      ),
+                    ],
+                  ])),
                   if (meta.isNotEmpty || test.docRequired) ...[
                     const SizedBox(height: 3),
                     Text.rich(
@@ -3231,13 +3217,14 @@ String _inrGroup(int n) {
   return '${neg ? '-' : ''}${parts.join(',')},$last3';
 }
 
-/// "24" (hours) → "1 day", "6" → "6 hours"; anything else as it is.
+/// "24" → "24 hours", "6" → "6 hours"; anything else as-is.
 String formatReportTat(String raw) {
-  final hours = int.tryParse(raw.trim());
-  if (hours == null) return raw.trim();
-  if (hours < 24) return '$hours hour${hours == 1 ? '' : 's'}';
-  final days = hours ~/ 24;
-  return '$days day${days == 1 ? '' : 's'}';
+  final trimmed = raw.trim();
+  // Strip trailing " hrs" suffix if server sends it
+  final numStr = trimmed.replaceAll(RegExp(r'\s*hrs?$', caseSensitive: false), '').trim();
+  final hours = int.tryParse(numStr);
+  if (hours == null) return trimmed;
+  return '$hours hour${hours == 1 ? '' : 's'}';
 }
 
 // ─── Section Header ───────────────────────────────────────────────────────────

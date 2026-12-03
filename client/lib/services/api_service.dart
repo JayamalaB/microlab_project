@@ -216,7 +216,14 @@ class ApiService {
     if (body['success'] != true) {
       throw Exception(body['message'] ?? 'Could not load tests');
     }
-    final items = (body['data'] as List)
+    final rawList = body['data'] as List;
+    if (rawList.isNotEmpty) {
+      final first = rawList.first as Map<String, dynamic>;
+      debugPrint('[API] test sample — name: ${first['name']}, test_code: ${first['test_code']}, report_sts: ${first['report_sts']}');
+    } else {
+      debugPrint('[API] getPackagesPage returned empty list');
+    }
+    final items = rawList
         .map((p) => TestModel.fromJson(p as Map<String, dynamic>))
         .toList();
     return (

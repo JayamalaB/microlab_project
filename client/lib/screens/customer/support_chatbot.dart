@@ -452,7 +452,7 @@ class SupportChatbotButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(28),
         child: Container(
           height: CxSize.minTouch,
-          width: CxSize.minTouch,
+          padding: const EdgeInsets.symmetric(horizontal: 16),
           decoration: BoxDecoration(
             color: AppColors.brandGreen,
             borderRadius: BorderRadius.circular(28),
@@ -464,7 +464,14 @@ class SupportChatbotButton extends StatelessWidget {
               ),
             ],
           ),
-          child: const Icon(Icons.support_agent_rounded, color: Colors.white, size: 24),
+          child: const Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.chat_bubble_rounded, color: Colors.white, size: 18),
+              SizedBox(width: 6),
+              Text('Chat', style: TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w700)),
+            ],
+          ),
         ),
       ),
       ),
@@ -1395,7 +1402,7 @@ class _ChatbotSheetState extends State<_ChatbotSheet> {
               borderRadius: BorderRadius.circular(10),
               border: Border.all(color: Colors.white.withValues(alpha: 0.28), width: 1.5),
             ),
-            child: const Icon(Icons.support_agent_rounded, color: Colors.white, size: 20),
+            child: const Icon(Icons.chat_bubble_rounded, color: Colors.white, size: 20),
           ),
           const SizedBox(width: 12),
           const Expanded(
@@ -2036,7 +2043,7 @@ class _BotAvatar extends StatelessWidget {
             color: AppColors.brandGreen.withValues(alpha: 0.35),
             blurRadius: 8, offset: const Offset(0, 2))],
       ),
-      child: const Icon(Icons.support_agent_rounded, color: Colors.white, size: 18),
+      child: const Icon(Icons.chat_bubble_rounded, color: Colors.white, size: 18),
     );
   }
 }

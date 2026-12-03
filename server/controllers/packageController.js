@@ -17,7 +17,8 @@ exports.getPackages = async (req, res) => {
          pre_instructions                                                   AS pre_instrs,
          offer_start_date                                                   AS start_date,
          offer_end_date                                                     AS end_date,
-         CONCAT(COALESCE(report_tat_hours, 24), ' hrs')                    AS report_sts
+         CONCAT(COALESCE(report_tat_hours, 24), ' hrs')                    AS report_sts,
+         test_code
        FROM ip_products
        WHERE product_active = 1 AND deleted_at IS NULL
        ORDER BY product_category ASC, product_name ASC`
