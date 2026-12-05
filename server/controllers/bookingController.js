@@ -3,7 +3,7 @@ const db       = require('../config/db');
 const settings = require('../config/settings');
 const { calculateHomeCollectionProduct, FareCalculationError, resolveMainBranchId } = require('../services/fareCalculator');
 const { syncBookingToClient } = require('../services/clientSync');
-const { sendToBookingOwner, refLabelOf } = require('../services/customerPush');
+const { sendToBookingOwner, refLabelOf, refLabel } = require('../services/customerPush');
 const { messaging } = require('../config/firebase');
 const userSessions = require('../services/userSessions');
 const { getSecret, refreshSecret } = require('../services/secretCache');
@@ -428,13 +428,15 @@ exports.createBooking = async (req, res) => {
               const fcmToken = techUser?.user_notification_token || techUser?.live_fcm_token;
               logPreferred(`Step 7 — tech=${techUser?.user_name} fcmToken=${fcmToken ? fcmToken.slice(0,20)+'…' : 'MISSING'} messaging=${!!messaging}`);
               if (fcmToken && messaging) {
+                // "Ref No. 183114" once the lab has numbered it, else the Admin No.
+                const label = (await refLabel(bookingId)) || `Admin No. ${bookingRef}`;
                 await messaging.send({
                   token: fcmToken,
                   notification: {
                     title: 'New Booking Request 🏥',
-                    body:  `A customer has requested you for booking #${bookingRef}. Please check your app.`,
+                    body:  `A customer has requested you for booking ${label}. Please check your app.`,
                   },
-                  data: { bookingId: String(bookingId), type: 'preferred_assignment' },
+                  data: { bookingId: String(bookingId), type: 'preferred_assignment', refLabel: label },
                 });
                 logPreferred(`Step 8 — FCM sent ✅`);
                 blog(`📲 FCM sent to preferred technician — technician_id=${techId} booking_id=${bookingId}`);

@@ -44,10 +44,12 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       onDidReceiveBackgroundNotificationResponse: onBackgroundNotificationAction,
     );
     final bookingId = message.data['bookingId']?.toString() ?? '';
+    // "Ref No. 183114" from the server (Admin No. before the lab sync).
+    final ref = message.data['refLabel']?.toString().trim() ?? '';
     await plugin.show(
       bookingId.hashCode,
       'Booking Assigned',
-      'You have been assigned a booking #$bookingId. Open the app to view.',
+      'You have been assigned ${ref.isEmpty ? 'a booking' : 'booking $ref'}. Open the app to view.',
       const NotificationDetails(
         android: AndroidNotificationDetails(
           channelId,
@@ -260,11 +262,13 @@ class NotificationService {
 
     if (type == 'preferred_assignment') {
       final bookingId = int.tryParse(message.data['bookingId']?.toString() ?? '') ?? 0;
+      // "Ref No. 183114" from the server (Admin No. before the lab sync).
+      final ref = message.data['refLabel']?.toString().trim() ?? '';
       // Show a simple heads-up notification (no Accept/Decline — already assigned).
       _localNotifs.show(
         bookingId,
         'Booking Assigned',
-        'You have been assigned booking #$bookingId. No action needed.',
+        'You have been assigned ${ref.isEmpty ? 'a booking' : 'booking $ref'}. No action needed.',
         const NotificationDetails(
           android: AndroidNotificationDetails(
             _channelId,
