@@ -8,11 +8,16 @@ import 'package:microlab/widgets/customer/cx_widgets.dart';
 /// Customer Home banner — auto-sliding images from the admin panel
 /// (ip_app_sliders, placement = home), the same way as the login slides.
 ///
+/// - Peek carousel: the centre banner takes 86% of the width and the
+///   previous / next ones show a little at the sides, slightly smaller,
+///   growing as they slide into the centre. Place it WITHOUT the page's side
+///   padding so the side banners reach the screen edges.
 /// - Shown only when the admin has home banners; otherwise (none, no
 ///   internet) nothing at all — the section is hidden.
 /// - Shape follows the images' own size (1080×540 → 2:1), so they aren't cut.
 /// - Every 3.5 s to the next one, endless forward loop, paused while touched.
-/// - Title / subtitle over the image when set. No tap action (like login).
+/// - Dots inside the banner, bottom centre. Title / subtitle over the image
+///   when set. No tap action (like login).
 /// - Reloads when [reloadTick] changes (Home's pull-to-refresh).
 class HomeBannerSlider extends StatefulWidget {
   final int reloadTick;
@@ -24,7 +29,11 @@ class HomeBannerSlider extends StatefulWidget {
 
 class _HomeBannerSliderState extends State<HomeBannerSlider> {
   static const int _loopStart = 10000;
-  final PageController _controller = PageController(initialPage: _loopStart);
+  static const double _viewport = 0.86;   // centre banner's share of the width
+  static const double _gap = 8;           // space between banners
+  static const double _sideScale = 0.92;  // size of the peeking banners
+
+  final PageController _controller = PageController(initialPage: _loopStart, viewportFraction: _viewport);
   int _page = _loopStart;
   Timer? _timer;
   List<Map<String, dynamic>> _slides = const [];
@@ -88,6 +97,14 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
         _ => Alignment.center,
       };
 
+  // 1.0 for the banner in the centre, down to _sideScale for the side ones.
+  double _scaleFor(int i) {
+    final page = _controller.hasClients && _controller.position.haveDimensions
+        ? (_controller.page ?? _page.toDouble())
+        : _page.toDouble();
+    return (1 - (page - i).abs() * (1 - _sideScale)).clamp(_sideScale, 1.0);
+  }
+
   @override
   void dispose() {
     _timer?.cancel();
@@ -105,50 +122,77 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
     final h = (slides.first['height'] as num?)?.toDouble() ?? 540;
     final ratio = (w > 0 && h > 0) ? w / h : 2.0;
     final index = _page % slides.length;
+    final many = slides.length > 1;
 
     return Padding(
-      padding: const EdgeInsets.only(top: CxSpace.xxl),
-      child: Column(
-        children: [
-          AspectRatio(
-            aspectRatio: ratio,
-            child: ClipRRect(
-              borderRadius: CxRadius.lgAll,
-              child: Listener(
-                onPointerDown: (_) => _timer?.cancel(),
-                onPointerUp: (_) => _startTimer(),
-                onPointerCancel: (_) => _startTimer(),
-                child: PageView.builder(
-                  controller: _controller,
-                  itemCount: slides.length < 2 ? 1 : null,
-                  onPageChanged: (i) => setState(() => _page = i),
-                  itemBuilder: (_, i) => _BannerPage(
-                    slide: slides[i % slides.length],
-                    fit: _fitFor(slides[i % slides.length]['fit_mode'] as String?),
-                    alignment: _alignmentFor(slides[i % slides.length]['crop_position'] as String?),
-                    onBroken: _markBroken,
+      padding: const EdgeInsets.only(top: 14),
+      child: LayoutBuilder(builder: (_, box) {
+        // Height of one banner = its width (86% minus the gap) / its ratio.
+        final height = (box.maxWidth * _viewport - _gap) / ratio;
+        return SizedBox(
+          height: height,
+          child: Listener(
+            onPointerDown: (_) => _timer?.cancel(),
+            onPointerUp: (_) => _startTimer(),
+            onPointerCancel: (_) => _startTimer(),
+            child: PageView.builder(
+              controller: _controller,
+              itemCount: many ? null : 1,
+              onPageChanged: (i) => setState(() => _page = i),
+              itemBuilder: (_, i) {
+                final slide = slides[i % slides.length];
+                return AnimatedBuilder(
+                  animation: _controller,
+                  builder: (_, child) => Transform.scale(scale: _scaleFor(i), child: child),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: _gap / 2),
+                    child: ClipRRect(
+                      borderRadius: CxRadius.lgAll,
+                      child: Stack(fit: StackFit.expand, children: [
+                        _BannerPage(
+                          slide: slide,
+                          fit: _fitFor(slide['fit_mode'] as String?),
+                          alignment: _alignmentFor(slide['crop_position'] as String?),
+                          onBroken: _markBroken,
+                          textBottom: many ? 26 : 12,
+                        ),
+                        // Dots inside the banner, bottom centre.
+                        if (many)
+                          Positioned(
+                            left: 0,
+                            right: 0,
+                            bottom: 8,
+                            child: Center(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.22),
+                                  borderRadius: CxRadius.pill,
+                                ),
+                                child: AnimatedSmoothIndicator(
+                                  activeIndex: index,
+                                  count: slides.length,
+                                  effect: const ExpandingDotsEffect(
+                                    dotHeight: 6,
+                                    dotWidth: 6,
+                                    expansionFactor: 3,
+                                    spacing: 5,
+                                    activeDotColor: Colors.white,
+                                    dotColor: Color(0x88FFFFFF),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ]),
+                    ),
                   ),
-                ),
-              ),
+                );
+              },
             ),
           ),
-          if (slides.length > 1) ...[
-            const SizedBox(height: 10),
-            AnimatedSmoothIndicator(
-              activeIndex: index,
-              count: slides.length,
-              effect: const ExpandingDotsEffect(
-                dotHeight: 6,
-                dotWidth: 6,
-                expansionFactor: 3,
-                spacing: 5,
-                activeDotColor: AppColors.brandGreen,
-                dotColor: Color(0x442A9D5C),
-              ),
-            ),
-          ],
-        ],
-      ),
+        );
+      }),
     );
   }
 }
@@ -158,7 +202,14 @@ class _BannerPage extends StatelessWidget {
   final BoxFit fit;
   final Alignment alignment;
   final void Function(int id) onBroken;
-  const _BannerPage({required this.slide, required this.fit, required this.alignment, required this.onBroken});
+  final double textBottom;   // above the dots when there are several banners
+  const _BannerPage({
+    required this.slide,
+    required this.fit,
+    required this.alignment,
+    required this.onBroken,
+    this.textBottom = 12,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -195,7 +246,7 @@ class _BannerPage extends StatelessWidget {
           Positioned(
             left: 16,
             right: 16,
-            bottom: 12,
+            bottom: textBottom,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,

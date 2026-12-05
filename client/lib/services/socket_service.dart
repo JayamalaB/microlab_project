@@ -30,6 +30,15 @@ class SocketBooking {
   final String? appointmentTime; // "06:30" — exact time within slot
   final String? notes;           // customer's booking notes (ip_bookings.notes)
   final String? referenceNo;     // ip_bookings.reference_no (ASMX bill_id)
+  final String? bookingRef;      // ip_bookings.booking_ref (Admin No.)
+
+  // The number shown to the phlebotomist: "Ref No. 183114", or the Admin No.
+  // before the booking has synced to the lab. null when neither is known.
+  String? get refLabel {
+    if ((referenceNo ?? '').isNotEmpty) return 'Ref No. $referenceNo';
+    if ((bookingRef ?? '').isNotEmpty) return 'Admin No. $bookingRef';
+    return null;
+  }
 
   SocketBooking({
     required this.bookingId,
@@ -50,6 +59,7 @@ class SocketBooking {
     this.appointmentTime,
     this.notes,
     this.referenceNo,
+    this.bookingRef,
   });
 
   factory SocketBooking.fromJson(Map<String, dynamic> j) => SocketBooking(
@@ -70,7 +80,9 @@ class SocketBooking {
         slotId:          j['slotId']          != null ? _toInt(j['slotId'])    : null,
         slotLabel:       j['slotLabel']       as String?,
         appointmentTime: j['appointmentTime'] as String?,
-        referenceNo:     j['referenceNo']     as String?,
+        // FCM sends '' when unknown; the socket may send a number.
+        referenceNo:     _textOrNull(j['referenceNo']),
+        bookingRef:      _textOrNull(j['bookingRef']),
         // FCM sends '' when there are no notes.
         notes: (j['notes'] as String?)?.trim().isNotEmpty == true
             ? (j['notes'] as String).trim()
@@ -79,6 +91,11 @@ class SocketBooking {
 
   static int _toInt(dynamic v) =>
       v is int ? v : int.tryParse(v?.toString() ?? '0') ?? 0;
+
+  static String? _textOrNull(dynamic v) {
+    final s = v?.toString().trim() ?? '';
+    return s.isEmpty ? null : s;
+  }
 
   // Handles both num (from Socket.IO) and String (from FCM data payload).
   static double? _toDouble(dynamic v) {

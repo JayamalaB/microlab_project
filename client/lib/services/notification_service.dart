@@ -52,11 +52,14 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   final booking = SocketBooking.fromJson(data);
   final name    = booking.patientName.isEmpty ? 'Patient' : booking.patientName;
   final address = booking.patientAddress.isEmpty ? 'Location pending' : booking.patientAddress;
+  // Ref No. (lab) or Admin No. — never our internal booking id.
+  final ref     = booking.refLabel;
+  final heading = ref == null ? name : '$name · $ref';
 
   await plugin.show(
     booking.bookingId,
     'New Booking Request',
-    '$name · #${booking.bookingId}',
+    heading,
     NotificationDetails(
       android: AndroidNotificationDetails(
         channelId,
@@ -67,9 +70,9 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         enableVibration: true,
         timeoutAfter: 40000,
         styleInformation: BigTextStyleInformation(
-          '$name · Booking #${booking.bookingId}\n'
+          '$heading\n'
           '📍 $address\n'
-          '🕐 ${formatBookingTime(booking.createdAt)}'
+          '🕐 ${appointmentLabel(booking)}'
           '${booking.notes != null ? '\n📝 Note: ${booking.notes}' : ''}',
         ),
         actions: const [

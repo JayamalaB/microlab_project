@@ -3,7 +3,7 @@
 // the technician who had already accepted it.
 jest.mock('../../config/db');
 jest.mock('../../config/firebase', () => ({ messaging: null }));
-jest.mock('../../services/customerPush', () => ({ sendToBookingOwner: jest.fn() }));
+jest.mock('../../services/customerPush', () => ({ ...jest.requireActual("../../services/customerPush"), sendToBookingOwner: jest.fn() }));
 jest.mock('../../services/clientSync', () => ({ syncVisitCompletionToClient: jest.fn(), syncBookingToClient: jest.fn() }));
 jest.mock('../../utils/dbLogger');
 jest.mock('../../services/technicianBranches', () => ({

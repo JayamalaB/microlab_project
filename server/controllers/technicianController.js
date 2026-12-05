@@ -441,7 +441,7 @@ exports.cancelAssignedBooking = async (req, res) => {
       allIds,
       technicianId,
       notifyTitle: 'Booking Unassigned',
-      notifyBody:  `You are no longer assigned to booking ${tc.reference_no ?? tc.booking_ref} (${reason.replace(/_/g, ' ')}). It has been re-dispatched.`,
+      notifyBody:  `You are no longer assigned to booking ${require('../services/customerPush').refLabelOf(tc) ?? ''} (${reason.replace(/_/g, ' ')}). It has been re-dispatched.`,
       notifyType:  'booking_unassigned',
       excludeFromRedispatch: true,
       technicianCancelReason: reason,
@@ -794,9 +794,9 @@ exports.rescheduleAssignedBooking = async (req, res) => {
     // Tell the customer.
     const when = `${_shortDate(slot.slot_date)}, ${slot.slot_label}`;
     try {
-      const { sendToBookingOwner } = require('../services/customerPush');
+      const { sendToBookingOwner, refLabelOf } = require('../services/customerPush');
       sendToBookingOwner(bookingId, 'Booking rescheduled',
-        `Your phlebotomist moved booking ${job.reference_no ?? job.booking_ref} to ${when}.`,
+        `Your phlebotomist moved booking ${refLabelOf(job) ?? ''} to ${when}.`,
         { type: 'booking_rescheduled' }
       ).catch(() => {});
     } catch (_) { /* push is optional */ }

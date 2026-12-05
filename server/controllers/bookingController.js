@@ -3,7 +3,7 @@ const db       = require('../config/db');
 const settings = require('../config/settings');
 const { calculateHomeCollectionProduct, FareCalculationError, resolveMainBranchId } = require('../services/fareCalculator');
 const { syncBookingToClient } = require('../services/clientSync');
-const { sendToBookingOwner } = require('../services/customerPush');
+const { sendToBookingOwner, refLabelOf } = require('../services/customerPush');
 const { messaging } = require('../config/firebase');
 const userSessions = require('../services/userSessions');
 const { getSecret, refreshSecret } = require('../services/secretCache');
@@ -1026,7 +1026,7 @@ exports.cancelBooking = async (req, res) => {
             token: fcmToken,
             notification: {
               title: 'Booking Cancelled ❌',
-              body:  `Booking ${booking.reference_no ?? booking.booking_ref} has been cancelled by the customer. Do not travel to the location.`,
+              body:  `Booking ${refLabelOf(booking) ?? ''} has been cancelled by the customer. Do not travel to the location.`,
             },
             data: {
               type:        'booking_cancelled',
@@ -3190,7 +3190,7 @@ exports.rescheduleBooking = async (req, res) => {
   try {
     // ── Load booking ──────────────────────────────────────────────────────────
     const [[booking]] = await db.execute(
-      `SELECT b.booking_id, b.booking_ref, b.status, b.booking_type,
+      `SELECT b.booking_id, b.booking_ref, b.reference_no, b.status, b.booking_type,
               b.available_slot_id AS old_slot_id, b.booking_date AS old_date,
               b.reschedule_count, b.visit_group_id
        FROM ip_bookings b
@@ -3406,7 +3406,7 @@ exports.rescheduleBooking = async (req, res) => {
         allIds,
         technicianId: tcRow.technician_id,
         notifyTitle:  'Booking Rescheduled',
-        notifyBody:   `Booking ${booking.booking_ref} was rescheduled by the customer to ${collectionDate} at ${newSlot.slot_label}. You are no longer assigned — it will be re-dispatched.`,
+        notifyBody:   `Booking ${refLabelOf(booking) ?? ''} was rescheduled by the customer to ${collectionDate} at ${newSlot.slot_label}. You are no longer assigned — it will be re-dispatched.`,
         notifyType:   'booking_unassigned',
       });
     }

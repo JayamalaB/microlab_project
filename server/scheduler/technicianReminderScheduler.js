@@ -27,6 +27,7 @@ const path     = require('path');
 const cron     = require('node-cron');
 const db       = require('../config/db');
 const userSessions = require('../services/userSessions');
+const { refLabelOf } = require('../services/customerPush');
 const settings = require('../config/settings');
 const { messaging } = require('../config/firebase');
 const dbLogger = require('../utils/dbLogger');
@@ -95,20 +96,22 @@ function buildMessage(decision, row) {
   const at   = timeLabel(row.appt_time);
   const who  = row.patient_name || 'the customer';
   const area = row.city || '';
+  const ref  = refLabelOf(row);   // "Ref No. 183114" (Admin No. before the lab sync)
   if (decision.kind === 'reminder') {
     const mins = Math.max(1, Number(row.mins_to_appt));
     return {
       type:  'booking_reminder',
       title: `Upcoming booking in ${mins} min ⏰`,
-      body:  `${at} · ${who}${area ? ` · ${area}` : ''}. Start your journey on time.`,
+      body:  `${at} · ${who}${area ? ` · ${area}` : ''}${ref ? ` · ${ref}` : ''}. Start your journey on time.`,
     };
   }
+  const booking = `Booking${ref ? ` ${ref}` : ''} at ${at} for ${who}`;
   return {
     type:  'booking_late_alert',
     title: `You're ${decision.lateBy} minutes late ⚠️`,
     body:  decision.kind === 'late2'
-      ? `Booking at ${at} for ${who} — the customer is waiting. Start your journey or call the customer.`
-      : `Booking at ${at} for ${who} — start your journey now.`,
+      ? `${booking} — the customer is waiting. Start your journey or call the customer.`
+      : `${booking} — start your journey now.`,
   };
 }
 
@@ -116,7 +119,7 @@ const DUE_ROWS_SQL = `
   SELECT tc.booking_id, tc.technician_id,
          tc.reminder_sent_at, tc.late_alert_1_sent_at, tc.late_alert_2_sent_at,
          TIMESTAMPDIFF(MINUTE, tc.assigned_at, NOW()) AS mins_since_assigned,
-         b.booking_ref, b.city, p.patient_name,
+         b.booking_ref, b.reference_no, b.city, p.patient_name,
          COALESCE(ias.slot_time, s.slot_start) AS appt_time,
          TIMESTAMPDIFF(MINUTE, NOW(),
            CONCAT(b.booking_date, ' ', COALESCE(ias.slot_time, s.slot_start))) AS mins_to_appt

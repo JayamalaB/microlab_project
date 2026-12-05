@@ -165,13 +165,21 @@ class BookingNotificationService {
       'branchId':       booking.branchId,
       'branchName':     booking.branchName,
       'notes':          booking.notes,
+      'slotLabel':       booking.slotLabel,
+      'appointmentTime': booking.appointmentTime,
+      'referenceNo':    booking.referenceNo,
+      'bookingRef':     booking.bookingRef,
       'createdAt':      booking.createdAt.toIso8601String(),
     });
+
+    // Ref No. (lab) or Admin No. — never our internal booking id.
+    final ref     = booking.refLabel;
+    final heading = ref == null ? name : '$name · $ref';
 
     await _plugin.show(
       booking.bookingId,
       'New Booking Request',
-      '$name · #${booking.bookingId}',
+      heading,
       NotificationDetails(
         android: AndroidNotificationDetails(
           _channelId,
@@ -182,9 +190,9 @@ class BookingNotificationService {
           enableVibration: true,
           timeoutAfter: AppConstants.bookingRequestTimeoutSeconds * 1000,
           styleInformation: BigTextStyleInformation(
-            '$name · Booking #${booking.bookingId}\n'
+            '$heading\n'
             '📍 $address\n'
-            '🕐 ${formatBookingTime(booking.createdAt)}'
+            '🕐 ${appointmentLabel(booking)}'
             '${booking.notes != null ? '\n📝 Note: ${booking.notes}' : ''}',
           ),
           actions: const [
@@ -300,6 +308,25 @@ class BookingNotificationService {
 }
 
 // ─── Shared time formatter ────────────────────────────────────────────────────
+
+/// The appointment time for the booking-request notification: "Slot: 11:00 AM"
+/// from the exact time ("11:00"), else the slot label, else — older servers
+/// that send neither — when the booking was made.
+String appointmentLabel(SocketBooking b) {
+  final t = (b.appointmentTime ?? '').trim();
+  final parts = t.split(':');
+  if (parts.length >= 2) {
+    final h = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (h != null && m != null) {
+      final h12 = h % 12 == 0 ? 12 : h % 12;
+      return 'Slot: $h12:${m.toString().padLeft(2, '0')} ${h < 12 ? 'AM' : 'PM'}';
+    }
+  }
+  final label = (b.slotLabel ?? '').trim();
+  if (label.isNotEmpty) return 'Slot: $label';
+  return formatBookingTime(b.createdAt);
+}
 
 String formatBookingTime(DateTime dt) {
   final hour = dt.hour > 12 ? dt.hour - 12 : (dt.hour == 0 ? 12 : dt.hour);

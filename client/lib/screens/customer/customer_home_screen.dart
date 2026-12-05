@@ -824,14 +824,44 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
         setState(() => _bannerTick++);   // home banners reload too
         return Future.wait([_loadPatients(), _loadRecentBooking()]);
       },
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.lg, CxSpace.gutter, 120),
-        children: [
+      // Sections (with the side margin) → banners (edge to edge, so the side
+      // banners peek in) → the rest of the screen, with the chat button in
+      // the middle of it. On a short screen the chat simply follows the
+      // banners and the page scrolls — it never sits over anything.
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            // Compact spacing so the whole Home fits one screen on most phones.
+            padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.sm, CxSpace.gutter, 0),
+            sliver: SliverList(delegate: SliverChildListDelegate(_homeSections())),
+          ),
+          // Admin's home banners (ip_app_sliders, placement = home) —
+          // auto-sliding peek carousel; hidden when there are none.
+          SliverToBoxAdapter(child: HomeBannerSlider(reloadTick: _bannerTick)),
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, CxSpace.md),
+              child: Column(children: [
+                const Spacer(),
+                Align(alignment: Alignment.centerRight, child: _ChatWithUsButton(onTap: _openSupportChatbot)),
+                const Spacer(),
+              ]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Search, Recent Bookings and Quick Actions.
+  List<Widget> _homeSections() => [
           // Search bar — tapping opens the booking / test-search flow
           GestureDetector(
             onTap: _startBooking,
             child: Container(
-              height: 52,
+              height: 46,
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(14),
@@ -857,7 +887,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               ]),
             ),
           ),
-          const SizedBox(height: CxSpace.xxl),
+          const SizedBox(height: 14),
 
           // Your Recent Bookings — latest booking of anyone on the account
           Row(children: [
@@ -869,7 +899,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               style: TextButton.styleFrom(
                 foregroundColor: CxColors.brand,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
-                minimumSize: const Size(48, 40),
+                minimumSize: const Size(48, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               child: const Row(mainAxisSize: MainAxisSize.min, children: [
                 Text('View All',
@@ -878,13 +909,13 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               ]),
             ),
           ]),
-          const SizedBox(height: CxSpace.sm),
+          const SizedBox(height: 6),
           _recentBookingCard(),
-          const SizedBox(height: CxSpace.xxl),
+          const SizedBox(height: 14),
 
           // Quick Actions — 2×2 grid
           const Text('Quick Actions', style: CxText.sectionTitle),
-          const SizedBox(height: CxSpace.md),
+          const SizedBox(height: CxSpace.sm),
           Row(children: [
             _QuickAction(
               icon: Icons.home_outlined,
@@ -902,7 +933,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               onTap: () => _startBooking(mode: 'Lab Test'),
             ),
           ]),
-          const SizedBox(height: 10),
+          const SizedBox(height: CxSpace.sm),
           Row(children: [
             _QuickAction(
               icon: Icons.upload_file_rounded,
@@ -920,15 +951,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               onTap: _openNearestBranch,
             ),
           ]),
-
-          // Admin's home banners (ip_app_sliders, placement = home) —
-          // auto-sliding; hidden when there are none.
-          HomeBannerSlider(reloadTick: _bannerTick),
-          const SizedBox(height: CxSpace.lg),
-        ],
-      ),
-    );
-  }
+        ];
 
   // Latest booking (getMyBookings is newest first). Tap → Bookings tab.
   Widget _recentBookingCard() {
@@ -1077,10 +1100,49 @@ class _HomeCard extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.all(CxSpace.lg),
+            padding: const EdgeInsets.all(CxSpace.md),
             child: child,
           ),
         ),
+        ),
+      );
+}
+
+/// "Chat with us": green circle with the chat icon, the label under it.
+class _ChatWithUsButton extends StatelessWidget {
+  final VoidCallback onTap;
+  const _ChatWithUsButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: 'Chat with us',
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: CxRadius.mdAll,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: AppColors.brandGreen,
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                        color: AppColors.brandGreen.withValues(alpha: 0.30),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3)),
+                  ],
+                ),
+                child: const Icon(Icons.chat_bubble_outline_rounded, color: Colors.white, size: 22),
+              ),
+              const SizedBox(height: 4),
+              const Text('Chat with us',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
+            ]),
+          ),
         ),
       );
 }
@@ -1111,14 +1173,14 @@ class _QuickAction extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
               child: Row(children: [
                 Container(
-                  width: 44, height: 44,
+                  width: 38, height: 38,
                   decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: CxRadius.mdAll),
-                  child: Icon(icon, color: color, size: 24),
+                  child: Icon(icon, color: color, size: 22),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(label,
