@@ -199,6 +199,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   // ── VIP: selected technician ─────────────────────────────
   TechnicianModel? _selectedTechnician;
 
+  // ── Preferred technician (customer choice at checkout) ───
+  List<Map<String, dynamic>> _preferredTechnicians = [];
+  int? _chosenPreferredTechnicianId; // null = no preference (auto-dispatch)
+
   // ── VIP: mock available technicians (replace with GET /api/technicians?date=&slot=) ──
   final List<TechnicianModel> _availableTechnicians = const [
     TechnicianModel(id: 't1', name: 'Dr. Arjun Sharma', mobile: '9876500001', rating: 4.9, totalReviews: 142, experience: '6 years', specializations: ['Phlebotomy', 'Diabetes', 'General'], available: true),
@@ -411,8 +415,27 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           ? TimeInterval(time: interval['time'] as String? ?? '', label: interval['label'] as String? ?? '')
           : null;
       _selectedTechnician = null;
+      _chosenPreferredTechnicianId = null;
       _expandedSection = 2; // auto-advance to Collection Info after time selected
     });
+    if (widget.mode == 'Home Collection') _fetchPreferredTechnicians();
+  }
+
+  Future<void> _fetchPreferredTechnicians() async {
+    try {
+      final res = await http.get(
+        Uri.parse('${AppConstants.serverUrl}/api/technicians/preferred'),
+      ).timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        setState(() {
+          _preferredTechnicians = List<Map<String, dynamic>>.from(body['data'] as List);
+        });
+      }
+    } catch (_) {
+      // silently ignore — preferred picker is optional
+    }
   }
 
   // ── Date strip (3 days) ───────────────────────────────────
@@ -706,10 +729,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => _AddMemberSheet(
-        primaryPatientId:  widget.patientId,
+        primaryPatientId:   widget.patientId,
         excludedPatientIds: excludedIds,
         onAdd: (m) => setState(() => _familyMembers.add(m)),
-        onMemberAdded: widget.onMemberAdded,
+        onMemberAdded:      widget.onMemberAdded,
+        isHomeCollection:   _isHomeCollection,
       ),
     );
   }
@@ -1019,6 +1043,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       if (_lng != null) 'collectionLongitude': _lng,
       if (_selectedSlot != null && int.tryParse(_selectedSlot!.id) != null)
         'availableSlotId': int.parse(_selectedSlot!.id),
+      if (_chosenPreferredTechnicianId != null)
+        'preferredTechnicianId': _chosenPreferredTechnicianId,
     };
 
     debugPrint('\n📤 [CHECKOUT] POST /api/bookings');
@@ -1351,6 +1377,88 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               tone: CxTone.warning,
               icon: Icons.location_off_outlined,
               message: 'Location not pinned on map — technician tracking will use address only.',
+            ),
+          ],
+          // Preferred technician picker — shown after a slot is selected
+          if (_selectedSlot != null && _preferredTechnicians.isNotEmpty) ...[
+            const SizedBox(height: CxSpace.md),
+            Row(children: [
+              const Text('Preferred Technician', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: CxColors.page,
+                  borderRadius: CxRadius.pill,
+                  border: Border.all(color: CxColors.border),
+                ),
+                child: const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+              ),
+            ]),
+            const SizedBox(height: 4),
+            const Text('Choose a technician or let us assign one for you.',
+                style: TextStyle(fontSize: 12, color: CxColors.textSecondary)),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 100,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _preferredTechnicians.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemBuilder: (_, i) {
+                  final tech = _preferredTechnicians[i];
+                  final techId = tech['technician_id'] as int?;
+                  final name   = (tech['name'] as String? ?? 'Technician').split(' ').first;
+                  final photo  = tech['photo'] as String?;
+                  final selected = _chosenPreferredTechnicianId == techId;
+                  return GestureDetector(
+                    onTap: () => setState(() => _chosenPreferredTechnicianId = techId),
+                    child: Container(
+                      width: 80,
+                      decoration: BoxDecoration(
+                        color: selected ? AppColors.brandGreenSurface : CxColors.page,
+                        borderRadius: CxRadius.mdAll,
+                        border: Border.all(
+                          color: selected ? AppColors.brandGreen : CxColors.border,
+                          width: selected ? 2 : 1,
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          CircleAvatar(
+                            radius: 22,
+                            backgroundColor: AppColors.brandGreenSurface,
+                            backgroundImage: photo != null && photo.isNotEmpty
+                                ? NetworkImage(photo)
+                                : null,
+                            child: photo == null || photo.isEmpty
+                                ? Text(name[0].toUpperCase(),
+                                    style: const TextStyle(
+                                        color: AppColors.brandGreen,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 16))
+                                : null,
+                          ),
+                          const SizedBox(height: 6),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Text(name,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: selected ? AppColors.brandGreen : CxColors.textPrimary,
+                                )),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
             ),
           ],
         ],
@@ -3125,12 +3233,14 @@ class _AddMemberSheet extends StatefulWidget {
   final Set<int> excludedPatientIds;
   final void Function(_FamilyMember) onAdd;
   final VoidCallback? onMemberAdded;
+  final bool isHomeCollection;
 
   const _AddMemberSheet({
     required this.primaryPatientId,
     required this.excludedPatientIds,
     required this.onAdd,
     this.onMemberAdded,
+    this.isHomeCollection = true,
   });
 
   @override
@@ -3756,20 +3866,26 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
   // Compact pick row (~44px): checkbox, name (+ Package tag), price.
   Widget _buildTestTile(TestModel t) {
     final checked = _selectedTests.containsKey(t.id);
-    void toggle() => setState(() {
-          if (checked) {
-            _selectedTests.remove(t.id);
-          } else {
-            _selectedTests[t.id] = t;
-          }
-        });
+    final disabled = widget.isHomeCollection ? !t.availableForHome : !t.availableForLab;
+    void toggle() {
+      if (disabled) return;
+      setState(() {
+        if (checked) {
+          _selectedTests.remove(t.id);
+        } else {
+          _selectedTests[t.id] = t;
+        }
+      });
+    }
     return Semantics(
-      button: true,
+      button: !disabled,
       selected: checked,
-      child: Material(
+      child: Opacity(
+        opacity: disabled ? 0.45 : 1.0,
+        child: Material(
         color: checked ? CxColors.brandSurface : Colors.white,
         child: InkWell(
-          onTap: toggle,
+          onTap: disabled ? null : toggle,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 44),
             child: Padding(
@@ -3779,7 +3895,7 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
                   width: 40,
                   child: Checkbox(
                     value: checked,
-                    onChanged: (_) => toggle(),
+                    onChanged: disabled ? null : (_) => toggle(),
                     activeColor: AppColors.brandGreen,
                     visualDensity: VisualDensity.compact,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -3791,6 +3907,11 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
                     if (t.type == 'package')
                       const Text('Package',
                           style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
+                    if (disabled)
+                      Text(
+                        !t.availableForHome ? 'Lab visit only' : 'Home collection only',
+                        style: const TextStyle(fontSize: 11, color: CxColors.textHint, fontWeight: FontWeight.w500),
+                      ),
                   ]),
                 ),
                 const SizedBox(width: 8),
@@ -3799,6 +3920,7 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
               ]),
             ),
           ),
+        ),
         ),
       ),
     );

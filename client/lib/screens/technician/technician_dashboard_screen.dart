@@ -46,6 +46,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
 
   StreamSubscription<SocketBooking>? _bookingRequestSub;
   StreamSubscription<SocketBooking>? _bookingNotifAcceptSub;
+  StreamSubscription<int>? _preferredAssignmentSub;
   bool _overlayOpen = false;
   int  _sessionRequestCount = 0;
 
@@ -277,6 +278,16 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
         BookingNotificationService.instance.onAccepted.listen((booking) {
       if (!mounted) return;
       _onBookingAccepted(booking);
+    });
+
+    // Preferred assignment: booking already confirmed in DB — skip overlay,
+    // just refresh the active bookings list and show a success banner.
+    _preferredAssignmentSub =
+        BookingNotificationService.instance.onPreferredAssignment.listen((bookingId) {
+      if (!mounted) return;
+      _loadActiveBookings();
+      AppMessages.success(context, 'Booking #$bookingId assigned to you',
+          duration: const Duration(seconds: 4));
     });
 
     // booking_cancelled is handled inside BookingRequestOverlay itself.
@@ -1032,6 +1043,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     WidgetsBinding.instance.removeObserver(this);
     _bookingRequestSub?.cancel();
     _bookingNotifAcceptSub?.cancel();
+    _preferredAssignmentSub?.cancel();
     _refreshTimer?.cancel();
     _stopLocationStream();
     if (_isOnline) {

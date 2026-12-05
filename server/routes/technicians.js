@@ -77,6 +77,9 @@ router.get('/:technicianId/slots', rolloutAuth, requireSameTechnician, technicia
 // PUT /api/technicians/:technicianId/slots — save availability slots
 router.put('/:technicianId/slots', rolloutAuth, requireSameTechnician, technicianController.saveSlots);
 
+// GET /api/technicians/preferred — is_preferred=1 technicians for customer checkout (no auth)
+router.get('/preferred', technicianController.getPreferred);
+
 // GET /api/technicians/stats  — total / online / offline counts
 router.get('/stats', rolloutAuth, requireTechnician, technicianController.getStats);
 

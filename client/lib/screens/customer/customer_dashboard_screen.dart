@@ -711,6 +711,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
               _addressAutoApplied = false;
               _addressConfirmed   = false;
             });
+            widget.onBack?.call();
           },
         ),
       ),
@@ -1197,12 +1198,17 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                         padding: EdgeInsets.zero,
                         itemCount: _filteredTests.length,
                         separatorBuilder: (_, __) => const Divider(height: 1, color: CxColors.border),
-                        itemBuilder: (_, i) => _TestCard(
-                          test: _filteredTests[i],
-                          inCart: _inCart(_filteredTests[i]),
-                          onAdd: () => _toggleCart(_filteredTests[i]),
-                          onTap: () => _showTestDetail(_filteredTests[i]),
-                        ),
+                        itemBuilder: (_, i) {
+                          final t = _filteredTests[i];
+                          final disabled = _isLabTest ? !t.availableForLab : !t.availableForHome;
+                          return _TestCard(
+                            test: t,
+                            inCart: _inCart(t),
+                            disabled: disabled,
+                            onAdd: disabled ? () {} : () => _toggleCart(t),
+                            onTap: () => _showTestDetail(t),
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -3074,6 +3080,7 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
 class _TestCard extends StatelessWidget {
   final TestModel test;
   final bool inCart;
+  final bool disabled;
   final VoidCallback onAdd;
   final VoidCallback onTap;
   const _TestCard({
@@ -3081,6 +3088,7 @@ class _TestCard extends StatelessWidget {
     required this.inCart,
     required this.onAdd,
     required this.onTap,
+    this.disabled = false,
   });
 
   @override
@@ -3091,12 +3099,14 @@ class _TestCard extends StatelessWidget {
       if (test.reportStatus.trim().isNotEmpty) 'Report within ${formatReportTat(test.reportStatus)}',
     ].join(' · ');
     return Semantics(
-      button: true,
+      button: !disabled,
       selected: inCart,
+      child: Opacity(
+      opacity: disabled ? 0.45 : 1.0,
       child: Material(
       color: inCart ? CxColors.brandSurface : Colors.white,
       child: InkWell(
-      onTap: onAdd,
+      onTap: disabled ? null : onAdd,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(CxSpace.md, 10, CxSpace.lg, 10),
         child: Row(
@@ -3108,7 +3118,7 @@ class _TestCard extends StatelessWidget {
               height: 24,
               child: Checkbox(
                 value: inCart,
-                onChanged: (_) => onAdd(),
+                onChanged: disabled ? null : (_) => onAdd(),
                 activeColor: CxColors.brand,
                 side: const BorderSide(color: CxColors.textHint, width: 1.5),
                 shape: const CircleBorder(),
@@ -3134,7 +3144,7 @@ class _TestCard extends StatelessWidget {
                       ),
                     ],
                   ])),
-                  if (meta.isNotEmpty || test.docRequired) ...[
+                  if (meta.isNotEmpty || test.docRequired || disabled) ...[
                     const SizedBox(height: 3),
                     Text.rich(
                       TextSpan(children: [
@@ -3143,6 +3153,11 @@ class _TestCard extends StatelessWidget {
                           TextSpan(
                             text: '${meta.isNotEmpty ? ' · ' : ''}⚠ Rx',
                             style: const TextStyle(fontWeight: FontWeight.w700, color: CxColors.warning),
+                          ),
+                        if (disabled)
+                          TextSpan(
+                            text: '${(meta.isNotEmpty || test.docRequired) ? ' · ' : ''}${!test.availableForHome ? 'Lab visit only' : 'Home collection only'}',
+                            style: const TextStyle(fontWeight: FontWeight.w600, color: CxColors.textHint),
                           ),
                       ]),
                       style: CxText.caption,
@@ -3176,6 +3191,7 @@ class _TestCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
       ),
       ),
       ),

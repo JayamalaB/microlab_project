@@ -124,6 +124,8 @@ class TestModel {
   final String? preInstructions;
   final bool isRecommended;
   final List<String> recommendedIds;
+  final bool availableForHome;
+  final bool availableForLab;
 
   TestModel({
     required this.id,
@@ -143,6 +145,8 @@ class TestModel {
     this.isRecommended = false,
     this.recommendedIds = const [],
     this.preInstructions,
+    this.availableForHome = true,
+    this.availableForLab = true,
   });
 
   factory TestModel.fromJson(Map<String, dynamic> j) {
@@ -179,6 +183,8 @@ class TestModel {
           .map((s) => s.trim())
           .where((s) => s.isNotEmpty)
           .toList(),
+      availableForHome: j['available_for_home'] != 0 && j['available_for_home'] != '0' && j['available_for_home'] != false,
+      availableForLab:  j['available_for_lab']  != 0 && j['available_for_lab']  != '0' && j['available_for_lab']  != false,
     );
   }
 }
