@@ -21,7 +21,48 @@ import 'socket_service.dart';
 // automatically and this handler is NEVER invoked.
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  if (message.data['type'] != 'booking_request') return;
+  final type = message.data['type'];
+
+  if (type == 'preferred_assignment') {
+    const channelId   = 'booking_requests';
+    const channelName = 'Booking Requests';
+    final plugin = FlutterLocalNotificationsPlugin();
+    await plugin
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(const AndroidNotificationChannel(
+      channelId,
+      channelName,
+      description: 'Incoming booking request alerts for technicians',
+      importance: Importance.max,
+      playSound: true,
+      enableVibration: true,
+    ));
+    await plugin.initialize(
+      const InitializationSettings(
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+      ),
+      onDidReceiveBackgroundNotificationResponse: onBackgroundNotificationAction,
+    );
+    final bookingId = message.data['bookingId']?.toString() ?? '';
+    await plugin.show(
+      bookingId.hashCode,
+      'Booking Assigned',
+      'You have been assigned a booking #$bookingId. Open the app to view.',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          channelId,
+          channelName,
+          importance: Importance.max,
+          priority: Priority.max,
+          playSound: true,
+          enableVibration: true,
+        ),
+      ),
+    );
+    return;
+  }
+
+  if (type != 'booking_request') return;
 
   const channelId   = 'booking_requests';
   const channelName = 'Booking Requests';
@@ -216,6 +257,29 @@ class NotificationService {
   // we must call _localNotifs.show() manually.
   void _onForeground(RemoteMessage message) {
     final type = message.data['type'];
+
+    if (type == 'preferred_assignment') {
+      final bookingId = int.tryParse(message.data['bookingId']?.toString() ?? '') ?? 0;
+      // Show a simple heads-up notification (no Accept/Decline — already assigned).
+      _localNotifs.show(
+        bookingId,
+        'Booking Assigned',
+        'You have been assigned booking #$bookingId. No action needed.',
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _channelId,
+            _channelName,
+            importance: Importance.max,
+            priority: Priority.max,
+            playSound: true,
+            enableVibration: true,
+          ),
+        ),
+      );
+      // Trigger dashboard to refresh active bookings list immediately.
+      BookingNotificationService.instance.firePreferredAssignment(bookingId);
+      return;
+    }
 
     if (type == 'booking_request') {
       // If socket is connected, _listenToSocket() on the dashboard handles it

@@ -1335,6 +1335,30 @@ exports.getAll = async (req, res) => {
 };
 
 
+// ── GET /api/technicians/preferred ───────────────────────────────────────────
+// Returns technicians with is_preferred=1 for customer selection at checkout.
+exports.getPreferred = async (req, res) => {
+  try {
+    const [rows] = await db.execute(`
+      SELECT
+        t.technician_id,
+        t.technician_id_ref,
+        u.user_name        AS name,
+        u.user_mobile_no   AS mobile,
+        t.tech_photo       AS photo
+      FROM ip_technicians t
+      JOIN ip_users u ON u.user_id = t.user_id
+      WHERE t.is_preferred = 1
+        AND t.technician_active = 1
+      ORDER BY u.user_name ASC
+    `);
+    res.json({ success: true, data: rows });
+  } catch (e) {
+    console.error('[technicianController.getPreferred]', e.message);
+    res.status(500).json({ success: false, message: e.message });
+  }
+};
+
 // ── POST /api/technicians/add-customer ────────────────────────────────────────
 // Called by the technician app to add a walk-in patient at the same location.
 // Inherits date/address/coords from the parent booking so the new job appears

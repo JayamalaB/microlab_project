@@ -38,6 +38,15 @@ function logNotify(msg) {
   fs.appendFileSync(NOTIFY_LOG, line, 'utf8');
 }
 
+// ── Preferred technician log ──────────────────────────────────────────────────
+const PREFERRED_LOG = path.join(__dirname, '..', 'logs', 'preferred.log');
+function logPreferred(msg) {
+  const ist = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+  const line = `[${ist}] ${msg}\n`;
+  process.stdout.write(line);
+  fs.appendFileSync(PREFERRED_LOG, line, 'utf8');
+}
+
 // ── Booking log ───────────────────────────────────────────────────────────────
 const BOOKING_LOG = path.join(__dirname, '..', 'logs', 'booking.log');
 function blog(msg) {
@@ -109,8 +118,9 @@ exports.createBooking = async (req, res) => {
     collectionLongitude = null,
     paymentType       = 'pay_later',
     razorpayPaymentId = null,
-    razorpayOrderId   = null,
-    doctorName        = null,
+    razorpayOrderId          = null,
+    doctorName               = null,
+    preferredTechnicianId    = null,
   } = req.body;
   // Recomputed server-side below from the checked item prices and the
   // authoritative fare, never trusted as sent.
@@ -378,6 +388,84 @@ exports.createBooking = async (req, res) => {
 
     if (isPaid && razorpayPaymentId) captureRazorpayPayment(razorpayPaymentId, verifiedPayment.amount);
 
+    // If customer chose a preferred technician: assign directly, skip dispatch.
+    let preferredAssigned = false;
+    logPreferred(`─── booking_id=${bookingId} ref=${bookingRef} preferredTechnicianId=${preferredTechnicianId} bookingType=${bookingType}`);
+    if (preferredTechnicianId && bookingType === 'home_collection') {
+      logPreferred(`Step 1 — entering preferred assignment block`);
+      try {
+        const techId = parseInt(preferredTechnicianId, 10);
+        logPreferred(`Step 2 — parsed techId=${techId} isInt=${Number.isInteger(techId)}`);
+        if (Number.isInteger(techId) && techId > 0) {
+          logPreferred(`Step 3 — inserting into ip_technician_collection`);
+          const [insResult] = await db.execute(
+            `INSERT INTO ip_technician_collection (booking_id, technician_id, collection_status, collection_date, assigned_at)
+             VALUES (?, ?, 'assigned', (SELECT booking_date FROM ip_bookings WHERE booking_id = ?), NOW())
+             ON DUPLICATE KEY UPDATE technician_id = VALUES(technician_id), collection_status = 'assigned', assigned_at = NOW()`,
+            [bookingId, techId, bookingId]
+          );
+          logPreferred(`Step 4 — INSERT affectedRows=${insResult.affectedRows}`);
+          const [updResult] = await db.execute(
+            `UPDATE ip_bookings SET status = 'confirmed', updated_at = NOW() WHERE booking_id = ?`,
+            [bookingId]
+          );
+          logPreferred(`Step 5 — UPDATE booking status affectedRows=${updResult.affectedRows}`);
+          preferredAssigned = true;
+          blog(`👷 Preferred technician assigned — booking_id=${bookingId} technician_id=${techId}`);
+
+          // Notify the technician via FCM (fire-and-forget)
+          (async () => {
+            try {
+              logPreferred(`Step 6 — fetching FCM token for technician_id=${techId}`);
+              const [[techUser]] = await db.execute(
+                `SELECT u.user_notification_token, tll.fcm_token AS live_fcm_token, u.user_name, u.user_mobile_no
+                 FROM ip_technicians t
+                 LEFT JOIN ip_users u ON u.user_id = t.user_id
+                 LEFT JOIN ip_technician_live_location tll ON tll.technician_id = t.technician_id
+                 WHERE t.technician_id = ? LIMIT 1`,
+                [techId]
+              );
+              const fcmToken = techUser?.user_notification_token || techUser?.live_fcm_token;
+              logPreferred(`Step 7 — tech=${techUser?.user_name} fcmToken=${fcmToken ? fcmToken.slice(0,20)+'…' : 'MISSING'} messaging=${!!messaging}`);
+              if (fcmToken && messaging) {
+                await messaging.send({
+                  token: fcmToken,
+                  notification: {
+                    title: 'New Booking Request 🏥',
+                    body:  `A customer has requested you for booking #${bookingRef}. Please check your app.`,
+                  },
+                  data: { bookingId: String(bookingId), type: 'preferred_assignment' },
+                });
+                logPreferred(`Step 8 — FCM sent ✅`);
+                blog(`📲 FCM sent to preferred technician — technician_id=${techId} booking_id=${bookingId}`);
+              } else {
+                logPreferred(`Step 8 — FCM skipped (no token or messaging not init)`);
+              }
+            } catch (fcmErr) {
+              logPreferred(`FCM error — ${fcmErr.message}`);
+              blog(`⚠️  FCM to preferred technician failed — ${fcmErr.message}`);
+              if (fcmErr.code === 'messaging/registration-token-not-registered') {
+                await db.execute(
+                  `UPDATE ip_users u JOIN ip_technicians t ON t.user_id = u.user_id
+                   SET u.user_notification_token = NULL
+                   WHERE t.technician_id = ?`,
+                  [techId]
+                ).catch(() => {});
+                logPreferred(`Step 8b — stale FCM token cleared for technician_id=${techId}`);
+              }
+            }
+          })();
+        } else {
+          logPreferred(`Step 2b — invalid techId, skipping`);
+        }
+      } catch (assignErr) {
+        logPreferred(`Assignment error — ${assignErr.message}\n${assignErr.stack}`);
+        blog(`⚠️  Preferred technician assign failed — ${assignErr.message}`);
+      }
+    } else {
+      logPreferred(`Skipped — preferredTechnicianId=${preferredTechnicianId} bookingType=${bookingType}`);
+    }
+
     // Sync all bookings to client server regardless of payment status (fire-and-forget)
     syncBookingToClient(bookingId, {
       mobile: req.user.mobile,
@@ -386,10 +474,11 @@ exports.createBooking = async (req, res) => {
     }).catch(err => console.error('[clientSync] unhandled:', err.message));
 
     res.status(201).json({
-      success:     true,
+      success:          true,
       bookingId,
       bookingRef,
-      isScheduled: bookingStatus === 'scheduled',
+      isScheduled:      bookingStatus === 'scheduled',
+      preferredAssigned,
       bookingItems: bookingItemsInserted.map(i => ({
         bookingItemId: i.bookingItemId,
         productId:     i.productId,

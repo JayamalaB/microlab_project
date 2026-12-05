@@ -52,17 +52,14 @@ function _likeEscape(s) {
 // member sheet and My Bookings' edit-tests screen still rely on that.
 exports.getCatalog = async (req, res) => {
   try {
-    const { type, search, offer, mode, packageCategoryId, audience } = req.query;
+    const { type, search, offer, packageCategoryId, audience } = req.query;
     const paged = req.query.limit !== undefined || req.query.offset !== undefined;
 
     let where    = 'WHERE product_active = 1 AND deleted_at IS NULL';
     const params = [];
 
-    if (mode === 'home') {
-      where += ' AND available_for_home = 1';
-    } else if (mode === 'lab') {
-      where += ' AND available_for_lab = 1';
-    }
+    // mode is intentionally not filtered server-side — all tests are returned
+    // and the client disables (but still shows) ones not available for the mode.
 
     if (type) {
       where += ' AND product_type = ?';
@@ -77,7 +74,7 @@ exports.getCatalog = async (req, res) => {
     if (packageCategoryId) {
       const catId = parseInt(packageCategoryId, 10);
       if (Number.isInteger(catId) && catId > 0) {
-        where += ' AND package_category_id = ?';
+        where += ' AND FIND_IN_SET(?, package_category_ids) > 0';
         params.push(catId);
       }
     }

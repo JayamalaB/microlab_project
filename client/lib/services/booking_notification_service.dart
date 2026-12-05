@@ -57,6 +57,18 @@ class BookingNotificationService {
   final _acceptedCtrl = StreamController<SocketBooking>.broadcast();
   Stream<SocketBooking> get onAccepted => _acceptedCtrl.stream;
 
+  // ── Preferred assignment stream ────────────────────────────────────────────
+  // Fires bookingId when the server assigns a booking directly (no Accept needed).
+  final _preferredAssignmentCtrl = StreamController<int>.broadcast();
+  Stream<int> get onPreferredAssignment => _preferredAssignmentCtrl.stream;
+
+  void firePreferredAssignment(int bookingId) {
+    _log('Preferred assignment received — #$bookingId');
+    if (_preferredAssignmentCtrl.hasListener) {
+      _preferredAssignmentCtrl.add(bookingId);
+    }
+  }
+
   // ── Init ───────────────────────────────────────────────────────────────────
   // Called once from main() after NotificationService.initialize().
   // Subscribes to booking_cancelled so stale pending state is cleared
