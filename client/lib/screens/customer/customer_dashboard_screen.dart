@@ -988,9 +988,9 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
           shadowColor: CxColors.border,
           backgroundColor: CxColors.page,
           bottom: PreferredSize(
-            // Exactly the content below: 8 + 48 search + 6 + 30 chips + 5 +
-            // 30 chips + 8 = 135. A larger number left an empty band.
-            preferredSize: const Size.fromHeight(135),
+            // Exactly the content below: 8 + 48 search + 6 + 30 chips + 8 = 100.
+            // A larger number leaves an empty band above the search bar.
+            preferredSize: const Size.fromHeight(100),
             child: Container(
               color: CxColors.page,
               child: Column(
