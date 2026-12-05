@@ -90,6 +90,7 @@ app.use('/api/feedback',               require('./routes/feedback'));
 app.use('/api/prescription-requests',  require('./routes/prescriptionRequests'));
 app.use('/api/letterhead',             require('./routes/letterhead'));
 app.use('/api/addresses',              require('./routes/addresses'));
+app.use('/api/sliders',                require('./routes/sliders'));   // public: login / home slides
 
 app.get('/', (req, res) => {
   res.json({ success: true, message: 'MicroLab API running' });

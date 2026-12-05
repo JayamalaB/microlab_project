@@ -298,6 +298,10 @@ class BookingModel {
   // Added by the technician on site (with a reason) — part of grandTotal.
   final double additionalCharge;
   final String? additionalChargeReason;
+  // Discount the technician gave on site (with a reason) — already taken
+  // off grandTotal.
+  final double discount;
+  final String? discountReason;
   final double testsTotal;
   final double grandTotal;
   final double paidAmount;
@@ -359,6 +363,8 @@ class BookingModel {
     required this.serviceCharge,
     this.additionalCharge = 0,
     this.additionalChargeReason,
+    this.discount = 0,
+    this.discountReason,
     required this.testsTotal,
     required this.grandTotal,
     required this.paidAmount,

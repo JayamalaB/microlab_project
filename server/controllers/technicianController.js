@@ -105,7 +105,7 @@ exports.getProfile = async (req, res) => {
     );
 
     if (!profile) {
-      return res.status(404).json({ success: false, message: 'Technician not found' });
+      return res.status(404).json({ success: false, message: 'Phlebotomist not found' });
     }
 
     // Summary for the chosen period — the SAME rules as the History tab, so
@@ -486,7 +486,7 @@ exports.updateProfile = async (req, res) => {
       [name, email || null, technicianId]
     );
     if (result.affectedRows === 0) {
-      return res.status(404).json({ success: false, message: 'Technician not found' });
+      return res.status(404).json({ success: false, message: 'Phlebotomist not found' });
     }
     tlog(`[updateProfile] technician_id=${technicianId} name/email updated`);
     res.json({ success: true, message: 'Profile updated', profile: { user_name: name, user_email: email || null } });
@@ -796,7 +796,7 @@ exports.rescheduleAssignedBooking = async (req, res) => {
     try {
       const { sendToBookingOwner } = require('../services/customerPush');
       sendToBookingOwner(bookingId, 'Booking rescheduled',
-        `Your technician moved booking ${job.reference_no ?? job.booking_ref} to ${when}.`,
+        `Your phlebotomist moved booking ${job.reference_no ?? job.booking_ref} to ${when}.`,
         { type: 'booking_rescheduled' }
       ).catch(() => {});
     } catch (_) { /* push is optional */ }
@@ -957,7 +957,19 @@ exports.getSlots = async (req, res) => {
   }
 };
 
-// ── PUT /api/technicians/:technicianId/slots ──────────────────────────────────
+// ── PUT /api/technicians/:technicianId/slots (technician app) ────────────────
+// Availability is set by admin only. Refused so older technician apps (with
+// the removed Schedule tab) can't overwrite the admin's slots.
+exports.slotsSetByAdmin = (req, res) => {
+  console.warn(`[slots] technician_id=${req.params.technicianId} tried to save slots — refused (set by admin)`);
+  res.status(403).json({
+    success: false,
+    code: 'SLOTS_SET_BY_ADMIN',
+    message: 'Availability is set by admin. Please contact your admin to change your slots.',
+  });
+};
+
+// ── saveSlots: not routed (kept for a possible admin API) ─────────────────────
 // Body: { slots: [{ date: 'YYYY-MM-DD', slot_ids: [1,2], durations: {"1":30,"2":15},
 //                   branches: {"1": [3, 7], "2": [3]} }] }
 // durations is optional; omitting it (or a specific slot_id key) skips interval generation.
@@ -977,7 +989,7 @@ exports.saveSlots = async (req, res) => {
       'SELECT branch_id FROM ip_technicians WHERE technician_id = ?',
       [technicianId]
     );
-    if (!tech) return res.status(404).json({ success: false, message: 'Technician not found' });
+    if (!tech) return res.status(404).json({ success: false, message: 'Phlebotomist not found' });
     const branchId = tech.branch_id;
 
     // Branches this technician may offer a slot at: their own branch plus
@@ -1365,7 +1377,7 @@ exports.collectPayment = async (req, res) => {
 
     if (!booking) {
       console.warn(`⚠️  collectPayment — booking_id=${bookingId} not found or not assigned to technician_id=${technicianId}`);
-      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this technician' });
+      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this phlebotomist' });
     }
 
     const totalAmount   = parseFloat(booking.total_amount) || 0;
@@ -1488,7 +1500,7 @@ exports.createQrPayment = async (req, res) => {
     );
 
     if (!booking) {
-      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this technician' });
+      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this phlebotomist' });
     }
 
     // For combined QR, validate against the sum of all members' due amounts.
@@ -1650,7 +1662,7 @@ exports.setAdditionalCharge = async (req, res) => {
   try {
     const [[booking]] = await db.execute(CHARGEABLE_BOOKING_SQL, chargeableBookingParams(technicianId, bookingId));
     if (!booking) {
-      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this technician' });
+      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this phlebotomist' });
     }
     if (!canChargeBooking(booking)) {
       return res.status(409).json({ success: false, message: CHARGE_WINDOW_MESSAGE });
@@ -1752,7 +1764,7 @@ exports.getAdditionalCharges = async (req, res) => {
   try {
     const [[booking]] = await db.execute(CHARGEABLE_BOOKING_SQL, chargeableBookingParams(technicianId, bookingId));
     if (!booking) {
-      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this technician' });
+      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this phlebotomist' });
     }
     const groupId = booking.visit_group_id ?? null;
 
@@ -1826,7 +1838,7 @@ exports.addAdditionalCharges = async (req, res) => {
     const [[booking]] = await conn.execute(`${CHARGEABLE_BOOKING_SQL} FOR UPDATE`, chargeableBookingParams(technicianId, bookingId));
     if (!booking) {
       await conn.rollback();
-      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this technician' });
+      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this phlebotomist' });
     }
     if (!canChargeBooking(booking)) {
       await conn.rollback();
@@ -1897,7 +1909,7 @@ exports.removeAdditionalCharge = async (req, res) => {
     const [[booking]] = await conn.execute(`${CHARGEABLE_BOOKING_SQL} FOR UPDATE`, chargeableBookingParams(technicianId, bookingId));
     if (!booking) {
       await conn.rollback();
-      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this technician' });
+      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this phlebotomist' });
     }
     if (!canChargeBooking(booking)) {
       await conn.rollback();
@@ -1939,6 +1951,216 @@ exports.removeAdditionalCharge = async (req, res) => {
   } catch (err) {
     try { await conn.rollback(); } catch (_) {}
     console.error('❌ removeAdditionalCharge FAILED:', err.message);
+    res.status(500).json({ success: false, message: 'Server error' });
+  } finally {
+    conn.release();
+  }
+};
+
+// ── Discount (technician, on site) ───────────────────────────────────────────
+// One ₹ discount for the whole visit, given by the technician from Arrived up
+// to Sample Collected (same window as additional charges), only while
+// something is still due. A family visit's discount is split across its
+// bookings in proportion to what each still owes.
+//
+// The discount comes off total_amount, so everything that reads total − paid
+// — the payment screen, the QR amount, the OTP "nothing paid" check —
+// follows it. It is kept in its own columns (migration
+// add_technician_discount.sql): technician_discount_amount / _reason / _by /
+// _at — discount_amount is the discount given when the booking was made
+// (admin / coupon) and is left alone. The bill before the technician's
+// discount is total_amount + technician_discount_amount. Applying again
+// replaces the earlier technician discount; DELETE puts the amounts back.
+//
+// ASMX: nothing is sent when it is applied — it goes with the visit's usual
+// sync (Handed to Lab), as payment_details.discount_amount / discount_reason.
+// See services/clientSync.js.
+
+// The visit's bookings (one, or every family member), with what each would
+// total and owe WITHOUT the technician's discount.
+async function _visitDiscountRows(conn, booking) {
+  const cols = `booking_id, total_amount, amount_paid, payment_status, reference_no,
+                technician_discount_amount, technician_discount_reason`;
+  const [rows] = booking.visit_group_id
+    ? await conn.execute(
+        `SELECT ${cols} FROM ip_bookings
+         WHERE visit_group_id = ? AND deleted_at IS NULL AND status <> 'cancelled'
+         ORDER BY booking_id ASC FOR UPDATE`,
+        [booking.visit_group_id])
+    : await conn.execute(
+        `SELECT ${cols} FROM ip_bookings WHERE booking_id = ? FOR UPDATE`,
+        [booking.booking_id]);
+  return rows.map((r) => {
+    const discount  = round2(parseFloat(r.technician_discount_amount) || 0);
+    const baseTotal = round2((parseFloat(r.total_amount) || 0) + discount);   // without the discount
+    const paid      = round2(parseFloat(r.amount_paid) || 0);
+    return { ...r, discount, baseTotal, paid, baseDue: Math.max(0, round2(baseTotal - paid)) };
+  });
+}
+
+// Split [amount] over the bookings in proportion to what each owes; the last
+// booking with something due takes the rounding remainder, so shares add up.
+function _splitDiscount(rows, amount) {
+  const totalDue = round2(rows.reduce((s, r) => s + r.baseDue, 0));
+  const owing = rows.filter((r) => r.baseDue > 0);
+  let left = round2(amount);
+  return rows.map((r) => {
+    if (r.baseDue <= 0 || totalDue <= 0) return { ...r, share: 0 };
+    const isLast = r === owing[owing.length - 1];
+    const share = isLast ? left : Math.min(r.baseDue, round2(amount * r.baseDue / totalDue));
+    left = round2(left - share);
+    return { ...r, share };
+  });
+}
+
+// Save each booking's share (0 = no discount), who gave it, and its new
+// total / due.
+async function _writeDiscount(conn, rows, reason, technicianId) {
+  for (const r of rows) {
+    const newTotal = round2(r.baseTotal - r.share);
+    const { amountDue, paymentStatus } = chargeTotals({ amount_paid: r.paid, payment_status: r.payment_status }, newTotal);
+    const given = r.share > 0;
+    await conn.execute(
+      `UPDATE ip_bookings
+          SET total_amount = ?, technician_discount_amount = ?, technician_discount_reason = ?,
+              technician_discount_by = ?, technician_discount_at = ${given ? 'NOW()' : 'NULL'},
+              amount_due = ?, payment_status = ?, updated_at = NOW()
+        WHERE booking_id = ?`,
+      [newTotal, r.share, given ? reason : null, given ? technicianId : null,
+       amountDue, paymentStatus, r.booking_id]
+    );
+  }
+}
+
+const _visitSummary = (rows) => ({
+  discountAmount: round2(rows.reduce((s, r) => s + r.share, 0)),
+  amountDue:      round2(rows.reduce((s, r) => s + Math.max(0, r.baseTotal - r.share - r.paid), 0)),
+  bookings:       rows.map((r) => ({ bookingId: r.booking_id, discount: r.share,
+                                     totalAmount: round2(r.baseTotal - r.share) })),
+});
+
+// ── GET /api/technicians/bookings/:bookingId/discount ────────────────────────
+// The visit's discount, what's due, and whether the card may be used now.
+exports.getDiscount = async (req, res) => {
+  const technicianId = req.user.id;
+  const bookingId    = parseInt(req.params.bookingId, 10);
+  if (!bookingId) return res.status(400).json({ success: false, message: 'Invalid booking' });
+  const conn = await db.getConnection();
+  try {
+    const [[booking]] = await conn.execute(CHARGEABLE_BOOKING_SQL, chargeableBookingParams(technicianId, bookingId));
+    if (!booking) return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this phlebotomist' });
+    const rows = (await _visitDiscountRows(conn, booking)).map((r) => ({ ...r, share: r.discount }));
+    const summary   = _visitSummary(rows);
+    const reason    = rows.find((r) => r.discount > 0)?.technician_discount_reason ?? null;
+    const dueBefore = round2(rows.reduce((s, r) => s + r.baseDue, 0));
+    res.json({
+      success: true,
+      discountAmount: summary.discountAmount,
+      reason,
+      amountDue: summary.amountDue,
+      maxDiscount: dueBefore,              // the most that can be given (what's due without a discount)
+      canEdit: canChargeBooking(booking) && (dueBefore > 0 || summary.discountAmount > 0),
+      // Card shown only after arrival and while something is (or was) due.
+      showCard: ['arrived', 'collection_started', 'sample_collected', 'otp_verified',
+                 'handed_to_lab_pending', 'handed_to_lab'].includes(booking.collection_status)
+                && (dueBefore > 0 || summary.discountAmount > 0),
+    });
+  } catch (err) {
+    console.error('❌ getDiscount FAILED:', err.message);
+    res.status(500).json({ success: false, message: 'Server error' });
+  } finally {
+    conn.release();
+  }
+};
+
+// ── POST /api/technicians/bookings/:bookingId/discount  { amount, reason } ────
+exports.applyDiscount = async (req, res) => {
+  const technicianId = req.user.id;
+  const bookingId    = parseInt(req.params.bookingId, 10);
+  const amount       = round2(Number(req.body?.amount));
+  const reason       = String(req.body?.reason ?? '').trim().slice(0, 255);
+  if (!bookingId) return res.status(400).json({ success: false, message: 'Invalid booking' });
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({ success: false, code: 'INVALID_AMOUNT', message: 'Enter a discount amount above ₹0' });
+  }
+  if (!reason) return res.status(400).json({ success: false, code: 'REASON_REQUIRED', message: 'Please enter the reason for the discount' });
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[booking]] = await conn.execute(`${CHARGEABLE_BOOKING_SQL} FOR UPDATE`, chargeableBookingParams(technicianId, bookingId));
+    if (!booking) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this phlebotomist' });
+    }
+    if (!canChargeBooking(booking)) {
+      await conn.rollback();
+      return res.status(409).json({ success: false, code: 'OUTSIDE_WINDOW',
+        message: 'A discount can be given only after arrival and before OTP verification' });
+    }
+    const rows = await _visitDiscountRows(conn, booking);
+    const dueBefore = round2(rows.reduce((s, r) => s + r.baseDue, 0));
+    if (dueBefore <= 0) {
+      await conn.rollback();
+      return res.status(409).json({ success: false, code: 'NOTHING_DUE', message: 'Nothing is due on this visit — no discount needed' });
+    }
+    if (amount > dueBefore + 0.01) {
+      await conn.rollback();
+      return res.status(400).json({ success: false, code: 'MORE_THAN_DUE',
+        message: `The discount can't be more than the amount due (₹${dueBefore})`, maxDiscount: dueBefore });
+    }
+
+    const split = _splitDiscount(rows, amount);
+    await _writeDiscount(conn, split, reason, technicianId);
+    await conn.commit();
+
+    const summary = _visitSummary(split);
+    tlog(`[DISCOUNT_APPLIED] technician_id=${technicianId} booking_id=${bookingId} visit=${booking.visit_group_id ?? '-'} ₹${amount} reason="${reason}" ` +
+         `shares=${split.map((r) => `${r.booking_id}:₹${r.share}`).join(',')} due ₹${dueBefore}→₹${summary.amountDue}`);
+    res.json({ success: true, reason, ...summary, maxDiscount: dueBefore });
+  } catch (err) {
+    try { await conn.rollback(); } catch (_) {}
+    console.error('❌ applyDiscount FAILED:', err.message);
+    res.status(500).json({ success: false, message: 'Server error' });
+  } finally {
+    conn.release();
+  }
+};
+
+// ── DELETE /api/technicians/bookings/:bookingId/discount ─────────────────────
+exports.removeDiscount = async (req, res) => {
+  const technicianId = req.user.id;
+  const bookingId    = parseInt(req.params.bookingId, 10);
+  if (!bookingId) return res.status(400).json({ success: false, message: 'Invalid booking' });
+
+  const conn = await db.getConnection();
+  try {
+    await conn.beginTransaction();
+    const [[booking]] = await conn.execute(`${CHARGEABLE_BOOKING_SQL} FOR UPDATE`, chargeableBookingParams(technicianId, bookingId));
+    if (!booking) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, message: 'Booking not found or not assigned to this phlebotomist' });
+    }
+    if (!canChargeBooking(booking)) {
+      await conn.rollback();
+      return res.status(409).json({ success: false, code: 'OUTSIDE_WINDOW',
+        message: 'The discount can be changed only after arrival and before OTP verification' });
+    }
+    const rows = (await _visitDiscountRows(conn, booking)).map((r) => ({ ...r, share: 0 }));
+    const had  = round2(rows.reduce((s, r) => s + r.discount, 0));
+    if (had <= 0) {
+      await conn.rollback();
+      return res.status(404).json({ success: false, code: 'NO_DISCOUNT', message: 'There is no discount on this visit' });
+    }
+    await _writeDiscount(conn, rows, null, technicianId);
+    await conn.commit();
+
+    const summary = _visitSummary(rows);
+    tlog(`[DISCOUNT_REMOVED] technician_id=${technicianId} booking_id=${bookingId} visit=${booking.visit_group_id ?? '-'} -₹${had} due now ₹${summary.amountDue}`);
+    res.json({ success: true, reason: null, ...summary, maxDiscount: summary.amountDue });
+  } catch (err) {
+    try { await conn.rollback(); } catch (_) {}
+    console.error('❌ removeDiscount FAILED:', err.message);
     res.status(500).json({ success: false, message: 'Server error' });
   } finally {
     conn.release();
@@ -2935,7 +3157,7 @@ async function _adminOtpTarget(bookingId) {
     return { error: { status: 409, body: { success: false, code: 'CANCELLED', message: 'This booking is cancelled' } } };
   }
   if (!row.technician_id) {
-    return { error: { status: 404, body: { success: false, code: 'NO_TECHNICIAN', message: 'No technician is assigned to this booking' } } };
+    return { error: { status: 404, body: { success: false, code: 'NO_TECHNICIAN', message: 'No phlebotomist is assigned to this booking' } } };
   }
   if (ADMIN_OTP_DONE.has(row.collection_status)) {
     return { error: { status: 409, body: { success: false, code: 'ALREADY_VERIFIED', message: 'The collection OTP is already verified for this booking' } } };
@@ -2946,7 +3168,7 @@ async function _adminOtpTarget(bookingId) {
         status: 409,
         body: {
           success: false, code: 'WRONG_STAGE',
-          message: `The technician has not reached the customer yet (current step: ${row.collection_status}). The OTP can be used from Arrived onwards.`,
+          message: `The phlebotomist has not reached the customer yet (current step: ${row.collection_status}). The OTP can be used from Arrived onwards.`,
           currentStep: row.collection_status,
         },
       },

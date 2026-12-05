@@ -1332,7 +1332,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     const CxBanner(
                       tone: CxTone.warning,
                       icon: Icons.location_off_outlined,
-                      message: 'Location not pinned on map — technician tracking will use address only.',
+                      message: 'Location not pinned on map — phlebotomist tracking will use address only.',
                     ),
                   ],
                 ],
@@ -1468,7 +1468,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                       title: 'Prescription uploaded',
                       message: widget.mode == 'Lab Test'
                           ? 'Bring original to the branch on appointment day'
-                          : 'Awaiting technician verification',
+                          : 'Awaiting phlebotomist verification',
                     ),
                   ],
                   if (_docVerified) ...[
@@ -1476,7 +1476,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     const CxBanner(
                       tone: CxTone.success,
                       icon: Icons.verified_outlined,
-                      message: 'Document verified by technician',
+                      message: 'Document verified by phlebotomist',
                     ),
                   ],
                 ],
@@ -1488,7 +1488,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           // ── VIP: Technician Selection ─────────────────────
           if (widget.isVip) ...[
             _SectionCard(
-              title: 'Choose Technician',
+              title: 'Choose Phlebotomist',
               icon: Icons.medical_services_outlined,
               required: true,
               child: Column(
@@ -1918,7 +1918,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                               : _currentSlotIntervals.isNotEmpty && _selectedAppointmentTime == null
                                   ? 'Please select an appointment time'
                                   : widget.isVip && _selectedTechnician == null
-                                      ? 'Please choose your preferred technician'
+                                      ? 'Please choose your preferred phlebotomist'
                                       : '',
                       style: const TextStyle(fontSize: 13, color: CxColors.error, fontWeight: FontWeight.w500),
                       textAlign: TextAlign.center,
@@ -2530,7 +2530,7 @@ class _BookingSuccessScreen extends StatelessWidget {
                         ),
                         if (booking.isVip && booking.selectedTechnician != null)
                           _ConfirmRow(Icons.medical_services_outlined,
-                              'Technician', booking.selectedTechnician!.name),
+                              'Phlebotomist', booking.selectedTechnician!.name),
                         if (booking.mode == 'Home Collection') ...[
                           if (booking.address != null && booking.address!.isNotEmpty)
                             _ConfirmRow(Icons.home_outlined, 'Address', booking.address!),
@@ -2543,7 +2543,7 @@ class _BookingSuccessScreen extends StatelessWidget {
                         if (booking.mode == 'Lab Test' && booking.branch != null)
                           if (booking.branch != null) _ConfirmRow(Icons.local_hospital_outlined, 'Branch', booking.branch!.name),
                         if (booking.selectedTechnician != null)
-                          _ConfirmRow(Icons.medical_services_outlined, 'Technician',
+                          _ConfirmRow(Icons.medical_services_outlined, 'Phlebotomist',
                               '${booking.selectedTechnician!.name}  ★ ${booking.selectedTechnician!.rating}'),
                       ],
                     ),
@@ -2593,7 +2593,7 @@ class _BookingSuccessScreen extends StatelessWidget {
                             _NextStep('4', 'Reports will be shared within the promised time'),
                           ]
                         : const [
-                            _NextStep('1', 'A technician has been allocated to your booking'),
+                            _NextStep('1', 'A phlebotomist has been allocated to your booking'),
                             _NextStep('2', 'You will receive a call 1 hour before the appointment'),
                             _NextStep('3', 'Keep your samples ready as per test requirements'),
                             _NextStep('4', 'Reports will be shared within the promised time'),
@@ -2657,7 +2657,7 @@ class _BookingScheduledScreen extends StatelessWidget {
                     tone: CxTone.info,
                     title: 'Booking Confirmed!',
                     reference: booking.referenceNo,
-                    message: 'A technician will be assigned closer to your appointment time.',
+                    message: 'A phlebotomist will be assigned closer to your appointment time.',
                   ),
 
                   const SizedBox(height: CxSpace.md),
@@ -2694,8 +2694,8 @@ class _BookingScheduledScreen extends StatelessWidget {
                     tone: CxTone.info,
                     steps: [
                       _NextStep('1', 'Your booking is confirmed and saved'),
-                      _NextStep('2', 'A technician will be assigned ~1 hour before your slot'),
-                      _NextStep('3', 'You will receive a call before the technician arrives'),
+                      _NextStep('2', 'A phlebotomist will be assigned ~1 hour before your slot'),
+                      _NextStep('3', 'You will receive a call before the phlebotomist arrives'),
                       _NextStep('4', 'Keep your samples ready as per test requirements'),
                     ],
                   ),
@@ -3175,7 +3175,7 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
   String? _dobError;
   String? _genderError;
   static const _genders   = ['Male', 'Female', 'Other'];
-  static const _relations = ['Spouse', 'Father', 'Mother', 'Son', 'Daughter', 'Brother', 'Sister', 'Other'];
+  static const _relations = ['Spouse', 'Father', 'Mother', 'Son', 'Daughter', 'Brother', 'Sister', 'Friend', 'Other'];
 
   // Tests load one page at a time, searched on the server.
   final PackagePager _pager = PackagePager();

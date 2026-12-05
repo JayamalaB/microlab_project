@@ -344,7 +344,7 @@ class _HomeCollectionBookingScreenState
                   Icons.home_work_rounded,
                   AppColors.brandGreen,
                   'Collection Location',
-                  'Where should the technician come?',
+                  'Where should the phlebotomist come?',
                 ),
                 const SizedBox(height: 14),
 
@@ -382,14 +382,14 @@ class _HomeCollectionBookingScreenState
                       ? _hintRow(
                           Icons.navigation_rounded,
                           AppColors.brandGreen,
-                          'Technician will use GPS to navigate directly '
+                          'Phlebotomist will use GPS to navigate directly '
                           'to your pinned location.',
                           key: const ValueKey('hint_gps'),
                         )
                       : _hintRow(
                           Icons.info_outline_rounded,
                           const Color(0xFFF57C00),
-                          'Address-only collection — technician navigates '
+                          'Address-only collection — phlebotomist navigates '
                           'by text, no GPS route.',
                           key: const ValueKey('hint_home'),
                         ),
@@ -561,7 +561,7 @@ class _HomeCollectionBookingScreenState
             const _PulseRing(color: AppColors.brandGreen),
             const SizedBox(height: 32),
             const Text(
-              'Finding a Technician…',
+              'Finding a Phlebotomist…',
               style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w700,
@@ -575,7 +575,7 @@ class _HomeCollectionBookingScreenState
             ),
             const SizedBox(height: 8),
             const Text(
-              'Checking nearby technicians — this may take a moment…',
+              'Checking nearby phlebotomists — this may take a moment…',
               textAlign: TextAlign.center,
               style: TextStyle(
                   fontSize: 12, color: AppColors.textSecondary),
@@ -627,7 +627,7 @@ class _HomeCollectionBookingScreenState
             ),
             const SizedBox(height: 24),
             const Text(
-              'Technician Found!',
+              'Phlebotomist Found!',
               style: TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.w700,
@@ -678,7 +678,7 @@ class _HomeCollectionBookingScreenState
             ),
             const SizedBox(height: 24),
             const Text(
-              'No Technician Available',
+              'No Phlebotomist Available',
               style: TextStyle(
                   fontSize: 20,
                   fontWeight: FontWeight.w700,
@@ -686,7 +686,7 @@ class _HomeCollectionBookingScreenState
             ),
             const SizedBox(height: 8),
             const Text(
-              'All nearby technicians are busy right now.\n'
+              'All nearby phlebotomists are busy right now.\n'
               'Please try again in a few minutes.',
               textAlign: TextAlign.center,
               style: TextStyle(

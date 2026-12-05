@@ -9,6 +9,7 @@ const dbLogger = require('../utils/dbLogger');
 const { logAsmx } = require('../services/asmxLogger');
 const { resolveBranchIdByCode } = require('../services/branchCodes');
 const sessions = require('../services/userSessions');
+const { pendingPatientIds } = require('../services/patientSync');
 
 const LOG_DIR  = path.join(__dirname, '..', 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'otp.log');
@@ -70,7 +71,7 @@ exports.sendOtp = async (req, res) => {
             writeLog(`[sendOtp] registry rejected — mobile=${mobile} msg=${phpResult.body.msg ?? '—'}`);
             return res.status(403).json({
               success: false,
-              message: 'This mobile number is not registered as a MicroLab technician. Please contact your admin.',
+              message: 'This mobile number is not registered as a MicroLab phlebotomist. Please contact your admin.',
             });
           }
           writeLog(`[sendOtp] not found in Jayamala but found locally — user_id=${localTech.user_id} — ${elapsed()}`);
@@ -134,7 +135,7 @@ exports.sendOtp = async (req, res) => {
       writeLog(`[sendOtp] rejected — mobile=${mobile} is a technician account`);
       return res.status(403).json({
         success: false,
-        message: 'This number is registered as a technician account. Please use another number to login as customer.',
+        message: 'This number is registered as a phlebotomist account. Please use another number to login as customer.',
       });
     }
 
@@ -576,7 +577,7 @@ exports.verifyOtp = async (req, res) => {
         localTech = await _findLocalTechnicianUser(mobile);
         if (!localTech) {
           writeLog(`[verifyOtp] registry rejected — mobile=${mobile} msg=${phpResult.body.msg ?? '—'}`);
-          return res.status(404).json({ success: false, message: 'This mobile number is not registered as a MicroLab technician. Please contact your admin.' });
+          return res.status(404).json({ success: false, message: 'This mobile number is not registered as a MicroLab phlebotomist. Please contact your admin.' });
         }
         writeLog(`[verifyOtp] not found in Jayamala but found locally — user_id=${localTech.user_id}`);
       }
@@ -605,7 +606,7 @@ exports.verifyOtp = async (req, res) => {
             writeLog(`[verifyOtp] technician_id_ref conflict — ref=${t.externalId} is linked to technician_id=${refRows[0].technician_id} user_id=${refRows[0].user_id}, but this login is user_id=${dbUser.user_id} mobile=${mobile}`);
             return res.status(409).json({
               success: false,
-              message: 'This technician is already linked to another account. Contact admin.',
+              message: 'This phlebotomist is already linked to another account. Contact admin.',
             });
           }
           existingRows = refRows;
@@ -890,6 +891,9 @@ exports.verifyOtp = async (req, res) => {
     let profileAutoFilled = false;
     if (phpPatients.length > 0) {
       const selfP = phpPatients.find(p => p.relation === 'Self') || phpPatients[0];
+      // Patients the customer edited whose change hasn't reached ASMX yet —
+      // ASMX still has the old details, so don't copy them over the edit.
+      const pendingIds = await pendingPatientIds(dbUser.client_id);
 
       for (const p of phpPatients) {
         const dobParts = p.date_of_birth ? p.date_of_birth.split('-') : null;
@@ -905,7 +909,9 @@ exports.verifyOtp = async (req, res) => {
           [dbUser.client_id, patientIdRef]
         );
 
-        if (existing.length > 0) {
+        if (existing.length > 0 && pendingIds.has(Number(existing[0].patient_id))) {
+          writeLog(`[verifyOtp] patient_id=${existing[0].patient_id} ref=${patientIdRef} has an edit pending for ASMX — not overwritten`);
+        } else if (existing.length > 0) {
           // Update the already-synced row
           await db.query(
             `UPDATE ip_patients

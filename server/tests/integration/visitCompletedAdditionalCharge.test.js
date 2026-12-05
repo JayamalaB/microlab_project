@@ -94,7 +94,39 @@ test('payment_details: the agreed fields and order — no additional charge fiel
     partial_payment_reason: '',
     payment_type:           'pay_later',
     razorpay_payment_id:    null,
+    discount_amount:        0,       // technician's on-site discount — none here
+    discount_reason:        '',
   }));
+});
+
+test('payment_details: the technician discount and its reason', async () => {
+  wireDb([row({ total_amount: '1199.00' })]);
+  const base = db.execute.getMockImplementation();
+  db.execute.mockImplementation(async (sql, params) =>
+    /SELECT technician_discount_amount, technician_discount_reason/.test(sql)
+      ? [[{ technician_discount_amount: '100.00', technician_discount_reason: 'Senior citizen' }]]
+      : base(sql, params));
+  const payload = captureAsmx();
+  await syncVisitCompletionToClient(900, { mobile: '9000000001', type: 'technician', technicianId: 17 });
+
+  expect(payload().bookings[0].payment_details).toMatchObject({
+    total_amount: 1199, discount_amount: 100, discount_reason: 'Senior citizen',
+  });
+});
+
+test('payment_details: unchanged when the discount columns are not there yet', async () => {
+  wireDb([row()]);
+  const base = db.execute.getMockImplementation();
+  db.execute.mockImplementation(async (sql, params) => {
+    if (/SELECT technician_discount_amount/.test(sql)) {
+      throw Object.assign(new Error('Unknown column'), { code: 'ER_BAD_FIELD_ERROR' });
+    }
+    return base(sql, params);
+  });
+  const payload = captureAsmx();
+  await syncVisitCompletionToClient(900, { mobile: '9000000001', type: 'technician', technicianId: 17 });
+
+  expect(payload().bookings[0].payment_details).not.toHaveProperty('discount_amount');
 });
 
 test('a booking without an additional charge has the same fields', async () => {

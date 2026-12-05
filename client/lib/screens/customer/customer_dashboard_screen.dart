@@ -1617,7 +1617,7 @@ class _AddressConfirmSheet extends StatelessWidget {
             ),
           ]),
           const SizedBox(height: 4),
-          const Text('The technician will come to this address.', style: CxText.bodySecondary),
+          const Text('The phlebotomist will come to this address.', style: CxText.bodySecondary),
           const SizedBox(height: 12),
           Container(
             width: double.infinity,
@@ -3336,7 +3336,7 @@ class _TestDetailSheet extends StatelessWidget {
                     const SizedBox(height: CxSpace.sm),
                     const CxBanner(
                       tone: CxTone.warning,
-                      message: 'Full payment is available only after a technician verifies your uploaded prescription.',
+                      message: 'Full payment is available only after a phlebotomist verifies your uploaded prescription.',
                     ),
                     const SizedBox(height: CxSpace.xs),
                   ],
@@ -4194,7 +4194,7 @@ class _PrescriptionUploadSheetState extends State<PrescriptionUploadSheet> {
                   const CxBanner(
                     tone: CxTone.brand,
                     icon: Icons.info_outline_rounded,
-                    message: "Upload your doctor's prescription. You can add up to 5 images. Our technician will review and assign the right tests.",
+                    message: "Upload your doctor's prescription. You can add up to 5 images. Our phlebotomist will review and assign the right tests.",
                   ),
 
                   const SizedBox(height: CxSpace.lg),
@@ -4787,10 +4787,10 @@ class _ActiveLabBanner extends StatelessWidget {
     final statusText = lab.collected
         ? 'Sample collected — processing at lab'
         : lab.arrived
-            ? 'Technician has arrived!'
+            ? 'Phlebotomist has arrived!'
             : lab.enRoute
-                ? 'Technician en route to you'
-                : 'Finding technician…';
+                ? 'Phlebotomist en route to you'
+                : 'Finding phlebotomist…';
     final statusColor = lab.collected
         ? const Color(0xFF6A1B9A)
         : lab.arrived
@@ -4843,7 +4843,7 @@ class _ActiveLabBanner extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         lab.technicianName.isNotEmpty
-                            ? 'Technician: ${lab.technicianName}'
+                            ? 'Phlebotomist: ${lab.technicianName}'
                             : 'Lab Collection',
                         style: const TextStyle(
                           color: Colors.white,

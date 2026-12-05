@@ -294,7 +294,7 @@ class _BookingConfirmationScreenState
         title: const Text('Cancel Search?',
             style: TextStyle(fontSize: 17, fontWeight: FontWeight.w600)),
         content: const Text(
-          'Stop looking for a technician and go back?',
+          'Stop looking for a phlebotomist and go back?',
           style: TextStyle(fontSize: 14, color: AppColors.textSecondary),
         ),
         actions: [
@@ -373,7 +373,7 @@ class _BookingConfirmationScreenState
                         color: AppColors.brandGreen, size: 44),
                   ),
                   const SizedBox(height: 24),
-                  const Text('Technician Found!',
+                  const Text('Phlebotomist Found!',
                       style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.w700,
@@ -559,14 +559,14 @@ class _BookingConfirmationScreenState
                         color: Color(0xFFD32F2F), size: 40),
                   ),
                   const SizedBox(height: 24),
-                  const Text('No Technician Available',
+                  const Text('No Phlebotomist Available',
                       style: TextStyle(
                           fontSize: 20,
                           fontWeight: FontWeight.w700,
                           color: AppColors.textPrimary)),
                   const SizedBox(height: 8),
                   const Text(
-                    'All nearby technicians are busy.\nPlease try again later.',
+                    'All nearby phlebotomists are busy.\nPlease try again later.',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                         fontSize: 14, color: AppColors.textSecondary,
@@ -622,7 +622,7 @@ class _BookingConfirmationScreenState
 
                   const SizedBox(height: 32),
 
-                  const Text('Finding Technician…',
+                  const Text('Finding Phlebotomist…',
                       style: TextStyle(
                           fontSize: 22,
                           fontWeight: FontWeight.w700,
@@ -636,7 +636,7 @@ class _BookingConfirmationScreenState
                     builder: (_, __) {
                       final dots = '.' * ((_dotCtrl.value * 3).floor() + 1);
                       return Text(
-                        'Searching nearby technicians$dots',
+                        'Searching nearby phlebotomists$dots',
                         style: const TextStyle(
                             fontSize: 14, color: AppColors.textSecondary),
                       );

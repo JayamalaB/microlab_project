@@ -478,6 +478,8 @@ exports.getMyBookings = async (req, res) => {
          b.additional_charge_amount,
          b.additional_charge_reason,
          b.discount_amount,
+         b.technician_discount_amount,
+         b.technician_discount_reason,
          b.refund_amount,
          b.refund_status,
          (SELECT COALESCE(SUM(pt.amount_paid), 0)
@@ -720,7 +722,7 @@ exports.cancelBooking = async (req, res) => {
     // Fixed rule (not a setting): once the technician is on the way, the
     // customer can't cancel.
     if (CANCEL_BLOCKED_FROM_EN_ROUTE.includes(booking.status)) {
-      return res.status(400).json({ success: false, code: 'TECHNICIAN_ON_THE_WAY', message: 'Your technician is already on the way, so this booking can\'t be cancelled now.' });
+      return res.status(400).json({ success: false, code: 'TECHNICIAN_ON_THE_WAY', message: 'Your phlebotomist is already on the way, so this booking can\'t be cancelled now.' });
     }
 
     if (!allowedBookingStatuses.includes(booking.status)) {
@@ -757,7 +759,7 @@ exports.cancelBooking = async (req, res) => {
       );
       tc = row ?? null;
       if (tc && CANCEL_BLOCKED_FROM_EN_ROUTE.includes(tc.collection_status)) {
-        return res.status(400).json({ success: false, code: 'TECHNICIAN_ON_THE_WAY', message: 'Your technician is already on the way, so this booking can\'t be cancelled now.' });
+        return res.status(400).json({ success: false, code: 'TECHNICIAN_ON_THE_WAY', message: 'Your phlebotomist is already on the way, so this booking can\'t be cancelled now.' });
       }
       if (tc && !allowedCollectionStatuses.includes(tc.collection_status)) {
         return res.status(400).json({ success: false, message: 'Cannot cancel — sample collection has already started' });
@@ -1846,6 +1848,7 @@ exports.getLinkedPatients = async (req, res) => {
               NULL AS booking_ref, NULL AS reference_no, NULL AS booking_id,
               NULL AS total_amount, NULL AS amount_due, NULL AS payment_status,
               NULL AS additional_charge_amount, NULL AS additional_charge_reason,
+              NULL AS technician_discount_amount, NULL AS technician_discount_reason,
               NULL AS doctor_name, NULL AS source_channel
        FROM ip_patient_bookings pb
        JOIN ip_patients p ON p.patient_id = pb.patient_id
@@ -1860,6 +1863,7 @@ exports.getLinkedPatients = async (req, res) => {
               b2.booking_ref, b2.reference_no, b2.booking_id,
               b2.total_amount, b2.amount_due, b2.payment_status,
               b2.additional_charge_amount, b2.additional_charge_reason,
+              b2.technician_discount_amount, b2.technician_discount_reason,
               b2.referring_doctor AS doctor_name, b2.source_channel
        FROM ip_bookings b1
        JOIN ip_bookings b2 ON b2.visit_group_id = b1.visit_group_id
@@ -2147,8 +2151,8 @@ exports.updateAdminStatus = async (req, res) => {
         // technician had been assigned at all.
         sendToBookingOwner(
           bookingId,
-          'Technician Assigned 🧑‍⚕️',
-          `${techName || 'Your technician'} has been assigned to your booking. They will be on their way soon.`,
+          'Phlebotomist Assigned 🧑‍⚕️',
+          `${techName || 'Your phlebotomist'} has been assigned to your booking. They will be on their way soon.`,
           { type: 'technician_assigned', booking_id: String(bookingId) }
         );
       }
@@ -2219,7 +2223,7 @@ exports.updateBookingItems = async (req, res) => {
     }
     if (booking.collection_status && blockedStatuses.includes(booking.collection_status)) {
       await conn.rollback();
-      return res.status(400).json({ success: false, message: 'Technician is already on the way — booking cannot be edited' });
+      return res.status(400).json({ success: false, message: 'Phlebotomist is already on the way — booking cannot be edited' });
     }
 
     const prices = await checkItemPrices(conn, items);
@@ -2341,7 +2345,7 @@ exports.selfEditItems = async (req, res) => {
     ];
     if (blockedCollectionStatuses.includes(booking.collection_status)) {
       await conn.rollback();
-      return res.status(400).json({ success: false, message: 'Cannot edit — technician is already on the way' });
+      return res.status(400).json({ success: false, message: 'Cannot edit — phlebotomist is already on the way' });
     }
     if (blockedBookingStatuses.includes(booking.status)) {
       await conn.rollback();
@@ -2902,7 +2906,7 @@ exports.dispatchBooking = async (req, res) => {
       return res.status(409).json({
         success: false,
         code: 'ALREADY_ASSIGNED',
-        message: 'A technician is already assigned to this booking — dispatch not needed',
+        message: 'A phlebotomist is already assigned to this booking — dispatch not needed',
       });
     }
 

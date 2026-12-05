@@ -45,8 +45,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
   String _dateFilter = 'All Time'; // 'All Time' | 'This Month' | 'Last Month' | 'This Year'
 
   static const _upcomingStatuses = {
-    'Pending', 'Upcoming', 'Confirmed', 'Technician Allocated', 'Technician On the Way',
-    'Technician Arrived', 'Collection In Progress', 'In Progress',
+    'Pending', 'Upcoming', 'Confirmed', 'Phlebotomist Allocated', 'Phlebotomist On the Way',
+    'Phlebotomist Arrived', 'Collection In Progress', 'In Progress',
   };
   static const _completedStatuses = {
     'Completed', 'Sample Collected', 'Handed to Lab', 'Handed to Lab Pending',
@@ -103,11 +103,11 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
       case 'pending':    return 'Pending';
       case 'scheduled':  return 'Upcoming';
       case 'confirmed':  return 'Confirmed';
-      case 'assigned':   return 'Technician Allocated';
-      case 'technician_assigned': return 'Technician Allocated'; // admin panel value
+      case 'assigned':   return 'Phlebotomist Allocated';
+      case 'technician_assigned': return 'Phlebotomist Allocated'; // admin panel value
       // ip_bookings.status follows each technician step.
-      case 'en_route':             return 'Technician On the Way';
-      case 'arrived':              return 'Technician Arrived';
+      case 'en_route':             return 'Phlebotomist On the Way';
+      case 'arrived':              return 'Phlebotomist Arrived';
       case 'collection_started':   return 'Collection In Progress';
       case 'sample_collected':     return 'Sample Collected';
       case 'collected':            return 'Sample Collected'; // older value
@@ -169,6 +169,9 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
     // Technician's on-site additional charge — inside total, so it is backed
     // out of the service charge below and shown as its own line.
     final additionalCharge = double.tryParse(b['additional_charge_amount']?.toString() ?? '') ?? 0.0;
+    // Technician's on-site discount — already taken off total, so it is added
+    // back for the service charge and shown as its own line.
+    final discount = double.tryParse(b['technician_discount_amount']?.toString() ?? '') ?? 0.0;
 
     final presImages = _parsePresImages(b['presc_image_url']);
     final presStatus = b['prescription_status'] as String?;
@@ -220,9 +223,11 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
       date:                date,
       timeSlot:            slotLabel ?? 'Not specified',
       paymentType:         amountPaid >= total && total > 0 ? 'full' : 'pay_later',
-      serviceCharge:       (total - itemsTotal - additionalCharge).clamp(0, double.infinity),
+      serviceCharge:       (total + discount - itemsTotal - additionalCharge).clamp(0, double.infinity),
       additionalCharge:    additionalCharge,
       additionalChargeReason: b['additional_charge_reason'] as String?,
+      discount:            discount,
+      discountReason:      b['technician_discount_reason'] as String?,
       testsTotal:          itemsTotal,
       grandTotal:          total,
       paidAmount:          amountPaid,
@@ -839,8 +844,8 @@ class _PatientBookingsPageState extends State<_PatientBookingsPage>
   // Compared with b.status (the label, lower-cased): keep refreshing while a
   // booking is still moving through the technician's steps.
   static const _activeStatuses = {
-    'pending', 'upcoming', 'confirmed', 'technician allocated', 'technician on the way',
-    'technician arrived', 'collection in progress', 'in progress',
+    'pending', 'upcoming', 'confirmed', 'phlebotomist allocated', 'phlebotomist on the way',
+    'phlebotomist arrived', 'collection in progress', 'in progress',
   };
 
   @override
@@ -939,8 +944,8 @@ class _PatientBookingsPageState extends State<_PatientBookingsPage>
           : Builder(builder: (_) {
               final filter = widget.initialFilter;
               final displayed = filter == 'Upcoming'
-                  ? _bookings.where((b) => const {'Upcoming','Pending','Confirmed','Technician Allocated',
-                      'Technician On the Way','Technician Arrived','Collection In Progress','In Progress'}.contains(b.status)).toList()
+                  ? _bookings.where((b) => const {'Upcoming','Pending','Confirmed','Phlebotomist Allocated',
+                      'Phlebotomist On the Way','Phlebotomist Arrived','Collection In Progress','In Progress'}.contains(b.status)).toList()
                   : filter == 'Completed'
                   ? _bookings.where((b) => const {'Completed','Sample Collected','Handed to Lab','Handed to Lab Pending'}.contains(b.status)).toList()
                   : filter == 'Cancelled'
@@ -1296,11 +1301,11 @@ class _BookingCard extends StatelessWidget {
       case 'Sample Collected':      return AppColors.brandGreen;
       case 'Handed to Lab':         return AppColors.brandGreen;
       case 'Handed to Lab Pending': return AppColors.brandGreen;
-      case 'Technician Arrived':    return AppColors.brandGreen;
-      case 'Technician On the Way': return const Color(0xFF1565C0);
+      case 'Phlebotomist Arrived':    return AppColors.brandGreen;
+      case 'Phlebotomist On the Way': return const Color(0xFF1565C0);
       case 'Collection In Progress': return const Color(0xFFE65100);
       case 'Confirmed':             return const Color(0xFF1565C0);
-      case 'Technician Allocated':  return const Color(0xFF1565C0);
+      case 'Phlebotomist Allocated':  return const Color(0xFF1565C0);
       case 'In Progress':           return const Color(0xFF1565C0);
       case 'Cancelled':             return const Color(0xFFD32F2F);
       case 'Upcoming':              return const Color(0xFF1565C0);
@@ -1314,11 +1319,11 @@ class _BookingCard extends StatelessWidget {
       case 'Sample Collected':      return Icons.science_outlined;
       case 'Handed to Lab':         return Icons.local_shipping_outlined;
       case 'Handed to Lab Pending': return Icons.local_shipping_outlined;
-      case 'Technician Arrived':    return Icons.door_front_door_outlined;
-      case 'Technician On the Way': return Icons.directions_bike_rounded;
+      case 'Phlebotomist Arrived':    return Icons.door_front_door_outlined;
+      case 'Phlebotomist On the Way': return Icons.directions_bike_rounded;
       case 'Collection In Progress': return Icons.science_outlined;
       case 'Confirmed':             return Icons.event_available_outlined;
-      case 'Technician Allocated':  return Icons.assignment_ind_outlined;
+      case 'Phlebotomist Allocated':  return Icons.assignment_ind_outlined;
       case 'In Progress':           return Icons.directions_run_rounded;
       case 'Cancelled':             return Icons.cancel_outlined;
       case 'Upcoming':              return Icons.event_available_outlined;
@@ -1331,7 +1336,7 @@ class _BookingCard extends StatelessWidget {
     final sc = _statusColor(booking.status);
     final isHome = booking.mode == 'Home Collection';
     final today = DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
-    final openStatus = const {'Pending', 'Upcoming', 'Confirmed', 'Technician Allocated'}
+    final openStatus = const {'Pending', 'Upcoming', 'Confirmed', 'Phlebotomist Allocated'}
         .contains(booking.status);
     final isDone = const {'Completed', 'Sample Collected', 'Handed to Lab', 'Handed to Lab Pending', 'collected'}
         .contains(booking.status);
@@ -1877,6 +1882,8 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
                           _pdfSummaryRow(b.serviceChargeLabel, 'Rs.${b.serviceCharge.toInt()}', base: base),
                         if (b.additionalCharge > 0)
                           _pdfSummaryRow('Additional Charge', 'Rs.${b.additionalCharge.toInt()}', base: base),
+                        if (b.discount > 0)
+                          _pdfSummaryRow('Discount', '- Rs.${b.discount.toStringAsFixed(2)}', base: base),
                         pw.Divider(thickness: 0.8),
                         _pdfSummaryRow('Grand Total', 'Rs.${b.grandTotal.toInt()}', bold: true, base: base),
                         _pdfSummaryRow('Paid', 'Rs.${b.paidAmount.toInt()}', color: green, base: base),
@@ -2083,7 +2090,7 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
     };
     if (b.collectionStatus != null && blocked.contains(b.collectionStatus)) return false;
     return b.status == 'Pending' || b.status == 'Confirmed' || b.status == 'Upcoming' ||
-        b.status == 'Technician Allocated';
+        b.status == 'Phlebotomist Allocated';
   }
 
   String _formatDate(DateTime d) {
@@ -2216,7 +2223,7 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
                         'Mode', b.mode,
                       ),
                       if (b.isVip && b.selectedTechnician != null)
-                        _DetailRow(Icons.medical_services_outlined, 'Technician', b.selectedTechnician!.name),
+                        _DetailRow(Icons.medical_services_outlined, 'Phlebotomist', b.selectedTechnician!.name),
                       if (b.isVip)
                         const _DetailRow(Icons.star_rounded, 'Type', 'VIP Customer', valueColor: Color(0xFFFFB300)),
                       if (b.mode == 'Home Collection') ...[
@@ -2352,6 +2359,12 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
                         _DetailRow(Icons.add_circle_outline,
                             'Additional Charge${(b.additionalChargeReason ?? '').isNotEmpty ? ' (${b.additionalChargeReason})' : ''}',
                             '+ ₹${b.additionalCharge.toInt()}'),
+                      if (b.discount > 0)
+                        _DetailRow(Icons.local_offer_outlined,
+                            'Discount${(b.discountReason ?? '').isNotEmpty ? ' (${b.discountReason})' : ''}',
+                            // A family discount is split, so it can have paise (₹33.33).
+                            '− ₹${b.discount == b.discount.truncateToDouble() ? b.discount.toInt() : b.discount.toStringAsFixed(2)}',
+                            valueColor: AppColors.brandGreen),
                       _DetailRow(Icons.calculate_outlined, 'Grand Total', '₹${b.grandTotal.toInt()}', valueBold: true),
                       _DetailRow(Icons.check_circle_outline, 'Paid',
                           '₹${b.paidAmount.toInt()}', valueColor: AppColors.brandGreen),
@@ -2566,7 +2579,7 @@ class _TechnicianCard extends StatelessWidget {
       children: [
         Row(
           children: [
-            const Text('Technician Status', style: CxText.sectionTitle),
+            const Text('Phlebotomist Status', style: CxText.sectionTitle),
             const Spacer(),
             if (isRefreshing)
               const SizedBox(
@@ -2581,7 +2594,7 @@ class _TechnicianCard extends StatelessWidget {
             else
               CxIconButton(
                 icon: Icons.refresh_rounded,
-                tooltip: 'Refresh technician status',
+                tooltip: 'Refresh phlebotomist status',
                 color: AppColors.brandGreen,
                 onPressed: onRefresh,
               ),
@@ -2632,9 +2645,9 @@ class _TechnicianCard extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Finding Technician', style: CxText.cardTitle),
+              Text('Finding Phlebotomist', style: CxText.cardTitle),
               SizedBox(height: 4),
-              Text('A technician will be assigned shortly', style: CxText.bodySecondary),
+              Text('A phlebotomist will be assigned shortly', style: CxText.bodySecondary),
             ],
           ),
         ),
@@ -2690,7 +2703,7 @@ class _TechnicianCard extends StatelessWidget {
             collectionStatus != 'handed_to_lab')
           CxIconButton(
             icon: Icons.phone_outlined,
-            tooltip: 'Call technician',
+            tooltip: 'Call phlebotomist',
             color: AppColors.brandGreen,
             background: CxColors.brandSurface,
             size: 48,
@@ -2816,7 +2829,7 @@ class _CancelSheetState extends State<_CancelSheet> {
           if (arrivedWarning) ...[
             const CxBanner(
               tone: CxTone.warning,
-              message: 'The technician has arrived. A service charge will be deducted from your refund.',
+              message: 'The phlebotomist has arrived. A service charge will be deducted from your refund.',
             ),
             const SizedBox(height: 14),
           ],
@@ -2944,7 +2957,7 @@ class _FeedbackSheetState extends State<_FeedbackSheet> {
     return CustomerThemeScope(
       child: CxSheetFrame(
         title: 'Rate your experience',
-        subtitle: 'Technician visit on ${_formatDate(widget.booking.date)} · ${widget.booking.timeSlot}',
+        subtitle: 'Phlebotomist visit on ${_formatDate(widget.booking.date)} · ${widget.booking.timeSlot}',
         centerTitle: true,
         child: Column(
           mainAxisSize: MainAxisSize.min,

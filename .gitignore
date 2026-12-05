@@ -27,6 +27,8 @@ client/.flutter-plugins-dependencies
 
 # Server logs — contain patient mobile numbers
 server/logs/
+# PHP simulator logs / stored patient details — same reason
+php/logs/
 
 # Runtime-uploaded files (test-booking documents, patient photos) — not source
 server/uploads/

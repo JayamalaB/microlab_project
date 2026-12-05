@@ -90,10 +90,10 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> with WidgetsBin
         const {'Completed', 'Handed to Lab', 'Handed to Lab Pending'}.contains(bs)) return 7;
     if (const {'otp_verified', 'sample_collected'}.contains(cs) || bs == 'Sample Collected') return 5;
     if (const {'arrived', 'collection_started'}.contains(cs) ||
-        const {'Technician Arrived', 'Collection In Progress'}.contains(bs)) return 4;
-    if (cs == 'en_route' || bs == 'Technician On the Way') return 3;
+        const {'Phlebotomist Arrived', 'Collection In Progress'}.contains(bs)) return 4;
+    if (cs == 'en_route' || bs == 'Phlebotomist On the Way') return 3;
     if (cs.isNotEmpty ||
-        const {'Technician Allocated', 'In Progress'}.contains(bs)) return 2;
+        const {'Phlebotomist Allocated', 'In Progress'}.contains(bs)) return 2;
     return 1;
   }
 
@@ -226,9 +226,9 @@ class _StatusPill extends StatelessWidget {
 
 const _kStageLabels = [
   'Home Visit Scheduled',
-  'Technician Assigned',
-  'Technician Started',
-  'Technician Reached',
+  'Phlebotomist Assigned',
+  'Phlebotomist Started',
+  'Phlebotomist Reached',
   'Sample Collected',
   'Sample Delivered to Lab',
   'Sample Under Process',

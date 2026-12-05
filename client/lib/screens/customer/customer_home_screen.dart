@@ -21,6 +21,7 @@ import 'saved_addresses_screen.dart';
 import 'package:microlab/widgets/skeleton_loader.dart';
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
+import 'package:microlab/widgets/customer/home_banner_slider.dart';
 
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
@@ -58,6 +59,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
   // Home "Your Recent Bookings": the latest booking of anyone on the account.
   Map<String, dynamic>? _recentBooking;
   bool _loadingRecent = true;
+  // Bumped on pull-to-refresh so the home banner reloads.
+  int _bannerTick = 0;
 
   @override
   void initState() {
@@ -813,7 +816,10 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
   Widget _homeBody() {
     return RefreshIndicator(
       color: AppColors.brandGreen,
-      onRefresh: () => Future.wait([_loadPatients(), _loadRecentBooking()]),
+      onRefresh: () {
+        setState(() => _bannerTick++);   // home banners reload too
+        return Future.wait([_loadPatients(), _loadRecentBooking()]);
+      },
       child: ListView(
         padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.lg, CxSpace.gutter, 120),
         children: [
@@ -879,7 +885,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
             _QuickAction(
               icon: Icons.home_outlined,
               label: 'Home Collection',
-              subtitle: 'Technician visits you',
+              subtitle: 'Phlebotomist visits you',
               color: AppColors.brandGreen,
               onTap: () => _startBooking(mode: 'Home Collection'),
             ),
@@ -910,37 +916,11 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               onTap: _openNearestBranch,
             ),
           ]),
-          const SizedBox(height: CxSpace.xxl),
 
-          // Trusted Diagnostics — feature strip
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
-            decoration: BoxDecoration(
-              color: AppColors.brandGreenSurface,
-              borderRadius: CxRadius.lgAll,
-              border: Border.all(color: AppColors.brandGreenLight),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(children: [
-                  Icon(Icons.verified_user_rounded, color: AppColors.brandGreen, size: 20),
-                  SizedBox(width: 8),
-                  Text('Trusted Diagnostics', style: CxText.cardTitle),
-                ]),
-                const SizedBox(height: 14),
-                Row(children: [
-                  const _FeatureBadge(icon: Icons.biotech_outlined,  label: '1000+\nTests'),
-                  const SizedBox(width: 10),
-                  const _FeatureBadge(icon: Icons.verified_outlined, label: 'Certified\nLabs'),
-                  const SizedBox(width: 10),
-                  const _FeatureBadge(icon: Icons.home_outlined,     label: 'Home\nCollection'),
-                  const SizedBox(width: 10),
-                  const _FeatureBadge(icon: Icons.flash_on_rounded,  label: 'Fast\nReports'),
-                ]),
-              ],
-            ),
-          ),
+          // Admin's home banners (ip_app_sliders, placement = home) —
+          // auto-sliding; hidden when there are none.
+          HomeBannerSlider(reloadTick: _bannerTick),
+          const SizedBox(height: CxSpace.lg),
         ],
       ),
     );
@@ -1050,9 +1030,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
         'pending'               => 'Pending',
         'scheduled'             => 'Scheduled',
         'confirmed'             => 'Confirmed',
-        'assigned'              => 'Technician Allocated',
-        'en_route'              => 'Technician On the Way',
-        'arrived'               => 'Technician Arrived',
+        'assigned'              => 'Phlebotomist Allocated',
+        'en_route'              => 'Phlebotomist On the Way',
+        'arrived'               => 'Phlebotomist Arrived',
         'collection_started'    => 'Collection In Progress',
         'sample_collected'      => 'Sample Collected',
         'collected'             => 'Sample Collected', // older value
@@ -1153,32 +1133,6 @@ class _QuickAction extends StatelessWidget {
               ]),
             ),
           ),
-        ),
-      );
-}
-
-class _FeatureBadge extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  const _FeatureBadge({required this.icon, required this.label});
-
-  @override
-  Widget build(BuildContext context) => Expanded(
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: CxRadius.mdAll,
-            border: Border.all(color: AppColors.brandGreenLight),
-          ),
-          child: Column(children: [
-            Icon(icon, color: AppColors.brandGreen, size: 20),
-            const SizedBox(height: 5),
-            Text(label,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
-          ]),
         ),
       );
 }

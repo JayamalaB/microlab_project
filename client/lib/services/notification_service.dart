@@ -34,7 +34,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       ?.createNotificationChannel(const AndroidNotificationChannel(
     channelId,
     channelName,
-    description: 'Incoming booking request alerts for technicians',
+    description: 'Incoming booking request alerts for phlebotomists',
     importance: Importance.max,
     playSound: true,
     enableVibration: true,
@@ -120,7 +120,7 @@ class NotificationService {
     await androidPlugin?.createNotificationChannel(const AndroidNotificationChannel(
       _channelId,
       _channelName,
-      description: 'Incoming booking request alerts for technicians',
+      description: 'Incoming booking request alerts for phlebotomists',
       importance: Importance.max,
       playSound: true,
       enableVibration: true,

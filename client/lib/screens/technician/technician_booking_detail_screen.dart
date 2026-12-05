@@ -255,6 +255,12 @@ class _TechnicianBookingDetailScreenState
   double _additionalCharge = 0.0;
   String? _additionalChargeReason;
   bool _savingAdditionalCharge = false;
+  // This booking's share of the technician's on-site discount — already
+  // taken OFF _totalAmount on the server, so it is added back for
+  // _serviceCharge and taken off again in _amountDue (its own bill line).
+  double _discount = 0.0;
+  String? _discountReason;
+  bool _savingDiscount = false;
   // Charge packages on this visit, each {chargeId, bookingId, productId, name,
   // testCode, price, reason}, and the visit's service charge product name —
   // from _loadAdditionalCharges.
@@ -312,12 +318,12 @@ class _TechnicianBookingDetailScreenState
   // charge). Subtracting the original tests' total isolates the service
   // charge — stable regardless of tests added/removed after that point.
   double get _serviceCharge {
-    final sc = _totalAmount - _originalItemsTotal - _additionalCharge;
+    final sc = _totalAmount + _discount - _originalItemsTotal - _additionalCharge;
     return sc < 0.0 ? 0.0 : sc;
   }
 
   double get _amountDue {
-    final due = (_testsTotal + _serviceCharge + _additionalCharge) - (_liveAmountPaid + _sessionPaymentCollected);
+    final due = (_testsTotal + _serviceCharge + _additionalCharge - _discount) - (_liveAmountPaid + _sessionPaymentCollected);
     // Rounded to paise so float leftovers (e.g. 0.0000001) never count as due.
     final r = (due * 100).round() / 100;
     return r < 0.0 ? 0.0 : r;
@@ -619,6 +625,159 @@ class _TechnicianBookingDetailScreenState
     AppMessages.success(context, 'Additional charge removed');
   }
 
+  // ── Discount (whole visit) ────────────────────────────────
+  // One ₹ discount for the visit, given from Destination Reached up to
+  // Sample Collected (same window as charges). The server takes it off the
+  // bill and splits a family visit's discount by what each member owes.
+
+  double _amountOf(Object? v) => double.tryParse(v?.toString() ?? '') ?? 0.0;
+
+  // The visit's discount: this booking's share + each family member's.
+  double get _visitDiscount => _linkedPatients.fold(
+      _discount, (s, p) => s + _amountOf(p['technician_discount_amount']));
+
+  String? get _visitDiscountReason {
+    if ((_discountReason ?? '').isNotEmpty) return _discountReason;
+    for (final p in _linkedPatients) {
+      final r = p['technician_discount_reason'] as String?;
+      if ((r ?? '').isNotEmpty) return r;
+    }
+    return null;
+  }
+
+  // What the visit owes now, and the most that can be given as a discount
+  // (what it would owe without the current one).
+  double get _visitDue => _linkedPatients.fold(
+      _amountDue, (s, p) => s + _amountOf(p['amount_due']));
+  double get _maxDiscount => ((_visitDue + _visitDiscount) * 100).round() / 100;
+
+  // Shown after arrival, and only while something is (or was) due — a visit
+  // fully paid at booking never shows it. Read-only from OTP Verified.
+  bool get _showDiscountCard =>
+      (_canEditAdditionalCharge || _isFinalized) && _maxDiscount > 0;
+
+  Future<void> _openDiscountSheet() async {
+    final mainId = int.tryParse(widget.booking.id);
+    if (mainId == null) return;
+    final choice = await showModalBottomSheet<({double amount, String reason})>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _DiscountSheet(
+        maxAmount: _maxDiscount,
+        current: _visitDiscount,
+        currentReason: _visitDiscountReason,
+        isFamily: _linkedPatients.any((p) => (p['booking_id'] as num?) != null),
+      ),
+    );
+    if (choice == null || !mounted) return;
+
+    setState(() => _savingDiscount = true);
+    final res = await ApiService.applyDiscount(bookingId: mainId, amount: choice.amount, reason: choice.reason);
+    if (!mounted) return;
+    if (res['success'] != true) {
+      setState(() => _savingDiscount = false);
+      AppMessages.error(context, AppMessages.serverMessage(res['message'],
+          fallback: 'We couldn\'t apply the discount. Please try again.'));
+      return;
+    }
+    await Future.wait([_refreshPaymentInfo(), _loadLinkedPatients()]);
+    if (!mounted) return;
+    setState(() => _savingDiscount = false);
+    AppMessages.success(context, 'Discount of ₹${_inr(choice.amount)} applied');
+  }
+
+  Future<void> _removeDiscount() async {
+    final mainId = int.tryParse(widget.booking.id);
+    if (mainId == null) return;
+    final ok = await showTechConfirm(
+      context,
+      icon: Icons.local_offer_outlined,
+      title: 'Remove discount?',
+      message: 'The discount of ₹${_inr(_visitDiscount)} will be taken off and the amount due goes back up.',
+      confirmLabel: 'Remove',
+      destructive: true,
+    );
+    if (!ok || !mounted) return;
+
+    setState(() => _savingDiscount = true);
+    final res = await ApiService.removeDiscount(mainId);
+    if (!mounted) return;
+    if (res['success'] != true) {
+      setState(() => _savingDiscount = false);
+      AppMessages.error(context, AppMessages.serverMessage(res['message'],
+          fallback: 'We couldn\'t remove the discount. Please try again.'));
+      return;
+    }
+    await Future.wait([_refreshPaymentInfo(), _loadLinkedPatients()]);
+    if (!mounted) return;
+    setState(() => _savingDiscount = false);
+    AppMessages.success(context, 'Discount removed');
+  }
+
+  Widget _discountCard() {
+    final editable = _canEditAdditionalCharge && !_savingDiscount;
+    final given    = _visitDiscount > 0;
+    if (!given) {
+      // Nothing given yet: a single "Add discount" action (only while it can be).
+      if (!_canEditAdditionalCharge) return const SizedBox.shrink();
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TextButton.icon(
+          onPressed: editable ? _openDiscountSheet : null,
+          icon: _savingDiscount
+              ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+              : const Icon(Icons.local_offer_outlined, size: 18),
+          label: const Text('Add discount', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          style: TextButton.styleFrom(
+            foregroundColor: TechColors.brand,
+            minimumSize: const Size(48, TechSize.minTouch),
+          ),
+        ),
+      );
+    }
+    final reason = _visitDiscountReason;
+    return Container(
+      margin: const EdgeInsets.only(bottom: TechSpace.sm),
+      padding: EdgeInsets.fromLTRB(TechSpace.md, 10, editable ? 4 : TechSpace.md, 10),
+      decoration: const BoxDecoration(
+        color: TechColors.successSurface,
+        borderRadius: TechRadius.mdAll,
+      ),
+      child: Row(children: [
+        const TechIconBadge(icon: Icons.local_offer_outlined, tone: TechTone.success, size: 32),
+        const SizedBox(width: TechSpace.md),
+        Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('Discount',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: TechColors.textPrimary)),
+          if ((reason ?? '').isNotEmpty) Text(reason!, style: TechText.caption),
+        ])),
+        const SizedBox(width: TechSpace.sm),
+        if (_savingDiscount)
+          const Padding(
+            padding: EdgeInsets.only(right: 12),
+            child: SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2)),
+          ),
+        Text('− ₹${_inr(_visitDiscount)}',
+            style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: TechColors.success)),
+        if (editable) ...[
+          IconButton(
+            onPressed: _openDiscountSheet,
+            icon: const Icon(Icons.edit_outlined, size: 19),
+            color: TechColors.textSecondary,
+            tooltip: 'Change discount',
+          ),
+          IconButton(
+            onPressed: _removeDiscount,
+            icon: const Icon(Icons.close_rounded, size: 20),
+            color: TechColors.textSecondary,
+            tooltip: 'Remove discount',
+          ),
+        ],
+      ]),
+    );
+  }
+
   String _memberNameFor(int? bookingId) {
     if (bookingId == int.tryParse(widget.booking.id)) return widget.booking.customerName;
     final p = _linkedPatients.firstWhere(
@@ -700,7 +859,7 @@ class _TechnicianBookingDetailScreenState
     final members = _linkedPatients.where((p) => (p['booking_id'] as num?) != null).toList();
     double amountOf(Object? v) => double.tryParse(v?.toString() ?? '') ?? 0.0;
 
-    final mainTotal = _testsTotal + _serviceCharge + _additionalCharge;
+    final mainTotal = _testsTotal + _serviceCharge + _additionalCharge - _discount;
     final mainPaid  = _liveAmountPaid + _sessionPaymentCollected;
     var grandTotal  = mainTotal;
     var totalDue    = _amountDue;
@@ -726,7 +885,9 @@ class _TechnicianBookingDetailScreenState
         for (final m in members) ...[
           const SizedBox(height: 4),
           _BillRow('${(m['patient_name'] as String? ?? 'Visit Member').toUpperCase()} (Tests)',
-              '₹${_inr(amountOf(m['total_amount']) - amountOf(m['additional_charge_amount']))}'),
+              // total_amount is after the discount — the tests' own price is shown.
+              '₹${_inr(amountOf(m['total_amount']) - amountOf(m['additional_charge_amount'])
+                  + amountOf(m['technician_discount_amount']))}'),
         ],
         ..._serviceChargeRows(),
         for (final c in _chargePackages) ...[
@@ -741,6 +902,10 @@ class _TechnicianBookingDetailScreenState
         for (final t in typed) ...[
           const SizedBox(height: 4),
           _BillRow('+ Additional charge${showMember ? ' · ${t.name}' : ''}', '₹${_inr(t.amount)}', sub: true),
+        ],
+        if (_visitDiscount > 0) ...[
+          const SizedBox(height: 4),
+          _BillRow('− Discount', '− ₹${_inr(_visitDiscount)}', sub: true),
         ],
         const Divider(height: 24),
         _BillRow('Grand Total', '₹${_inr(grandTotal)}', bold: true),
@@ -776,12 +941,56 @@ class _TechnicianBookingDetailScreenState
         _totalAmount            = double.tryParse(data['total_amount']?.toString() ?? '') ?? _totalAmount;
         _additionalCharge       = double.tryParse(data['additional_charge_amount']?.toString() ?? '') ?? 0.0;
         _additionalChargeReason = data['additional_charge_reason'] as String?;
+        _discount               = double.tryParse(data['technician_discount_amount']?.toString() ?? '') ?? 0.0;
+        _discountReason         = data['technician_discount_reason'] as String?;
         // Server value now includes everything paid — session tracking is redundant
         _sessionPaymentCollected = 0.0;
       });
     } catch (e) {
       debugPrint('[_refreshPaymentInfo] $e');
     }
+  }
+
+  // Header row 2: "Admin No. 10000122 · Ref No. 182154" across the full width,
+  // under the title. Admin No. = booking_ref (our booking number, used by the
+  // admin panel); Ref No. = reference_no (the lab system's bill number, set
+  // once the booking has synced). Shows whichever exist; no row when neither.
+  // Labels light, numbers bold. A very large phone font shrinks the line
+  // instead of cutting it.
+  PreferredSizeWidget? _bookingNumbersBar() {
+    final adminNo = widget.booking.bookingRef?.trim() ?? '';
+    final refNo   = widget.booking.referenceNo?.trim() ?? '';
+    if (adminNo.isEmpty && refNo.isEmpty) return null;
+    final label = TextStyle(color: Colors.white.withValues(alpha: 0.8), fontSize: 12);
+    const number = TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w700);
+    return PreferredSize(
+      preferredSize: const Size.fromHeight(24),
+      child: Padding(
+        // Lined up with the title (after the back arrow).
+        padding: const EdgeInsets.fromLTRB(56, 0, 16, 8),
+        child: Align(
+          alignment: Alignment.centerLeft,
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.centerLeft,
+            child: Text.rich(
+              TextSpan(children: [
+                if (adminNo.isNotEmpty) ...[
+                  TextSpan(text: 'Admin No. ', style: label),
+                  TextSpan(text: adminNo, style: number),
+                ],
+                if (adminNo.isNotEmpty && refNo.isNotEmpty) TextSpan(text: '  ·  ', style: label),
+                if (refNo.isNotEmpty) ...[
+                  TextSpan(text: 'Ref No. ', style: label),
+                  TextSpan(text: refNo, style: number),
+                ],
+              ]),
+              maxLines: 1,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   // Maps the server's collection_status value to the journey step label used
@@ -3572,17 +3781,17 @@ void _resumeJourney() {
           tooltip: 'Back',
           onPressed: _exitScreen,
         ),
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const Text('Manage Booking',
-                style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700)),
-            if (widget.booking.referenceNo != null)
-              Text(widget.booking.referenceNo!,
-                  style: TextStyle(color: Colors.white.withValues(alpha: 0.8), fontSize: 12)),
-          ],
+        // Row 1: title + icons. The title starts right after the back
+        // arrow and shrinks (never cut) if 4 icons leave too little room.
+        titleSpacing: 0,
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Text('Manage Booking',
+              style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700)),
         ),
+        // Row 2: Admin No. · Ref No. across the full width.
+        bottom: _bookingNumbersBar(),
         actions: [
           // Refresh button — fetches live journey status + payment info from DB
           _isReloading
@@ -3596,12 +3805,14 @@ void _resumeJourney() {
                   ),
                 )
               : IconButton(
+                  visualDensity: VisualDensity.compact,
                   icon: const Icon(Icons.refresh_rounded, color: Colors.white),
                   tooltip: 'Refresh',
                   onPressed: _reloadBookingData,
                 ),
           if (widget.booking.customerPhone.isNotEmpty)
             IconButton(
+              visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.phone_outlined, color: Colors.white),
               tooltip: 'Call customer',
               onPressed: () => launchUrl(Uri.parse('tel:+91${widget.booking.customerPhone}')),
@@ -3611,16 +3822,19 @@ void _resumeJourney() {
           if (_currentStatus == 'Confirmed') ...[
             // Move to another of my free times and keep the job.
             IconButton(
+              visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.event_repeat_rounded, color: Colors.white),
               tooltip: 'Reschedule',
               onPressed: _rescheduleJob,
             ),
             IconButton(
+              visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.cancel_outlined, color: Colors.white),
               tooltip: "Can't make it",
               onPressed: _cancelJob,
             ),
           ],
+          const SizedBox(width: 4),
         ],
       ),
       body: Center(
@@ -4316,6 +4530,12 @@ void _resumeJourney() {
                     const SizedBox(height: 8),
                   ];
                 }(),
+
+                // Discount for the whole visit (after arrival, while something is due).
+                if (_showDiscountCard) ...[
+                  _discountCard(),
+                  const SizedBox(height: 8),
+                ],
 
                 // Family visit, 2+ members owing: one "Collect Payment" button
                 // that asks how they want to pay (_startPayment). Once they
@@ -5250,6 +5470,109 @@ class _ChargePackageSheetState extends State<_ChargePackageSheet> {
   }
 }
 
+// "Add discount" sheet: a ₹ amount (up to what the visit owes) and a
+// required reason. Returns them; the server checks the amount again.
+class _DiscountSheet extends StatefulWidget {
+  final double maxAmount;      // what the visit owes without a discount
+  final double current;        // the discount already given (0 = none)
+  final String? currentReason;
+  final bool isFamily;
+  const _DiscountSheet({required this.maxAmount, required this.current, this.currentReason, required this.isFamily});
+
+  @override
+  State<_DiscountSheet> createState() => _DiscountSheetState();
+}
+
+class _DiscountSheetState extends State<_DiscountSheet> {
+  late final TextEditingController _amountCtrl = TextEditingController(
+      text: widget.current > 0 ? _inr(widget.current) : '');
+  late final TextEditingController _reasonCtrl = TextEditingController(text: widget.currentReason ?? '');
+
+  @override
+  void dispose() {
+    _amountCtrl.dispose();
+    _reasonCtrl.dispose();
+    super.dispose();
+  }
+
+  double? get _amount => double.tryParse(_amountCtrl.text.trim());
+
+  String? get _amountError {
+    final a = _amount;
+    if (_amountCtrl.text.trim().isEmpty) return null;
+    if (a == null || a <= 0) return 'Enter an amount above ₹0';
+    if (a > widget.maxAmount + 0.001) return 'Can\'t be more than the amount due (₹${_inr(widget.maxAmount)})';
+    return null;
+  }
+
+  bool get _canApply =>
+      _amount != null && _amountError == null && _reasonCtrl.text.trim().isNotEmpty;
+
+  @override
+  Widget build(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    return TechThemeScope(
+      child: Padding(
+        padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+        child: Align(
+          alignment: Alignment.bottomCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: TechSize.sheetMaxWidth),
+            child: Container(
+              decoration: const BoxDecoration(color: Colors.white, borderRadius: TechRadius.sheetTop),
+              padding: EdgeInsets.fromLTRB(TechSpace.gutter, 0, TechSpace.gutter,
+                  TechSpace.lg + (mq.viewInsets.bottom > 0 ? 0 : mq.padding.bottom)),
+              child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                const TechSheetHandleBar(),
+                Text(widget.current > 0 ? 'Change discount' : 'Add discount',
+                    textAlign: TextAlign.center, style: TechText.sheetTitle),
+                const SizedBox(height: 4),
+                Text(
+                  'Amount due ₹${_inr(widget.maxAmount)}'
+                  '${widget.isFamily ? ' · whole visit, shared by each member\'s due' : ''}',
+                  textAlign: TextAlign.center,
+                  style: TechText.bodySecondary,
+                ),
+                const SizedBox(height: TechSpace.lg),
+                TextField(
+                  controller: _amountCtrl,
+                  autofocus: true,
+                  keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                  inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'^\d*\.?\d{0,2}'))],
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: 'Discount amount',
+                    prefixText: '₹ ',
+                    errorText: _amountError,
+                  ),
+                ),
+                const SizedBox(height: TechSpace.md),
+                TextField(
+                  controller: _reasonCtrl,
+                  maxLength: 255,
+                  maxLines: 2,
+                  minLines: 1,
+                  textCapitalization: TextCapitalization.sentences,
+                  onChanged: (_) => setState(() {}),
+                  decoration: const InputDecoration(labelText: 'Reason (required)'),
+                ),
+                const SizedBox(height: TechSpace.xs),
+                TechButton(
+                  icon: Icons.local_offer_outlined,
+                  label: _canApply ? 'Apply discount · ₹${_inr(_amount!)}' : 'Apply discount',
+                  onPressed: _canApply
+                      ? () => Navigator.pop(context, (amount: _amount!, reason: _reasonCtrl.text.trim()))
+                      : null,
+                ),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _BillRow extends StatelessWidget {
   final String label;
   final String value;
@@ -5590,7 +5913,7 @@ class _DocThumbnailCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(6),
                 ),
                 child: Text(
-                  doc.byCustomer ? 'Customer' : 'Technician',
+                  doc.byCustomer ? 'Customer' : 'Phlebotomist',
                   style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w700, color: Colors.white),
                 ),
               ),
@@ -5783,7 +6106,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   bool _isSaving = false;
 
   static const _relations = [
-    'Self','Spouse','Father','Mother','Son','Daughter','Brother','Sister','Other',
+    'Self','Spouse','Father','Mother','Son','Daughter','Brother','Sister','Friend','Other',
   ];
 
   static const _avatarColors = [

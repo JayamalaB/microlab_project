@@ -120,13 +120,13 @@ const _kFaqCategories = <String, List<String>>{
   ],
   'Booking Info': [
     'What if I need to cancel a test after booking?',
-    'What is the cancellation policy if the technician is already on the way?',
+    'What is the cancellation policy if the phlebotomist is already on the way?',
     'How do refunds work for pre-paid bookings?',
-    'How do I verify the identity of the technician visiting my home?',
+    'How do I verify the identity of the phlebotomist visiting my home?',
     'Can I book multiple tests in one visit?',
     'Can I book for someone else (family member)?',
     "I didn't receive my report — what should I do?",
-    'Can I track my home collection technician?',
+    'Can I track my home collection phlebotomist?',
   ],
   'Branch Locations': [
     'Does Microlab have a branch in Coimbatore?',
@@ -263,23 +263,23 @@ const _kStaticQALocal = <String, String>{
 
   'What if I need to cancel a test after booking?':
       '❌ Cancelling After Booking:\n\n'
-      'You can cancel your test booking through the app at any time before the technician starts their journey for sample collection.',
+      'You can cancel your test booking through the app at any time before the phlebotomist starts their journey for sample collection.',
 
-  'What is the cancellation policy if the technician is already on the way?':
-      '🚗 Cancellation — Technician En Route:\n\n'
-      'If the technician has already reached your location and the appointment is cancelled, the home collection service charge will be deducted.\n\n'
+  'What is the cancellation policy if the phlebotomist is already on the way?':
+      '🚗 Cancellation — Phlebotomist En Route:\n\n'
+      'If the phlebotomist has already reached your location and the appointment is cancelled, the home collection service charge will be deducted.\n\n'
       'Any remaining amount, if applicable, will be processed according to the laboratory\'s refund policy.',
 
   'How do refunds work for pre-paid bookings?':
       '💰 Refunds for Pre-Paid Bookings:\n\n'
       'Refunds are processed based on the cancellation policy:\n'
-      '• Cancelled before the technician starts the journey → full refund\n'
-      '• Technician already reached your location → home collection service charge deducted, remaining amount (if any) refunded\n\n'
+      '• Cancelled before the phlebotomist starts the journey → full refund\n'
+      '• Phlebotomist already reached your location → home collection service charge deducted, remaining amount (if any) refunded\n\n'
       'Refunds are typically credited to the original payment method within the applicable processing time.',
 
-  'How do I verify the identity of the technician visiting my home?':
-      '🪪 Verifying the Technician:\n\n'
-      'You can verify the technician\'s identity by viewing their photo and details in the app before the scheduled visit.',
+  'How do I verify the identity of the phlebotomist visiting my home?':
+      '🪪 Verifying the Phlebotomist:\n\n'
+      'You can verify the phlebotomist\'s identity by viewing their photo and details in the app before the scheduled visit.',
 
   'Can I book multiple tests in one visit?':
       '🧪 Multiple Tests, One Visit:\n\nYes, you can book multiple tests.',
@@ -291,8 +291,8 @@ const _kStaticQALocal = <String, String>{
       '📞 Report Not Received?\n\n'
       'You can reach us via:\nPhone – 0422 4354242\nWhatsApp\nEmail – microlabcbe@microlabindia.com',
 
-  'Can I track my home collection technician?':
-      '🚚 Tracking Your Technician:\n\nYes, you can track your home collection technician in the app.',
+  'Can I track my home collection phlebotomist?':
+      '🚚 Tracking Your Phlebotomist:\n\nYes, you can track your home collection phlebotomist in the app.',
 
   'Does Microlab have a branch in Coimbatore?':
       '📍 MicroLab – Coimbatore:\n\n'
@@ -538,11 +538,13 @@ class _ChatbotSheetState extends State<_ChatbotSheet> {
     ).hasMatch(text);
   }
 
-  // Matches questions about the technician assigned to a booking (ip_technicians) —
-  // mirrors TECHNICIAN_QUERY_PATTERN in server/rag/llmRetriever.js.
+  // Matches questions about the phlebotomist (technician) assigned to a booking
+  // (ip_technicians) — both words, since customers may use either. Mirrors
+  // TECHNICIAN_QUERY_PATTERN in server/rag/llmRetriever.js.
   static bool _isTechnicianQuery(String text) => RegExp(
-    r"\b(technician\s*(info(rmation)?|details|name|contact|status)|who(?:'s| is) my technician|"
-    r'which technician|assigned technician|my technician)\b',
+    r"\b((?:technician|phlebotomist)\s*(info(rmation)?|details|name|contact|status)|"
+    r"who(?:'s| is) my (?:technician|phlebotomist)|"
+    r'which (?:technician|phlebotomist)|assigned (?:technician|phlebotomist)|my (?:technician|phlebotomist))\b',
     caseSensitive: false,
   ).hasMatch(text);
 
@@ -1338,7 +1340,7 @@ class _ChatbotSheetState extends State<_ChatbotSheet> {
               '6. Report available on the patient portal with SMS alert\n\n'
               '📞 Home collection charges may apply — call to confirm.',
           isBot: true, layer: _Layer.web,
-          chips: ['Can I track my home collection technician?', 'When will my report be ready?', 'Contact support'],
+          chips: ['Can I track my home collection phlebotomist?', 'When will my report be ready?', 'Contact support'],
         );
       case '← Back':
         return _Msg(text: 'Sure! What else can I help you with?', isBot: true, layer: _Layer.all, chips: _kFaqCategoryNames);

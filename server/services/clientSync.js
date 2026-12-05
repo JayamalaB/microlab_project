@@ -286,6 +286,7 @@ async function _fetchPatientTestsPayment(booking) {
     paid_amount:           payment?.amount_paid  ?? 0,
     payment_type:          payment?.payment_type === 'RAZORPAY' ? 'full payment' : 'pay_later',
     razorpay_payment_id:   payment?.gateway_transaction_id ?? null,
+    ...(await _technicianDiscountFields(bookingId)),
   };
   const patientDetails = {
     name:             patient.patient_name?.toUpperCase() ?? null,
@@ -321,6 +322,25 @@ async function _fetchChargePackages(bookingId) {
     return rows ?? [];
   } catch (err) {
     if (err.code === 'ER_NO_SUCH_TABLE') return [];
+    throw err;
+  }
+}
+
+// The technician's on-site discount for payment_details, sent with the
+// booking's usual syncs: 0 / '' when there is none. total_amount is already
+// after the discount. The columns come from migration
+// add_technician_discount.sql; before it is run → {} (payload unchanged).
+async function _technicianDiscountFields(bookingId) {
+  try {
+    const [[row]] = await db.execute(
+      `SELECT technician_discount_amount, technician_discount_reason
+       FROM ip_bookings WHERE booking_id = ? LIMIT 1`,
+      [bookingId]
+    );
+    const amount = _toAmount(row?.technician_discount_amount);
+    return { discount_amount: amount, discount_reason: amount > 0 ? (row.technician_discount_reason ?? '') : '' };
+  } catch (err) {
+    if (err.code === 'ER_BAD_FIELD_ERROR') return {};
     throw err;
   }
 }
@@ -953,6 +973,10 @@ async function syncVisitCompletionToClient(primaryBookingId, initiator) {
         payment_type:        data.paymentDetails.payment_type,
         razorpay_payment_id: data.paymentDetails.razorpay_payment_id,
       };
+      if ('discount_amount' in data.paymentDetails) {
+        entry.payment_details.discount_amount = data.paymentDetails.discount_amount;
+        entry.payment_details.discount_reason = data.paymentDetails.discount_reason;
+      }
       entry.proof_photo = data.proofPhoto ?? '';
       bookings.push(entry);
       sent.push({

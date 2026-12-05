@@ -223,7 +223,7 @@ class _LabProgressScreenState extends State<LabProgressScreen> {
               const _PipelineStep(
                 icon: Icons.check_circle_outline_rounded,
                 title: 'Sample Collected',
-                subtitle: 'Technician collected your sample',
+                subtitle: 'Phlebotomist collected your sample',
                 stage: _LabStage.done,
                 isFirst: true,
               ),

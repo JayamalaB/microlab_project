@@ -146,7 +146,13 @@ describe('cancelling', () => {
   });
 });
 
-describe('saving technician slots', () => {
+// The technician route refuses saving now (availability is set by admin —
+// see slots.branchPick.test.js); saveSlots' own logic is tested through a
+// test-only route.
+const saveApp = require('express')().use(require('express').json())
+  .put('/api/technicians/:technicianId/slots', require('../../controllers/technicianController').saveSlots);
+
+describe('saving technician slots (saveSlots logic)', () => {
   const FUTURE = '2099-01-01';
   const row = (over) => ({
     tech_slot_id: 80, slot_id: 2, duration_minutes: 30, slot_date: FUTURE, has_bookings: 0, ...over,
@@ -161,9 +167,8 @@ describe('saving technician slots', () => {
       return /^\s*SELECT/.test(sql) ? [[]] : [{ insertId: 99 }];
     });
     db.getConnection.mockResolvedValue(conn);
-    primeAuthCheck(db, techToken);
     db.execute.mockResolvedValueOnce([[{ branch_id: 4 }]]);
-    return { conn, res: request(technicians).put('/api/technicians/17/slots').set('Authorization', `Bearer ${techToken}`).send({ slots }) };
+    return { conn, res: request(saveApp).put('/api/technicians/17/slots').send({ slots }) };
   }
   const run = (conn, re) => conn.query.mock.calls.filter(c => re.test(c[0]));
   const day = (ids, durations) => [{ date: FUTURE, slot_ids: ids, durations }];

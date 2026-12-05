@@ -1,13 +1,18 @@
 const cron = require('node-cron');
 const db   = require('../config/db');
 const { syncBookingToClient } = require('./clientSync');
+const { retryPendingPatientUpdates } = require('./patientSync');
 
 /**
- * Retries bookings stuck in client_sync_status = 'pending'.
- * Runs every 5 minutes. Picks up at most 20 rows per run to avoid floods.
+ * Retries bookings stuck in client_sync_status = 'pending', and customer
+ * patient edits still waiting for ASMX (ip_patients.asmx_sync_status).
+ * Runs every 5 minutes. Picks up at most 20 rows of each per run.
  */
 function startSyncRetryJob() {
   cron.schedule('*/5 * * * *', async () => {
+    retryPendingPatientUpdates()
+      .catch(err => console.error('[syncRetry] patient updates error:', err.message));
+
     let rows;
     try {
       [rows] = await db.execute(

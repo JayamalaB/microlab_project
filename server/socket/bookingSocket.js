@@ -2779,7 +2779,7 @@ module.exports = function bookingSocket(io, socket) {
 
     sendToBookingOwner(
       bookingId,
-      'Technician Assigned 🧑‍⚕️',
+      'Phlebotomist Assigned 🧑‍⚕️',
       `${actorName} has been assigned to your booking. They will be on their way soon.`,
       { type: 'technician_assigned', booking_id: String(bookingId) }
     );
@@ -2856,8 +2856,8 @@ module.exports = function bookingSocket(io, socket) {
     _notifyPatient(io, bookingId, 'technician_en_route', { bookingId });
     sendToBookingOwner(
       bookingId,
-      'Technician On the Way 🚴',
-      'Your technician is on the way to your location.',
+      'Phlebotomist On the Way 🚴',
+      'Your phlebotomist is on the way to your location.',
       { type: 'technician_en_route', booking_id: String(bookingId) }
     );
   });
@@ -2889,8 +2889,8 @@ module.exports = function bookingSocket(io, socket) {
     serviceCharge.applyOnArrival(bookingId).then(r => _logServiceCharge(bookingId, r));
     sendToBookingOwner(
       bookingId,
-      'Technician Arrived 📍',
-      'Your technician has arrived at your location.',
+      'Phlebotomist Arrived 📍',
+      'Your phlebotomist has arrived at your location.',
       { type: 'technician_arrived', booking_id: String(bookingId) }
     );
   });

@@ -69,7 +69,7 @@ const RELATION_PATTERN = new RegExp(`\\b(?:my\\s+)?(${RELATION_WORDS})'?s?\\b`, 
 // that named an existing family member outright. Stripped here, once, right after
 // extraction, so both call sites see the cleaned name.
 const PERSON_NAME_NOISE = new RegExp(
-    `\\b(${RELATION_WORDS}|booking|bookings|technician|profile|information|details|data|records?)\\b`, 'gi'
+    `\\b(${RELATION_WORDS}|booking|bookings|technician|phlebotomist|profile|information|details|data|records?)\\b`, 'gi'
 );
 function cleanPersonName(name) {
     if (!name) return name;
@@ -138,7 +138,8 @@ const TECHNICIAN_COLS = [
     'tech_city', 'is_available', 'technician_active',
 ];
 // "technician info", "who is my technician", "which technician", "assigned technician".
-const TECHNICIAN_QUERY_PATTERN = /\b(technician\s*(info(rmation)?|details|name|contact|status)|who(?:'s| is) my technician|which technician|assigned technician|my technician)\b/i;
+// Both words: the role is shown as "Phlebotomist", customers may still say "technician".
+const TECHNICIAN_QUERY_PATTERN = /\b((?:technician|phlebotomist)\s*(info(rmation)?|details|name|contact|status)|who(?:'s| is) my (?:technician|phlebotomist)|which (?:technician|phlebotomist)|assigned (?:technician|phlebotomist)|my (?:technician|phlebotomist))\b/i;
 
 // "branch locations", "show all branches", "branches in Coimbatore" etc. Checked
 // unconditionally (not gated on intent === 'general') because GPT-3.5 was observed
@@ -424,7 +425,7 @@ class LLMRetriever {
                 patient_profile_query: '🔐 To view patient/family profile details, please make sure you are logged in.',
                 client_account_query:  '🔐 To view your account/subscription details, please make sure you are logged in.',
                 booking_query:         '🔐 To view your booking details, please make sure you are logged in.',
-                technician_info_query: '🔐 To view technician details, please make sure you are logged in.',
+                technician_info_query: '🔐 To view phlebotomist details, please make sure you are logged in.',
             };
             return {
                 question,
@@ -914,7 +915,7 @@ class LLMRetriever {
             lines.push(`   • Scheduled: ${[this._fmtDateOnly(b.slot_date), b.slot_time].filter(Boolean).join(' ')}`);
         }
         if (b.booking_date) lines.push(`   • Booked on: ${this._fmtDateOnly(b.booking_date)}`);
-        lines.push(`   • Technician: ${b.technician_name || 'Nil'}`);
+        lines.push(`   • Phlebotomist: ${b.technician_name || 'Nil'}`);
         if (b.city) lines.push(`   • Location: ${b.city}${b.postal_code ? ` - ${b.postal_code}` : ''}`);
         if (b.total_amount != null) {
             let amtLine = `   • Amount: ₹${b.total_amount}`;
@@ -966,7 +967,7 @@ class LLMRetriever {
     // before joining ip_technicians, so a booking_ref can't be used to probe another
     // patient's technician.
     async answerTechnicianQuery(patientId, bookingRef, bookingIdMention, subjectName) {
-        if (!patientId) return { answer: '🔐 To view technician details, please make sure you are logged in.', dataFound: 0 };
+        if (!patientId) return { answer: '🔐 To view phlebotomist details, please make sure you are logged in.', dataFound: 0 };
         const pid = String(patientId).replace(/'/g, "''");
 
         const conditions = [`b.patient_id = '${pid}'`, 'b.deleted_at IS NULL'];
@@ -988,7 +989,7 @@ class LLMRetriever {
             [rows] = await db.pool.execute(sql);
         } catch (err) {
             console.error('Technician query error:', err);
-            return { answer: `⚠️ Could not fetch technician information. Please try again or call 0422 4354242.`, dataFound: 0 };
+            return { answer: `⚠️ Could not fetch phlebotomist information. Please try again or call 0422 4354242.`, dataFound: 0 };
         }
 
         if (rows.length === 0) {
@@ -1003,12 +1004,12 @@ class LLMRetriever {
         const label = row.booking_ref || `#${row.booking_id}`;
         const whoseBooking = subjectName ? `${subjectName}'s booking ${label}` : `booking ${label}`;
         if (!row.technician_id) {
-            return `🔍 No technician has been assigned yet for ${whoseBooking}.`;
+            return `🔍 No phlebotomist has been assigned yet for ${whoseBooking}.`;
         }
 
-        const lines = [`👷 Technician for ${whoseBooking}:`];
+        const lines = [`👷 Phlebotomist for ${whoseBooking}:`];
         lines.push(`   • Name: ${row.technician_name || 'Nil'}`);
-        if (row.technician_code)   lines.push(`   • Technician Code: ${row.technician_code}`);
+        if (row.technician_code)   lines.push(`   • Phlebotomist Code: ${row.technician_code}`);
         if (row.specialization)    lines.push(`   • Specialization: ${row.specialization}`);
         if (row.certifications)    lines.push(`   • Certifications: ${row.certifications}`);
         if (row.tech_age != null)  lines.push(`   • Age: ${row.tech_age}`);

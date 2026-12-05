@@ -43,6 +43,10 @@ router.get('/charge-packages',          auth, requireTechnician, technicianContr
 router.get('/bookings/:bookingId/additional-charges',            auth, requireTechnician, technicianController.getAdditionalCharges);
 router.post('/bookings/:bookingId/additional-charges',           auth, requireTechnician, technicianController.addAdditionalCharges);
 router.delete('/bookings/:bookingId/additional-charges/:chargeId', auth, requireTechnician, technicianController.removeAdditionalCharge);
+// On-site discount (whole visit, Arrived → Sample Collected)
+router.get('/bookings/:bookingId/discount',    auth, requireTechnician, technicianController.getDiscount);
+router.post('/bookings/:bookingId/discount',   auth, requireTechnician, technicianController.applyDiscount);
+router.delete('/bookings/:bookingId/discount', auth, requireTechnician, technicianController.removeDiscount);
 router.post('/add-visit-member',        auth, requireTechnician, technicianController.addVisitMember);
 router.post('/remove-visit-member',     auth, requireTechnician, technicianController.removeVisitMember);
 router.get('/patient-lookup',           auth, requireTechnician, technicianController.lookupPatient);
@@ -74,8 +78,11 @@ router.post('/:technicianId/logout', rolloutAuth, requireSameTechnician, technic
 // GET /api/technicians/:technicianId/slots — master slots + technician config
 router.get('/:technicianId/slots', rolloutAuth, requireSameTechnician, technicianController.getSlots);
 
-// PUT /api/technicians/:technicianId/slots — save availability slots
-router.put('/:technicianId/slots', rolloutAuth, requireSameTechnician, technicianController.saveSlots);
+// PUT /api/technicians/:technicianId/slots — availability is set by admin
+// only (admin panel). The technician app no longer has a Schedule tab, and
+// older app versions are refused here so they can't overwrite admin slots.
+// (technicianController.saveSlots is kept for a possible admin API.)
+router.put('/:technicianId/slots', rolloutAuth, requireSameTechnician, technicianController.slotsSetByAdmin);
 
 // GET /api/technicians/stats  — total / online / offline counts
 router.get('/stats', rolloutAuth, requireTechnician, technicianController.getStats);
