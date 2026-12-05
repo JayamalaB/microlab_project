@@ -31,7 +31,8 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
   List<BookingModel> _bookings = [];
   bool _isLoading = true;
   String? _error;
-  DateTime? _dateFilter;
+  String? _selectedPatientId;
+  String _periodFilter = 'all'; // 'all' | 'this_month' | 'last_month' | 'this_year'
 
   StreamSubscription<ReportReadyEvent>? _reportSub;
   StreamSubscription<bool>? _connectedSub;
@@ -177,120 +178,133 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     return '${d.day} ${months[d.month]} ${d.year}';
   }
 
-  bool _sameDay(DateTime a, DateTime b) =>
-      a.year == b.year && a.month == b.month && a.day == b.day;
-
-  Future<void> _pickDateFilter() async {
+  List<BookingModel> _visibleReports() {
     final now = DateTime.now();
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: _dateFilter ?? now,
-      firstDate: DateTime(now.year - 5),
-      lastDate: now,
-      helpText: 'FILTER BY DATE',
-      builder: (ctx, child) => Theme(
-        data: Theme.of(ctx).copyWith(
-          colorScheme: const ColorScheme.light(
-            primary: AppColors.brandGreen, onPrimary: Colors.white, surface: Colors.white,
-          ),
-        ),
-        child: child!,
-      ),
-    );
-    if (picked != null) setState(() => _dateFilter = picked);
+    var list = _selectedPatientId != null
+        ? _bookings.where((b) => b.member.id == _selectedPatientId).toList()
+        : List<BookingModel>.from(_bookings);
+    switch (_periodFilter) {
+      case 'this_month':
+        list = list.where((b) => b.date.year == now.year && b.date.month == now.month).toList();
+      case 'last_month':
+        final lm = DateTime(now.year, now.month - 1);
+        list = list.where((b) => b.date.year == lm.year && b.date.month == lm.month).toList();
+      case 'this_year':
+        list = list.where((b) => b.date.year == now.year).toList();
+    }
+    return list;
   }
 
   Widget _buildFilterRow() {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.lg, CxSpace.gutter, CxSpace.sm),
-      child: Row(
-        children: [
-          Expanded(
-            child: Semantics(
-              button: true,
-              label: _dateFilter != null ? 'Clear date filter' : 'Pick a date',
-              child: Material(
-              color: _dateFilter != null ? CxColors.brandSurface : Colors.white,
-              shape: StadiumBorder(
-                side: BorderSide(color: _dateFilter != null ? CxColors.brand : CxColors.border),
-              ),
-              clipBehavior: Clip.antiAlias,
-              child: InkWell(
-              onTap: _dateFilter != null
-                  ? () => setState(() => _dateFilter = null)
-                  : _pickDateFilter,
-              child: Container(
-                constraints: const BoxConstraints(minHeight: 42),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                child: Row(
-                  children: [
-                    Icon(Icons.event_outlined,
-                        size: 18,
-                        color: _dateFilter != null ? CxColors.brand : CxColors.textHint),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        _dateFilter != null ? _formatDateShort(_dateFilter!) : 'All dates',
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: _dateFilter != null ? FontWeight.w600 : FontWeight.w500,
-                          color: _dateFilter != null ? CxColors.brand : CxColors.textSecondary,
-                        ),
-                      ),
-                    ),
-                    if (_dateFilter != null) ...[
-                      const SizedBox(width: 4),
-                      const Icon(Icons.close_rounded, size: 18, color: CxColors.brand),
-                    ],
-                  ],
-                ),
-              ),
-              ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 10),
-          Material(
-            color: _dateFilter != null ? CxColors.brand : Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: CxRadius.mdAll,
-              side: BorderSide(color: _dateFilter != null ? CxColors.brand : CxColors.border),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-            onTap: _pickDateFilter,
+    final patients = _bookings.map((b) => b.member).toList();
+    final seen = <String>{};
+    final unique = patients.where((m) => seen.add(m.id)).toList();
+
+    final periods = [
+      ('all',        'All'),
+      ('this_month', 'This Month'),
+      ('last_month', 'Last Month'),
+      ('this_year',  'This Year'),
+    ];
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Patient dropdown — only when 2+ patients
+        if (unique.length > 1)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.lg, CxSpace.gutter, 0),
             child: Container(
-              constraints: const BoxConstraints(minHeight: 42),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.tune_rounded,
-                      size: 18,
-                      color: _dateFilter != null ? Colors.white : CxColors.textSecondary),
-                  const SizedBox(width: 6),
-                  Text('Filter',
-                      style: TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w600,
-                          color: _dateFilter != null ? Colors.white : CxColors.textPrimary)),
+              height: 42,
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: CxRadius.mdAll,
+                border: Border.all(color: CxColors.border),
+              ),
+              child: DropdownButton<String?>(
+                value: _selectedPatientId,
+                isExpanded: true,
+                underline: const SizedBox.shrink(),
+                icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: CxColors.textSecondary),
+                onChanged: (v) => setState(() => _selectedPatientId = v),
+                items: [
+                  const DropdownMenuItem<String?>(
+                    value: null,
+                    child: Text('All Patients',
+                        style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500,
+                            color: CxColors.textSecondary)),
+                  ),
+                  ...unique.map((m) => DropdownMenuItem<String?>(
+                    value: m.id,
+                    child: Row(children: [
+                      CircleAvatar(
+                        radius: 13,
+                        backgroundColor: CxColors.brandSurface,
+                        child: Text(m.name.isNotEmpty ? m.name[0] : '?',
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
+                                color: CxColors.brand)),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(child: Text(m.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600))),
+                    ]),
+                  )),
                 ],
               ),
             ),
+          ),
+
+        // Period chips
+        Padding(
+          padding: EdgeInsets.fromLTRB(
+              CxSpace.gutter, unique.length > 1 ? CxSpace.sm : CxSpace.lg,
+              CxSpace.gutter, CxSpace.sm),
+          child: SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            child: Row(
+              children: periods.map((p) {
+                final selected = _periodFilter == p.$1;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: GestureDetector(
+                    onTap: () => setState(() => _periodFilter = p.$1),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 150),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: selected ? AppColors.brandGreen : Colors.white,
+                        borderRadius: CxRadius.pill,
+                        border: Border.all(
+                            color: selected ? AppColors.brandGreen : CxColors.border),
+                      ),
+                      child: Text(p.$2,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: selected ? Colors.white : CxColors.textSecondary,
+                          )),
+                    ),
+                  ),
+                );
+              }).toList(),
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 
   Widget _buildNoMatchState() {
     return CxEmptyState(
       icon: Icons.event_busy_rounded,
-      title: 'No reports for this date',
-      actionLabel: 'Clear filter',
-      onAction: () => setState(() => _dateFilter = null),
+      title: 'No reports found',
+      actionLabel: 'Clear filters',
+      onAction: () => setState(() {
+        _selectedPatientId = null;
+        _periodFilter = 'all';
+      }),
     );
   }
 
@@ -357,9 +371,7 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
       );
     }
 
-    final filtered = _dateFilter == null
-        ? reports
-        : reports.where((b) => _sameDay(b.date, _dateFilter!)).toList();
+    final filtered = _visibleReports();
 
     return RefreshIndicator(
       onRefresh: () async => _loadReports(),

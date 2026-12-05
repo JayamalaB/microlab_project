@@ -43,6 +43,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
   String? _error;
   String _bookingsFilter = 'All';
   String _dateFilter = 'All Time'; // 'All Time' | 'This Month' | 'Last Month' | 'This Year'
+  String? _selectedPatientId; // null = All Patients
 
   static const _upcomingStatuses = {
     'Pending', 'Upcoming', 'Confirmed', 'Phlebotomist Allocated', 'Phlebotomist On the Way',
@@ -256,6 +257,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
       refundStatus:        b['refund_status'] as String?,
       rescheduleCount:     b['reschedule_count'] != null ? (b['reschedule_count'] as num).toInt() : 0,
       canReschedule:       b['can_reschedule'] as bool? ?? true,
+      bookingRef:          b['booking_ref']  as String?,
       referenceNo:         b['reference_no'] as String?,
       collectionNotes:          b['collection_notes'] as String?,
       doctorName:               b['doctor_name'] as String?,
@@ -294,94 +296,33 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
     return true;
   }
 
-  List<_PatientGroupView> _visibleGroups() {
-    final filter = _bookingsFilter;
-    final result = <_PatientGroupView>[];
 
-    for (final g in _patientGroups) {
-      List<BookingModel> matched;
-      if (filter == 'Upcoming') {
-        matched = g.bookings.where((b) => _upcomingStatuses.contains(b.status)).toList();
-      } else if (filter == 'Completed') {
-        matched = g.bookings.where((b) => _completedStatuses.contains(b.status)).toList();
-      } else if (filter == 'Cancelled') {
-        matched = g.bookings.where((b) => _cancelledStatuses.contains(b.status)).toList();
-      } else {
-        matched = g.bookings;
-      }
-      matched = matched.where(_matchesDateFilter).toList();
-      if (matched.isEmpty) continue;
-
-      String badge;
-      Color badgeColor;
-      String dateLabel;
-      DateTime dateValue;
-
-      if (filter == 'Upcoming') {
-        badge = 'Upcoming';
-        badgeColor = const Color(0xFF1565C0);
-        matched = [...matched]..sort((a, b) => a.date.compareTo(b.date));
-        final today = DateTime.now();
-        final todayDate = DateTime(today.year, today.month, today.day);
-        final future = matched.where((b) => !b.date.isBefore(todayDate)).toList();
-        dateValue = (future.isNotEmpty ? future : matched).first.date;
-        dateLabel = future.isNotEmpty ? 'Next appointment' : 'Last booking';
-      } else if (filter == 'Completed') {
-        badge = 'Completed';
-        badgeColor = AppColors.brandGreen;
-        matched = [...matched]..sort((a, b) => b.date.compareTo(a.date));
-        dateValue = matched.first.date;
-        dateLabel = 'Last booking';
-      } else if (filter == 'Cancelled') {
-        badge = 'Cancelled';
-        badgeColor = const Color(0xFFD32F2F);
-        matched = [...matched]..sort((a, b) => b.date.compareTo(a.date));
-        dateValue = matched.first.date;
-        dateLabel = 'Cancelled on';
-      } else {
-        final upcoming = g.bookings.where((b) => _upcomingStatuses.contains(b.status)).toList();
-        if (upcoming.isNotEmpty) {
-          badge = 'Upcoming';
-          badgeColor = const Color(0xFF1565C0);
-          upcoming.sort((a, b) => a.date.compareTo(b.date));
-          final today = DateTime.now();
-          final todayDate = DateTime(today.year, today.month, today.day);
-          final futureUp = upcoming.where((b) => !b.date.isBefore(todayDate)).toList();
-          dateValue = (futureUp.isNotEmpty ? futureUp : upcoming).first.date;
-          dateLabel = futureUp.isNotEmpty ? 'Next appointment' : 'Last booking';
-        } else {
-          final completed = g.bookings.where((b) => _completedStatuses.contains(b.status)).toList();
-          final pool = completed.isNotEmpty ? completed : g.bookings;
-          final sortedPool = [...pool]..sort((a, b) => b.date.compareTo(a.date));
-          dateValue = sortedPool.first.date;
-          if (completed.isNotEmpty) {
-            badge = 'Completed';
-            badgeColor = AppColors.brandGreen;
-            dateLabel = 'Last booking';
-          } else {
-            badge = 'Cancelled';
-            badgeColor = const Color(0xFFD32F2F);
-            dateLabel = 'Cancelled on';
-          }
-        }
-      }
-
-      final upcomingCount = g.bookings.where((b) => _upcomingStatuses.contains(b.status)).length;
-
-      result.add(_PatientGroupView(
-        member: g.member,
-        allBookings: g.bookings,
-        displayCount: matched.length,
-        upcomingCount: filter == 'All' ? upcomingCount : 0,
-        badge: badge,
-        badgeColor: badgeColor,
-        dateLabel: dateLabel,
-        dateValue: dateValue,
-      ));
+  List<BookingModel> _visibleFlatBookings() {
+    var list = _selectedPatientId != null
+        ? _bookings.where((b) => b.member.id == _selectedPatientId).toList()
+        : List<BookingModel>.from(_bookings);
+    if (_bookingsFilter == 'Upcoming') {
+      list = list.where((b) => _upcomingStatuses.contains(b.status)).toList();
+    } else if (_bookingsFilter == 'Completed') {
+      list = list.where((b) => _completedStatuses.contains(b.status)).toList();
+    } else if (_bookingsFilter == 'Cancelled') {
+      list = list.where((b) => _cancelledStatuses.contains(b.status)).toList();
     }
+    list = list.where(_matchesDateFilter).toList();
+    list.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
 
-    result.sort((a, b) => b.dateValue.compareTo(a.dateValue));
-    return result;
+  void _showDetail(BookingModel booking) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _BookingDetailSheet(
+        booking: booking,
+        onPaymentSuccess: _loadBookings,
+      ),
+    );
   }
 
   @override
@@ -481,164 +422,178 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
       );
     }
 
-    final groups = _patientGroups;
-    if (groups.isEmpty) {
-      return RefreshIndicator(
-        onRefresh: () async => _loadBookings(),
-        color: AppColors.brandGreen,
-        child: SingleChildScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          child: SizedBox(
-            height: MediaQuery.of(context).size.height * 0.7,
-            child: const CxEmptyState(
-              icon: Icons.calendar_today_outlined,
-              title: 'No bookings yet',
-              message: 'Your booked tests will appear here.',
+    final flatItems = _visibleFlatBookings();
+
+    return Column(children: [
+      _buildFilters(),
+      Expanded(
+        child: RefreshIndicator(
+          onRefresh: () async => _loadBookings(),
+          color: AppColors.brandGreen,
+          child: ColoredBox(
+            color: CxColors.page,
+            child: CustomScrollView(
+              slivers: [
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, 4),
+                    child: Text(
+                      '${flatItems.length} booking${flatItems.length == 1 ? '' : 's'}',
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: CxColors.textSecondary),
+                    ),
+                  ),
+                ),
+                if (_bookings.isEmpty)
+                  SliverFillRemaining(
+                    hasScrollBody: false,
+                    child: const CxEmptyState(
+                      icon: Icons.calendar_today_outlined,
+                      title: 'No bookings yet',
+                      message: 'Your booked tests will appear here.',
+                    ),
+                  )
+                else if (flatItems.isEmpty)
+                  SliverFillRemaining(hasScrollBody: false, child: _buildFilterEmptyState())
+                else
+                  SliverPadding(
+                    padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 0, CxSpace.gutter, 32),
+                    sliver: SliverList(
+                      delegate: SliverChildBuilderDelegate(
+                        (_, i) {
+                          final b = flatItems[i];
+                          return _BookingCard(
+                            booking: b,
+                            chargeApplies: false,
+                            onTap: () => _showDetail(b),
+                            onFeedbackSubmitted: _loadBookings,
+                            onCancelled: _loadBookings,
+                          );
+                        },
+                        childCount: flatItems.length,
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
-      );
-    }
-
-    final views = _visibleGroups();
-
-    return RefreshIndicator(
-      onRefresh: () async => _loadBookings(),
-      color: AppColors.brandGreen,
-      child: ColoredBox(
-        color: CxColors.page,
-        child: CustomScrollView(
-          slivers: [
-            SliverToBoxAdapter(child: _buildSummaryHeader()),
-            if (views.isEmpty)
-              SliverFillRemaining(hasScrollBody: false, child: _buildFilterEmptyState())
-            else
-              SliverPadding(
-                padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.xs, CxSpace.gutter, 32),
-                sliver: SliverList(
-                  delegate: SliverChildBuilderDelegate(
-                    (_, i) {
-                      final v = views[i];
-                      return _PatientCard(
-                        view: v,
-                        onTap: () {
-                          Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => _PatientBookingsPage(
-                                member: v.member,
-                                initialBookings: v.allBookings,
-                                initialFilter: _bookingsFilter,
-                              ),
-                            ),
-                          ).then((_) => _loadBookings());
-                        },
-                      );
-                    },
-                    childCount: views.length,
-                  ),
-                ),
-              ),
-          ],
-        ),
       ),
-    );
+    ]);
   }
 
-  Widget _buildSummaryHeader() {
-    final dateFiltered = _bookings.where(_matchesDateFilter).toList();
-    final statusFiltered = _bookingsFilter == 'Upcoming'
-        ? dateFiltered.where((b) => _upcomingStatuses.contains(b.status)).toList()
-        : _bookingsFilter == 'Completed'
-        ? dateFiltered.where((b) => _completedStatuses.contains(b.status)).toList()
-        : _bookingsFilter == 'Cancelled'
-        ? dateFiltered.where((b) => _cancelledStatuses.contains(b.status)).toList()
-        : dateFiltered;
-    final total    = statusFiltered.length;
-    final upcoming = dateFiltered.where((b) => _upcomingStatuses.contains(b.status)).length;
-    const tabs = ['All', 'Upcoming', 'Completed', 'Cancelled'];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.lg, CxSpace.gutter, CxSpace.md),
-          child: Row(
-            children: [
-              Expanded(
-                child: _StatCard(
-                  count: total,
-                  label: 'Total',
-                  icon: Icons.event_note_rounded,
+  Widget _buildFilters() {
+    const statusTabs = ['All', 'Upcoming', 'Completed', 'Cancelled'];
+    final patients = _patientGroups.map((g) => g.member).toList();
+    return Container(
+      color: Colors.white,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (patients.length > 1)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 10, CxSpace.gutter, 6),
+              child: Container(
+                height: 42,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: CxColors.page,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: CxColors.border),
+                ),
+                child: DropdownButton<String?>(
+                  value: _selectedPatientId,
+                  isExpanded: true,
+                  underline: const SizedBox.shrink(),
+                  icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: CxColors.textSecondary),
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: CxColors.textPrimary),
+                  hint: const Text('All Patients',
+                      style: TextStyle(fontSize: 13, color: CxColors.textSecondary)),
+                  onChanged: (v) => setState(() => _selectedPatientId = v),
+                  items: [
+                    const DropdownMenuItem<String?>(
+                      value: null,
+                      child: Text('All Patients',
+                          style: TextStyle(fontSize: 13, color: CxColors.textSecondary)),
+                    ),
+                    ...patients.map((m) => DropdownMenuItem<String?>(
+                      value: m.id,
+                      child: Row(children: [
+                        Container(
+                          width: 22, height: 22,
+                          decoration: const BoxDecoration(
+                            color: AppColors.brandGreenSurface,
+                            shape: BoxShape.circle,
+                          ),
+                          child: Center(child: Text(
+                            m.name.isNotEmpty ? m.name[0] : '?',
+                            style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w700, color: AppColors.brandGreen),
+                          )),
+                        ),
+                        const SizedBox(width: 8),
+                        Text(m.name, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: CxColors.textPrimary)),
+                      ]),
+                    )),
+                  ],
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _StatCard(
-                  count: upcoming,
-                  label: 'Upcoming',
-                  icon: Icons.schedule_rounded,
-                ),
-              ),
-            ],
-          ),
-        ),
-        // ── Status filter strip ───────────────────────────
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 0, CxSpace.gutter, 8),
-          child: Row(
-            children: tabs.map((t) {
-              final sel = _bookingsFilter == t;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: GestureDetector(
-                  onTap: () => setState(() => _bookingsFilter = t),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: sel ? CxColors.brand : Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: sel ? CxColors.brand : CxColors.border),
+            ),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 0, CxSpace.gutter, 8),
+            child: Row(
+              children: statusTabs.map((t) {
+                final sel = _bookingsFilter == t;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: GestureDetector(
+                    onTap: () => setState(() => _bookingsFilter = t),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                      decoration: BoxDecoration(
+                        color: sel ? CxColors.brand : Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: sel ? CxColors.brand : CxColors.border),
+                      ),
+                      child: Text(t,
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
+                              color: sel ? Colors.white : CxColors.textSecondary)),
                     ),
-                    child: Text(t,
-                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
-                          color: sel ? Colors.white : CxColors.textSecondary)),
                   ),
-                ),
-              );
-            }).toList(),
+                );
+              }).toList(),
+            ),
           ),
-        ),
-        // ── Date filter strip ─────────────────────────────
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 0, CxSpace.gutter, CxSpace.md),
-          child: Row(
-            children: ['All Time', 'This Month', 'Last Month', 'This Year'].map((t) {
-              final sel = _dateFilter == t;
-              return Padding(
-                padding: const EdgeInsets.only(right: 8),
-                child: GestureDetector(
-                  onTap: () => setState(() => _dateFilter = t),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 180),
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: sel ? const Color(0xFFE8F5E9) : Colors.white,
-                      borderRadius: BorderRadius.circular(20),
-                      border: Border.all(color: sel ? CxColors.brand : CxColors.border),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 0, CxSpace.gutter, CxSpace.md),
+            child: Row(
+              children: ['All Time', 'This Month', 'Last Month', 'This Year'].map((t) {
+                final sel = _dateFilter == t;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: GestureDetector(
+                    onTap: () => setState(() => _dateFilter = t),
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
+                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: sel ? const Color(0xFFE8F5E9) : Colors.white,
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: sel ? CxColors.brand : CxColors.border),
+                      ),
+                      child: Text(t,
+                          style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500,
+                              color: sel ? CxColors.brand : CxColors.textSecondary)),
                     ),
-                    child: Text(t,
-                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500,
-                          color: sel ? CxColors.brand : CxColors.textSecondary)),
                   ),
-                ),
-              );
-            }).toList(),
+                );
+              }).toList(),
+            ),
           ),
-        ),
-      ],
+          const Divider(height: 1),
+        ],
+      ),
     );
   }
 
@@ -647,333 +602,6 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
       icon: Icons.filter_list_off_rounded,
       title: 'No $_bookingsFilter bookings',
       message: 'Try a different filter to see more bookings.',
-    );
-  }
-}
-
-// ─── Patient group view model ────────────────────────────────────────────────
-
-class _PatientGroupView {
-  final MemberModel member;
-  final List<BookingModel> allBookings;
-  final int displayCount;
-  final int upcomingCount;
-  final String badge;
-  final Color badgeColor;
-  final String dateLabel;
-  final DateTime dateValue;
-
-  _PatientGroupView({
-    required this.member,
-    required this.allBookings,
-    required this.displayCount,
-    required this.upcomingCount,
-    required this.badge,
-    required this.badgeColor,
-    required this.dateLabel,
-    required this.dateValue,
-  });
-}
-
-class _StatCard extends StatelessWidget {
-  final int count;
-  final String label;
-  final IconData icon;
-  const _StatCard({required this.count, required this.label, required this.icon});
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: CxRadius.lgAll,
-        side: BorderSide(color: CxColors.border),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-        child: Row(
-          children: [
-            Container(
-              width: 38, height: 38,
-              decoration: BoxDecoration(
-                color: CxColors.brandSurface,
-                borderRadius: CxRadius.mdAll,
-              ),
-              child: Icon(icon, size: 20, color: CxColors.brand),
-            ),
-            const SizedBox(width: CxSpace.md),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('$count',
-                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800, height: 1.1,
-                          color: CxColors.textPrimary)),
-                  Text(label,
-                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500,
-                          color: CxColors.textSecondary)),
-                ],
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ─── Patient Card ────────────────────────────────────────────────────────────
-
-class _PatientCard extends StatelessWidget {
-  final _PatientGroupView view;
-  final VoidCallback onTap;
-
-  const _PatientCard({required this.view, required this.onTap});
-
-  String _fmtDate(DateTime d) {
-    const months = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    return '${d.day} ${months[d.month]} ${d.year}';
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final member = view.member;
-    final initial = member.name.isNotEmpty ? member.name[0].toUpperCase() : '?';
-    final countLabel = view.upcomingCount > 0
-        ? '${view.upcomingCount} upcoming · ${view.allBookings.length} booking${view.allBookings.length == 1 ? '' : 's'}'
-        : '${view.displayCount} booking${view.displayCount == 1 ? '' : 's'}';
-
-    return Padding(
-      padding: const EdgeInsets.only(bottom: CxSpace.md),
-      child: CxCard(
-        onTap: onTap,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: const BoxDecoration(
-                  color: AppColors.brandGreenSurface,
-                  shape: BoxShape.circle,
-                ),
-                child: Center(
-                  child: Text(
-                    initial,
-                    style: const TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w700,
-                      color: AppColors.brandGreen,
-                    ),
-                  ),
-                ),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      member.name,
-                      style: CxText.cardTitle,
-                    ),
-                    const SizedBox(height: 3),
-                    Text(countLabel, style: CxText.bodySecondary),
-                  ],
-                ),
-              ),
-              const SizedBox(width: CxSpace.sm),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: view.badgeColor.withValues(alpha: 0.1),
-                  borderRadius: CxRadius.pill,
-                ),
-                child: Text(view.badge,
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: view.badgeColor)),
-              ),
-            ]),
-            const SizedBox(height: CxSpace.md),
-            const Divider(height: 1),
-            const SizedBox(height: CxSpace.md),
-            Row(children: [
-              const Icon(Icons.event_outlined, size: 16, color: CxColors.textHint),
-              const SizedBox(width: 6),
-              Expanded(
-                child: Text('${view.dateLabel} · ${_fmtDate(view.dateValue)}',
-                    style: CxText.bodySecondary),
-              ),
-              const Text('View', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: CxColors.brand)),
-              const Icon(Icons.chevron_right_rounded, color: CxColors.brand, size: 20),
-            ]),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-// ─── Patient Bookings Page ───────────────────────────────────────────────────
-
-class _PatientBookingsPage extends StatefulWidget {
-  final MemberModel member;
-  final List<BookingModel> initialBookings;
-  final String initialFilter;
-
-  const _PatientBookingsPage({required this.member, required this.initialBookings, this.initialFilter = 'All'});
-
-  @override
-  State<_PatientBookingsPage> createState() => _PatientBookingsPageState();
-}
-
-class _PatientBookingsPageState extends State<_PatientBookingsPage>
-    with WidgetsBindingObserver {
-  late List<BookingModel> _bookings;
-  bool _initialLoading = true;
-
-  StreamSubscription<BookingAcceptedEvent>? _acceptedSub;
-  StreamSubscription<int>? _enRouteSub;
-  StreamSubscription<int>? _arrivedSub;
-  StreamSubscription<int>? _collectedSub;
-  StreamSubscription<bool>? _connectedSub;
-  Timer? _pollTimer;
-
-  // Compared with b.status (the label, lower-cased): keep refreshing while a
-  // booking is still moving through the technician's steps.
-  static const _activeStatuses = {
-    'pending', 'upcoming', 'confirmed', 'phlebotomist allocated', 'phlebotomist on the way',
-    'phlebotomist arrived', 'collection in progress', 'in progress',
-  };
-
-  @override
-  void initState() {
-    super.initState();
-    _bookings = List.from(widget.initialBookings);
-    WidgetsBinding.instance.addObserver(this);
-    _acceptedSub  = SocketService.instance.onBookingAccepted.listen((_) => _reload());
-    _enRouteSub   = SocketService.instance.onTechnicianEnRoute.listen((_) => _reload());
-    _arrivedSub   = SocketService.instance.onTechnicianArrived.listen((_) => _reload());
-    _collectedSub = SocketService.instance.onCollectionCompleted.listen((_) => _reload());
-    _connectedSub = SocketService.instance.onConnected.listen((_) => _reload());
-    _reload();
-    _startPollIfNeeded();
-  }
-
-  void _startPollIfNeeded() {
-    _pollTimer?.cancel();
-    final hasActive = _bookings.any((b) => _activeStatuses.contains(b.status.toLowerCase()));
-    if (!hasActive) return;
-    _pollTimer = Timer.periodic(const Duration(seconds: 30), (_) => _reload());
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
-      _reload();
-      _startPollIfNeeded();
-    } else if (state == AppLifecycleState.paused) {
-      _pollTimer?.cancel();
-    }
-  }
-
-  @override
-  void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
-    _acceptedSub?.cancel();
-    _enRouteSub?.cancel();
-    _arrivedSub?.cancel();
-    _collectedSub?.cancel();
-    _connectedSub?.cancel();
-    _pollTimer?.cancel();
-    super.dispose();
-  }
-
-  Future<void> _reload() async {
-    try {
-      final raw = await ApiService.getMyBookings();
-      final all = raw.map((r) => _MyBookingsScreenState._fromApi(r)).toList();
-      if (mounted) {
-        setState(() {
-          _bookings = all.where((b) => b.member.id == widget.member.id).toList();
-          _initialLoading = false;
-        });
-        _startPollIfNeeded();
-      }
-    } catch (_) {
-      if (mounted) setState(() => _initialLoading = false);
-    }
-  }
-
-  void _showDetail(BookingModel booking) {
-    showModalBottomSheet(
-      context: context,
-      isScrollControlled: true,
-      backgroundColor: Colors.transparent,
-      builder: (_) => _BookingDetailSheet(
-        booking: booking,
-        onPaymentSuccess: _reload,
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return CustomerThemeScope(
-      child: Scaffold(
-      backgroundColor: CxColors.page,
-      appBar: AppBar(
-        backgroundColor: AppColors.brandGreen,
-        elevation: 0,
-        scrolledUnderElevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back_ios_new_rounded, color: Colors.white, size: 20),
-          tooltip: 'Back',
-          onPressed: () => Navigator.pop(context),
-        ),
-        title: Text(
-          widget.member.name,
-          style: const TextStyle(
-              color: Colors.white, fontSize: 18, fontWeight: FontWeight.w700),
-        ),
-      ),
-      body: _initialLoading
-          ? const CxLoading(label: 'Loading bookings…')
-          : Builder(builder: (_) {
-              final filter = widget.initialFilter;
-              final displayed = filter == 'Upcoming'
-                  ? _bookings.where((b) => const {'Upcoming','Pending','Confirmed','Phlebotomist Allocated',
-                      'Phlebotomist On the Way','Phlebotomist Arrived','Collection In Progress','In Progress'}.contains(b.status)).toList()
-                  : filter == 'Completed'
-                  ? _bookings.where((b) => const {'Completed','Sample Collected','Handed to Lab','Handed to Lab Pending'}.contains(b.status)).toList()
-                  : filter == 'Cancelled'
-                  ? _bookings.where((b) => b.status == 'Cancelled').toList()
-                  : _bookings;
-              if (displayed.isEmpty) {
-                return CxEmptyState(
-                  icon: Icons.calendar_today_outlined,
-                  title: filter == 'All' ? 'No bookings yet' : 'No $filter bookings',
-                  message: 'Tests booked for this patient will appear here.',
-                );
-              }
-              return ListView.builder(
-                padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.lg, CxSpace.gutter, 32),
-                itemCount: displayed.length,
-                itemBuilder: (_, i) {
-                  final b = displayed[i];
-                  return _BookingCard(
-                    booking: b,
-                    chargeApplies: false,
-                    onTap: () => _showDetail(b),
-                    onFeedbackSubmitted: _reload,
-                    onCancelled: _reload,
-                  );
-                },
-              );
-            }),
-      ),
     );
   }
 }
@@ -1268,10 +896,9 @@ class _BookingCard extends StatelessWidget {
   final VoidCallback? onCancelled;
   const _BookingCard({required this.booking, required this.chargeApplies, required this.onTap, this.onFeedbackSubmitted, this.onCancelled});
 
-  String _formatDate(DateTime d) {
+  String _shortDate(DateTime d) {
     const months = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-    const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
-    return '${days[d.weekday - 1]}, ${d.day} ${months[d.month]} ${d.year}';
+    return '${d.day} ${months[d.month]}';
   }
 
   bool _slotHasPassed(BookingModel b) {
@@ -1391,8 +1018,17 @@ class _BookingCard extends StatelessWidget {
                           style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: sc)),
                     ),
                     const SizedBox(width: CxSpace.sm),
-                    if (booking.referenceNo != null)
-                      Text(booking.referenceNo!, style: CxText.caption),
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (booking.bookingRef != null)
+                          Text('Admin No: ${booking.bookingRef!}',
+                              style: CxText.caption.copyWith(fontWeight: FontWeight.w600)),
+                        if (booking.referenceNo != null)
+                          Text('Ref No: ${booking.referenceNo!}', style: CxText.caption),
+                      ],
+                    ),
                   ],
                 ),
               ),
@@ -1402,59 +1038,76 @@ class _BookingCard extends StatelessWidget {
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Customer + small mode icon (home / lab)
+                    // Left date/time box + right patient & tests
                     Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Expanded(
-                          child: Text(booking.member.name,
-                              style: CxText.cardTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
-                        ),
-                        const SizedBox(width: CxSpace.sm),
-                        Tooltip(
-                          message: booking.mode,
-                          child: Icon(
-                            isHome ? Icons.home_outlined : Icons.local_hospital_outlined,
-                            size: 18,
-                            color: AppColors.brandGreen,
-                            semanticLabel: booking.mode,
+                        // Date/time block
+                        Container(
+                          width: 70,
+                          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
+                          decoration: BoxDecoration(
+                            color: sc.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                booking.timeSlot,
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: sc),
+                                textAlign: TextAlign.center,
+                                maxLines: 2,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                _shortDate(booking.date),
+                                style: const TextStyle(fontSize: 11, color: CxColors.textSecondary),
+                                textAlign: TextAlign.center,
+                              ),
+                            ],
                           ),
                         ),
-                      ],
-                    ),
-
-                    const SizedBox(height: 4),
-
-                    // Date + time on one line
-                    Wrap(
-                      spacing: 12,
-                      runSpacing: 2,
-                      children: [
-                        Row(mainAxisSize: MainAxisSize.min, children: [
-                          const Icon(Icons.event_outlined, size: 15, color: CxColors.textHint),
-                          const SizedBox(width: 4),
-                          Text(_formatDate(booking.date), style: CxText.bodySecondary),
-                        ]),
-                        Row(mainAxisSize: MainAxisSize.min, children: [
-                          const Icon(Icons.schedule_outlined, size: 15, color: CxColors.textHint),
-                          const SizedBox(width: 4),
-                          Text(booking.timeSlot, style: CxText.bodySecondary),
-                        ]),
-                      ],
-                    ),
-
-                    const SizedBox(height: 8),
-
-                    // Tests list (max 2 shown + count)
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      children: [
-                        ...booking.tests.take(2).map((t) => CxChip(
-                          label: t.name,
-                          tone: t.type == 'package' ? CxTone.brand : CxTone.info,
-                        )),
-                        if (booking.tests.length > 2)
-                          CxChip(label: '+${booking.tests.length - 2} more', tone: CxTone.neutral),
+                        const SizedBox(width: 10),
+                        // Patient name, mode icon, test chips
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(booking.member.name,
+                                        style: CxText.cardTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+                                  ),
+                                  const SizedBox(width: CxSpace.sm),
+                                  Tooltip(
+                                    message: booking.mode,
+                                    child: Icon(
+                                      isHome ? Icons.home_outlined : Icons.local_hospital_outlined,
+                                      size: 18,
+                                      color: AppColors.brandGreen,
+                                      semanticLabel: booking.mode,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  ...booking.tests.take(2).map((t) => CxChip(
+                                    label: t.name,
+                                    tone: t.type == 'package' ? CxTone.brand : CxTone.info,
+                                  )),
+                                  if (booking.tests.length > 2)
+                                    CxChip(label: '+${booking.tests.length - 2} more', tone: CxTone.neutral),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
                       ],
                     ),
 
@@ -1503,9 +1156,18 @@ class _BookingCard extends StatelessWidget {
                         if (showTrack) ...[
                           const SizedBox(width: 8),
                           _TrackPill(
-                            onTap: () => Navigator.push(context,
-                                MaterialPageRoute(
-                                    builder: (_) => OrderDetailsScreen(booking: booking))),
+                            onTap: () => showModalBottomSheet(
+                              context: context,
+                              isScrollControlled: true,
+                              backgroundColor: Colors.transparent,
+                              builder: (_) => SizedBox(
+                                height: MediaQuery.of(context).size.height * 0.95,
+                                child: ClipRRect(
+                                  borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
+                                  child: OrderDetailsScreen(booking: booking),
+                                ),
+                              ),
+                            ),
                           ),
                         ],
                         const SizedBox(width: 10),

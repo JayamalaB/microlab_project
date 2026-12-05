@@ -120,6 +120,7 @@ class TestModel {
   final String? startDate;
   final String? endDate;
   final String reportStatus;
+  final String? testCode;
   final String? preInstructions;
   final bool isRecommended;
   final List<String> recommendedIds;
@@ -138,6 +139,7 @@ class TestModel {
     this.startDate,
     this.endDate,
     required this.reportStatus,
+    this.testCode,
     this.isRecommended = false,
     this.recommendedIds = const [],
     this.preInstructions,
@@ -169,6 +171,7 @@ class TestModel {
       startDate: j['start_date']?.toString(),
       endDate: j['end_date']?.toString(),
       reportStatus: j['report_sts']?.toString() ?? '',
+      testCode: j['test_code']?.toString().isNotEmpty == true ? j['test_code'].toString() : null,
       preInstructions: j['pre_instrs']?.toString().isNotEmpty == true ? j['pre_instrs'].toString() : null,
       isRecommended: j['is_recommended'] == true || j['is_recommended'] == 1 || j['is_recommended'] == '1',
       recommendedIds: (j['recommended_ids']?.toString() ?? '')
@@ -335,7 +338,8 @@ class BookingModel {
   final String? refundStatus;       // null | 'initiated' | 'processed'
   final int rescheduleCount;
   final bool canReschedule;
-  final String? referenceNo;        // ASMX bill_id stored in ip_bookings.reference_no
+  final String? bookingRef;         // ip_bookings.booking_ref — shown as Admin No
+  final String? referenceNo;        // ip_bookings.reference_no (ASMX bill_id) — shown as Ref No
   final String? collectionNotes;    // customer notes from checkout
   final String? doctorName;         // doctor name referred by (per booking)
   final String? serviceChargeProductName; // ip_products.product_name for home-collection service charge
@@ -397,6 +401,7 @@ class BookingModel {
     this.refundStatus,
     this.rescheduleCount = 0,
     this.canReschedule = true,
+    this.bookingRef,
     this.referenceNo,
     this.collectionNotes,
     this.doctorName,

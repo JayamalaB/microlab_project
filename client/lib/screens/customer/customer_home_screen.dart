@@ -637,45 +637,56 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                                   ),
                                 ),
                                 const SizedBox(width: 12),
-                                // Call MicroLab — phone icon in a circle.
-                                Material(
-                                  color: Colors.white.withValues(alpha: 0.16),
-                                  shape: CircleBorder(
-                                      side: BorderSide(color: Colors.white.withValues(alpha: 0.35))),
-                                  child: InkWell(
-                                    customBorder: const CircleBorder(),
-                                    onTap: () async {
+                                // 3-dot menu: Call, Chat, Logout
+                                PopupMenuButton<String>(
+                                  onSelected: (v) async {
+                                    if (v == 'call') {
                                       final uri = Uri(scheme: 'tel', path: '18004251316');
                                       if (await canLaunchUrl(uri)) launchUrl(uri);
-                                    },
-                                    child: const Tooltip(
-                                      message: 'Call us',
-                                      child: SizedBox(
-                                        width: 44,
-                                        height: 44,
-                                        child: Icon(Icons.phone_rounded, color: Colors.white, size: 22),
-                                      ),
+                                    } else if (v == 'chat') {
+                                      _openSupportChatbot();
+                                    } else if (v == 'logout') {
+                                      _confirmLogout(context);
+                                    }
+                                  },
+                                  color: Colors.white,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  child: Container(
+                                    width: 36,
+                                    height: 36,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(alpha: 0.16),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
                                     ),
+                                    child: const Icon(Icons.more_vert_rounded, color: Colors.white, size: 18),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                // Logout
-                                Material(
-                                  color: Colors.white.withValues(alpha: 0.16),
-                                  shape: CircleBorder(
-                                      side: BorderSide(color: Colors.white.withValues(alpha: 0.35))),
-                                  child: InkWell(
-                                    customBorder: const CircleBorder(),
-                                    onTap: () => _confirmLogout(context),
-                                    child: const Tooltip(
-                                      message: 'Logout',
-                                      child: SizedBox(
-                                        width: 44,
-                                        height: 44,
-                                        child: Icon(Icons.logout_rounded, color: Colors.white, size: 22),
-                                      ),
+                                  itemBuilder: (_) => [
+                                    const PopupMenuItem(
+                                      value: 'call',
+                                      child: Row(children: [
+                                        Icon(Icons.phone_rounded, size: 18, color: AppColors.brandGreen),
+                                        SizedBox(width: 10),
+                                        Text('Call Us'),
+                                      ]),
                                     ),
-                                  ),
+                                    const PopupMenuItem(
+                                      value: 'chat',
+                                      child: Row(children: [
+                                        Icon(Icons.chat_bubble_rounded, size: 18, color: AppColors.brandGreen),
+                                        SizedBox(width: 10),
+                                        Text('Chat with Us'),
+                                      ]),
+                                    ),
+                                    const PopupMenuItem(
+                                      value: 'logout',
+                                      child: Row(children: [
+                                        Icon(Icons.logout_rounded, size: 18, color: Colors.red),
+                                        SizedBox(width: 10),
+                                        Text('Logout', style: TextStyle(color: Colors.red)),
+                                      ]),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -752,13 +763,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                 ),
               ),
             ],
-          ),
-          // Chatbot FAB — patientId is the logged-in customer's own self profile;
-          // null (not loaded yet / no self record) falls back to the inline login form.
-          Positioned(
-            right: 16,
-            bottom: 110,
-            child: SupportChatbotButton(patientId: _selfPatientId),
           ),
         ],
       ),
