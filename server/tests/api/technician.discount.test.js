@@ -80,21 +80,45 @@ describe('POST /api/technicians/bookings/:bookingId/discount', () => {
     expect(updates(conn)[0][1]).toEqual([800, 200, 'New reason', 17, 800, 'unpaid', 900]);
   });
 
-  test('a family visit is split by what each member owes, remainder on the last', async () => {
+  test('a family visit is split equally, even when the amounts differ', async () => {
     primeAuthCheck(db, token);
     const conn = wireConn([
       [BOOKING, [[booking({ visit_group_id: 'VG-1' })]]],
-      [VISIT, [[member(900, '1000.00'), member(901, '500.00'), member(902, '500.00')]]],
+      [VISIT, [[member(900, '600.00'), member(901, '500.00'), member(902, '500.00')]]],
     ]);
-    const res = await post({ amount: 100, reason: 'Family' });
+    const res = await post({ amount: 150, reason: 'Family' });
     expect(res.status).toBe(200);
     expect(res.body.bookings).toEqual([
-      { bookingId: 900, discount: 50, totalAmount: 950 },
-      { bookingId: 901, discount: 25, totalAmount: 475 },
-      { bookingId: 902, discount: 25, totalAmount: 475 },
+      { bookingId: 900, discount: 50, totalAmount: 550 },
+      { bookingId: 901, discount: 50, totalAmount: 450 },
+      { bookingId: 902, discount: 50, totalAmount: 450 },
     ]);
-    expect(res.body).toMatchObject({ discountAmount: 100, amountDue: 1900 });
+    expect(res.body).toMatchObject({ discountAmount: 150, amountDue: 1450 });
     expect(updates(conn)).toHaveLength(3);
+  });
+
+  test('a member who owes less than an equal share gets their due; the rest is shared', async () => {
+    primeAuthCheck(db, token);
+    wireConn([
+      [BOOKING, [[booking({ visit_group_id: 'VG-1' })]]],
+      [VISIT, [[member(900, '600.00'), member(901, '500.00', { amount_paid: '480.00', payment_status: 'partial' }),
+                member(902, '500.00')]]],
+    ]);
+    // B owes ₹20 → gets ₹20; the other ₹130 is ₹65 each for A and C.
+    const res = await post({ amount: 150, reason: 'x' });
+    expect(res.body.bookings.map(b => b.discount)).toEqual([65, 20, 65]);
+    expect(res.body.discountAmount).toBe(150);
+  });
+
+  test('the whole due can be given — every member ends at zero', async () => {
+    primeAuthCheck(db, token);
+    wireConn([
+      [BOOKING, [[booking({ visit_group_id: 'VG-1' })]]],
+      [VISIT, [[member(900, '600.00'), member(901, '20.00')]]],
+    ]);
+    const res = await post({ amount: 620, reason: 'x' });
+    expect(res.body.bookings.map(b => b.discount)).toEqual([600, 20]);
+    expect(res.body.amountDue).toBe(0);
   });
 
   test('shares round to paise and still add up to the discount', async () => {
@@ -108,18 +132,20 @@ describe('POST /api/technicians/bookings/:bookingId/discount', () => {
     expect(res.body.discountAmount).toBe(100);
   });
 
-  test('a fully paid member gets no share', async () => {
+  test('a fully paid member gets no share — the others share it equally', async () => {
     primeAuthCheck(db, token);
     const conn = wireConn([
       [BOOKING, [[booking({ visit_group_id: 'VG-1' })]]],
-      [VISIT, [[member(900, '600.00', { amount_paid: '600.00', payment_status: 'paid' }), member(901, '400.00')]]],
+      [VISIT, [[member(900, '600.00'), member(901, '500.00', { amount_paid: '500.00', payment_status: 'paid' }),
+                member(902, '500.00')]]],
     ]);
-    const res = await post({ amount: 100, reason: 'Late' });
+    const res = await post({ amount: 150, reason: 'Late' });
     expect(res.body.bookings).toEqual([
-      { bookingId: 900, discount: 0, totalAmount: 600 },
-      { bookingId: 901, discount: 100, totalAmount: 300 },
+      { bookingId: 900, discount: 75, totalAmount: 525 },
+      { bookingId: 901, discount: 0,  totalAmount: 500 },
+      { bookingId: 902, discount: 75, totalAmount: 425 },
     ]);
-    expect(updates(conn)[0][1]).toEqual([600, 0, null, null, 0, 'paid', 900]);
+    expect(updates(conn)[1][1]).toEqual([500, 0, null, null, 0, 'paid', 901]);
   });
 
   test('after a part payment the status stays partial, or becomes paid when nothing is left', async () => {

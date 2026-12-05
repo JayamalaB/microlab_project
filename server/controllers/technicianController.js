@@ -1984,8 +1984,8 @@ exports.removeAdditionalCharge = async (req, res) => {
 // ── Discount (technician, on site) ───────────────────────────────────────────
 // One ₹ discount for the whole visit, given by the technician from Arrived up
 // to Sample Collected (same window as additional charges), only while
-// something is still due. A family visit's discount is split across its
-// bookings in proportion to what each still owes.
+// something is still due. A family visit's discount is split equally across
+// its bookings that still owe something (see _splitDiscount).
 //
 // The discount comes off total_amount, so everything that reads total − paid
 // — the payment screen, the QR amount, the OTP "nothing paid" check —
@@ -2022,19 +2022,38 @@ async function _visitDiscountRows(conn, booking) {
   });
 }
 
-// Split [amount] over the bookings in proportion to what each owes; the last
-// booking with something due takes the rounding remainder, so shares add up.
+// Split [amount] EQUALLY over the bookings that still owe something (₹150
+// on 3 members → ₹50 each, whatever each owes). A fully paid booking gets 0.
+// Nobody gets more than they owe: a member whose equal share is bigger than
+// their due gets exactly their due, and the rest is shared equally by the
+// others. Shares are in paise; the last one takes the rounding remainder,
+// so they always add up to [amount] (callers ensure amount ≤ total due).
 function _splitDiscount(rows, amount) {
-  const totalDue = round2(rows.reduce((s, r) => s + r.baseDue, 0));
-  const owing = rows.filter((r) => r.baseDue > 0);
+  const shares = new Map(rows.map((r) => [r.booking_id, 0]));
+  let open = rows.filter((r) => r.baseDue > 0);
   let left = round2(amount);
-  return rows.map((r) => {
-    if (r.baseDue <= 0 || totalDue <= 0) return { ...r, share: 0 };
-    const isLast = r === owing[owing.length - 1];
-    const share = isLast ? left : Math.min(r.baseDue, round2(amount * r.baseDue / totalDue));
+
+  // Members who owe less than an equal share take their whole due first.
+  for (;;) {
+    const each = open.length ? left / open.length : 0;
+    const small = open.filter((r) => r.baseDue <= each);
+    if (!small.length || small.length === open.length) break;
+    for (const r of small) {
+      shares.set(r.booking_id, r.baseDue);
+      left = round2(left - r.baseDue);
+    }
+    open = open.filter((r) => !small.includes(r));
+  }
+
+  // The rest equally, in booking order; the last takes the remainder.
+  const each = open.length ? Math.floor((left * 100) / open.length) / 100 : 0;
+  open.forEach((r, i) => {
+    const share = i === open.length - 1 ? left : Math.min(r.baseDue, each);
+    shares.set(r.booking_id, round2(share));
     left = round2(left - share);
-    return { ...r, share };
   });
+
+  return rows.map((r) => ({ ...r, share: shares.get(r.booking_id) }));
 }
 
 // Save each booking's share (0 = no discount), who gave it, and its new

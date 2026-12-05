@@ -1229,11 +1229,15 @@ async function _sendBookingConfirmedNotification(booking, initiatorMobile, refer
       writeLog(`[clientSync] push skipped — no FCM token for ${initiatorMobile}`);
       return;
     }
+    // "Ref No. 183114" (Admin No. if the lab gave no number).
+    const label = require('./customerPush').refLabelOf({
+      reference_no: referenceNo ?? booking.reference_no, booking_ref: booking.booking_ref,
+    });
     await messaging.send({
       token: fcmToken,
       notification: {
         title: 'Booking Confirmed ✅',
-        body:  `Your booking #${referenceNo ?? booking.reference_no ?? booking.booking_ref} has been confirmed. We will contact you shortly.`,
+        body:  `Your booking${label ? ` ${label}` : ''} has been confirmed. We will contact you shortly.`,
       },
       data: {
         type:        'booking_confirmed',
