@@ -11,7 +11,8 @@ import 'package:microlab/services/razorpay_service.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/services/api_service.dart';
 import 'package:microlab/models/technician_booking.dart';
-import 'package:microlab/models.dart' show BranchModel;
+import 'package:microlab/models.dart' show BranchModel, TestModel;
+import '../customer/customer_dashboard_screen.dart' show TestDetailSheet;
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/utils/dob_age.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
@@ -2154,6 +2155,20 @@ void _resumeJourney() {
                                     : () => setSheet(() {
                                           if (!pendingIds.remove(id)) pendingIds.add(id);
                                         }),
+                                infoTest: TestModel(
+                                  id: id,
+                                  name: t['name'] ?? '',
+                                  type: t['category'] == 'Package' ? 'package' : 'single',
+                                  category: t['category'] ?? 'General',
+                                  description: '',
+                                  hasOffer: false,
+                                  originalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
+                                  finalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
+                                  docRequired: t['docRequired'] == 'yes',
+                                  reportStatus: '',
+                                  packageType: (t['package_type'] ?? '').isEmpty ? null : t['package_type'],
+                                  testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
+                                ),
                               );
                             },
                           ),
@@ -4260,6 +4275,20 @@ void _resumeJourney() {
                                         : () => setState(() {
                                               if (!_pendingTestIds.remove(id)) _pendingTestIds.add(id);
                                             }),
+                                    infoTest: TestModel(
+                                      id: id,
+                                      name: t['name'] ?? '',
+                                      type: t['category'] == 'Package' ? 'package' : 'single',
+                                      category: t['category'] ?? 'General',
+                                      description: '',
+                                      hasOffer: false,
+                                      originalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
+                                      finalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
+                                      docRequired: t['docRequired'] == 'yes',
+                                      reportStatus: '',
+                                      packageType: (t['package_type'] ?? '').isEmpty ? null : t['package_type'],
+                                      testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
+                                    ),
                                   );
                                 },
                               ),
@@ -5132,6 +5161,7 @@ class _PickTestRow extends StatelessWidget {
   final bool selected;
   final VoidCallback? onTap;
   final bool needsDoc; // short orange "Prescription needed" tag
+  final TestModel? infoTest; // when set, shows ⓘ button that opens parameter detail sheet
 
   const _PickTestRow({
     required this.name,
@@ -5140,6 +5170,7 @@ class _PickTestRow extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.needsDoc = false,
+    this.infoTest,
   });
 
   @override
@@ -5182,6 +5213,24 @@ class _PickTestRow extends StatelessWidget {
                 const SizedBox(width: 8),
                 Text('₹$price',
                     style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: TechColors.textPrimary)),
+                if (infoTest != null)
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => showModalBottomSheet(
+                      context: context,
+                      isScrollControlled: true,
+                      backgroundColor: Colors.transparent,
+                      builder: (_) => TestDetailSheet(
+                        test: infoTest!,
+                        inCart: selected,
+                        onToggleCart: onTap ?? () {},
+                      ),
+                    ),
+                    child: const Padding(
+                      padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
+                      child: Icon(Icons.info_outline_rounded, size: 18, color: TechColors.textSecondary),
+                    ),
+                  ),
               ]),
             ),
           ),
@@ -7008,6 +7057,20 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
                 if (id == null) return;
                 if (!_selectedTestIds.remove(id)) _selectedTestIds.add(id);
               }),
+              infoTest: TestModel(
+                id: t['id'] ?? '',
+                name: t['name'] ?? '',
+                type: t['category'] == 'Package' ? 'package' : 'single',
+                category: t['category'] ?? 'General',
+                description: '',
+                hasOffer: false,
+                originalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
+                finalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
+                docRequired: t['docRequired'] == 'yes',
+                reportStatus: '',
+                packageType: (t['package_type'] ?? '').isEmpty ? null : t['package_type'],
+                testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
+              ),
             );
           },
         ),
