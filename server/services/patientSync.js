@@ -1,36 +1,48 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Customer patient edits → Jayamala/ASMX "patient_update".
 // ─────────────────────────────────────────────────────────────────────────────
-// A customer edits a patient (Profile / Family Members) → our server saves it
-// (patientsController.updatePatient) → this sends the new details to ASMX so
-// both systems hold the same patient. Without it the next login copies ASMX's
-// old details back over the edit (authController verifyOtp).
+// A customer edits a patient (Profile / Family Members). For a patient that is
+// already in ASMX (has patient_id_ref) the new details are sent to ASMX FIRST
+// (sendBeforeSave) and our ip_patients row is only updated when ASMX answers
+// "success" — otherwise nothing is saved and the app shows ASMX's message
+// (patientsController.updatePatient). A patient not in ASMX yet is saved
+// locally only; it reaches ASMX with its first booking.
 //
 // Settings (server/.env):
-//   ASMX_PATIENT_UPDATE_URL    where to send. Empty → nothing is sent and the
-//                              edit stays "pending" (retried once it is set).
-//   ASMX_PATIENT_UPDATE_PARAM  optional. Set (e.g. "patientJson") when the real
-//                              ASMX method takes the JSON as a form field, like
-//                              the booking methods take "bookingJson". Unset →
-//                              the JSON is the request body (the simulator,
-//                              php/micro_patient_update.php, accepts both).
+//   ASMX_PATIENT_UPDATE_URL    where to send — switch between the simulator and
+//                              the real server without a code change:
+//     real:      https://microlabindiaonline.com/mobileapp/Neuralarc.asmx/PatientUpdate
+//     simulator: https://jayamala.neuralarc.com/micro_patient_update.php
+//                              Empty → nothing is sent and the edit is refused.
+//   ASMX_PATIENT_UPDATE_PARAM  form field name, default "patientJson".
 //
-// Payload (agreed with Jayamala):
-//   { mobile_no, user_type, timestamp, secure_id, action: "patient_update",
-//     patient_id: <ASMX id = ip_patients.patient_id_ref, as text>,
+// Request: POST, application/x-www-form-urlencoded, one field
+//   patientJson=<URL-encoded JSON>     (never a raw JSON body)
+//   { mobile_no, user_type: "patient_user", timestamp, secure_id,
+//     action: "patient_update", patient_id: <ip_patients.patient_id_ref, text>,
 //     patient_details: { name (CAPITALS), mobile, gender (lowercase), location,
-//       address, email, date_of_birth (DD-MM-YY), age (text), relation,
-//       health_condition, photo } }        — empty values are sent as null,
-//                                             same as the booking sync.
-// Reply: { status: "success" | "failure", patient_id, action | msg }
+//       address, email, date_of_birth (dd/mm/yyyy), age (text), relation,
+//       health_condition, photo } }       — empty values are sent as ""
+//   secure_id = hex HMAC-SHA256("mobile_no|user_type|timestamp", secret).
+//   The secret is the rotating ASMX key (secretCache — the same key every ASMX
+//   sync uses); never hard-coded, never logged. A fresh timestamp is made for
+//   every request, including the retry.
+//
+// Reply: ASMX XML <string xmlns="http://tempuri.org/">…</string>. The inner
+// text is JSON { status: "success"|"failure", patient_id, action|msg } or a
+// bare code such as "401". Only status "success" counts as success. A 401/403
+// (or a signature msg) reloads the secret and resends once.
+//
+// Every attempt is written to ip_asmx_logs (endpoint PatientUpdate) as JSON
+// only: request_payload = the JSON sent, response_payload = ASMX's JSON.
+// server/logs/patient_sync.log also has the URL, signed string and raw XML.
+// Never the secret.
 //
 // ip_patients.asmx_sync_status (migration add_patient_asmx_sync.sql):
 //   synced  — ASMX accepted it
-//   pending — not delivered yet (no URL / ASMX down / 5xx) → retried every 5 min
-//   failed  — ASMX refused it (4xx, e.g. validation / patient not found) → not
-//             retried; see ip_asmx_logs
-// Every column write is wrapped so the edit keeps working before the
-// migration is run.
+//   pending — left over from the old "save first, sync later" flow; the
+//             5-minute retry job still resends these
+//   failed  — ASMX refused a retried edit
 // ─────────────────────────────────────────────────────────────────────────────
 const https = require('https');
 const http  = require('http');
@@ -39,13 +51,14 @@ const path  = require('path');
 const db    = require('../config/db');
 const { buildSecureId } = require('../utils/secureId');
 const { getSecret, refreshSecret } = require('./secretCache');
-const { logAsmx } = require('./asmxLogger');
 
 const ENDPOINT_LABEL = 'PatientUpdate';   // ip_asmx_logs.endpoint
-const TIMEOUT_MS     = 10000;
+const USER_TYPE      = 'patient_user';    // what ASMX expects for customer edits
+const DEFAULT_PARAM  = 'patientJson';
+// Per attempt. Two attempts (signature retry) stay inside the app's 15 s wait.
+const TIMEOUT_MS     = 6000;
 
-// server/logs/patient_sync.log — one block per patient update, same layout as
-// the booking sync log (booking_sync.log). Never the secret or secure_id.
+// server/logs/patient_sync.log — one block per patient update.
 const LOG_DIR  = path.join(__dirname, '..', 'logs');
 const LOG_FILE = path.join(LOG_DIR, 'patient_sync.log');
 const DIVIDER  = '-'.repeat(50);
@@ -68,112 +81,107 @@ function writeBlock(lines) {
   } catch { /* logging must never break the sync */ }
 }
 
-// Short one-off notes (warnings, retry-job runs) — same block layout.
 const writeLog = (msg) => writeBlock([msg]);
-
-const _f = (label, value) => `  ${label.padEnd(14)}: ${value == null || value === '' ? '-' : value}`;
-
-// The REQUEST part of a block — every field sent, except secure_id.
-function _requestLines(payload) {
-  const d = payload.patient_details;
-  return [
-    'REQUEST',
-    _f('mobile_no', payload.mobile_no),
-    _f('user_type', payload.user_type),
-    _f('timestamp', payload.timestamp),
-    _f('action', payload.action),
-    _f('patient_id', payload.patient_id),
-    _f('name', d.name),
-    _f('mobile', d.mobile),
-    _f('gender', d.gender),
-    _f('location', d.location),
-    _f('address', d.address),
-    _f('email', d.email),
-    _f('date_of_birth', d.date_of_birth),
-    _f('age', d.age),
-    _f('relation', d.relation),
-    _f('health_cond', d.health_condition),
-    _f('photo', d.photo),
-  ];
-}
-
-// "RESPONSE  status:200  action=patient_details_updated  patient_id=…"
-function _responseLine(httpStatus, body, error) {
-  if (!body) return `RESPONSE  status:${httpStatus ?? '-'}  no readable reply (${error ?? 'unknown'})`;
-  const parts = [`status:${httpStatus ?? '-'}`];
-  if (body.status) parts.push(`result=${body.status}`);
-  if (body.action) parts.push(`action=${body.action}`);
-  if (body.patient_id) parts.push(`patient_id=${body.patient_id}`);
-  if (body.msg) parts.push(`msg=${body.msg}`);
-  return `RESPONSE  ${parts.join('  ')}`;
-}
 
 // ── Formats ──────────────────────────────────────────────────────────────────
 
-// DATE column (Date object or 'YYYY-MM-DD') → 'DD-MM-YY'. null when empty.
-function formatDobShort(d) {
-  if (!d) return null;
+// DATE column / 'YYYY-MM-DD' / Date → 'dd/mm/yyyy'. '' when empty or unreadable.
+function formatDob(d) {
+  if (!d) return '';
   let y, m, day;
   if (d instanceof Date) {
     y = d.getFullYear(); m = d.getMonth() + 1; day = d.getDate();
   } else {
     const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(d));
-    if (!match) return null;
+    if (!match) return '';
     [, y, m, day] = match.map(Number);
   }
-  if (!y || Number.isNaN(y)) return null;
+  if (!y || Number.isNaN(y)) return '';
   const pad = (n) => String(n).padStart(2, '0');
-  return `${pad(day)}-${pad(m)}-${String(y).slice(-2)}`;
+  return `${pad(day)}/${pad(m)}/${y}`;
 }
 
-const _orNull = (v) => {
-  if (v == null) return null;
-  const s = String(v).trim();
-  return s === '' ? null : s;
-};
+const _text = (v) => (v == null ? '' : String(v).trim());
 
-// ip_patients row → the agreed patient_details block.
+// ip_patients row (or the same fields about to be saved) → patient_details.
 function buildPatientDetails(p) {
   return {
-    name:             _orNull(p.patient_name)?.toUpperCase() ?? null,
-    mobile:           _orNull(p.patient_mobile),
-    gender:           _orNull(p.patient_gender)?.toLowerCase() ?? null,
-    location:         _orNull(p.patient_city),
-    address:          _orNull(p.patient_address),
-    email:            _orNull(p.patient_email),
-    date_of_birth:    formatDobShort(p.patient_dob),
-    age:              p.patient_age != null && String(p.patient_age).trim() !== '' ? String(p.patient_age) : null,
-    relation:         _orNull(p.patient_relation),
-    health_condition: _orNull(p.health_conditions),
-    photo:            _orNull(p.patient_photo),
+    name:             _text(p.patient_name).toUpperCase(),
+    mobile:           _text(p.patient_mobile),
+    gender:           _text(p.patient_gender).toLowerCase(),
+    location:         _text(p.patient_city),
+    address:          _text(p.patient_address),
+    email:            _text(p.patient_email),
+    date_of_birth:    formatDob(p.patient_dob),
+    age:              _text(p.patient_age),
+    relation:         _text(p.patient_relation),
+    health_condition: _text(p.health_conditions),
+    photo:            _text(p.patient_photo),
   };
 }
 
-
-function buildPayload(patient, initiator, secret, timestamp = Math.floor(Date.now() / 1000)) {
+/** The signed request JSON. A fresh timestamp unless one is given (tests). */
+function buildPayload(patient, mobileNo, secret, timestamp = Math.floor(Date.now() / 1000)) {
   const ts = String(timestamp);
   return {
-    mobile_no:  initiator.mobile,
-    user_type:  initiator.type,
+    mobile_no:  String(mobileNo),
+    user_type:  USER_TYPE,
     timestamp:  ts,
-    secure_id:  buildSecureId(initiator.mobile, initiator.type, ts, secret),
+    secure_id:  buildSecureId(String(mobileNo), USER_TYPE, ts, secret),
     action:     'patient_update',
     patient_id: String(patient.patient_id_ref),   // text — keeps leading zeros
     patient_details: buildPatientDetails(patient),
   };
 }
 
+// ── Reply ────────────────────────────────────────────────────────────────────
+
+const _decodeXml = (s) => s
+  .replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+  .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+/**
+ * Raw HTTP body → { inner, json, code }.
+ *   inner — text inside <string>…</string> (or the whole body), decoded
+ *   json  — the parsed object when the inner text is a JSON object
+ *   code  — a bare code such as "401" when that is all ASMX sent
+ */
+function parseReply(raw) {
+  if (raw == null) return { inner: null, json: null, code: null };
+  const m = /<string[^>]*>([\s\S]*?)<\/string>/.exec(raw);
+  const inner = _decodeXml(m ? m[1] : String(raw)).trim();
+  if (/^\d{3}$/.test(inner)) return { inner, json: null, code: inner };
+  try {
+    const parsed = JSON.parse(inner);
+    if (parsed && typeof parsed === 'object') return { inner, json: parsed, code: null };
+    return { inner, json: null, code: String(parsed) };
+  } catch {
+    return { inner, json: null, code: null };
+  }
+}
+
+const _isSignatureError = (httpStatus, reply) =>
+  httpStatus === 401 || httpStatus === 403
+  || reply.code === '401' || reply.code === '403'
+  || /secure_id|signature|secret|unauthori/i.test(reply.json?.msg ?? '');
+
+// What to tell the customer / store as error_message.
+function _failureMessage(httpStatus, reply, error) {
+  if (reply.json?.msg) return String(reply.json.msg);
+  if (reply.code) return `ASMX returned code ${reply.code}`;
+  if (error) return error;
+  if (reply.inner) return `Unexpected reply: ${reply.inner.slice(0, 200)}`;
+  return `HTTP ${httpStatus ?? '-'} with no reply`;
+}
+
 // ── HTTP ─────────────────────────────────────────────────────────────────────
 
-// POST and read the reply. JSON body, or a form field when `param` is set
-// (ASMX style). Accepts plain JSON or ASMX's <string>{json}</string> reply.
-// Resolves { httpStatus, body } — body null when unreadable / no response.
+// POST the JSON as one form field. Resolves { httpStatus, raw, error }.
 function _post(url, payload, param) {
   return new Promise((resolve) => {
     let parsed;
-    try { parsed = new URL(url); } catch { resolve({ httpStatus: null, body: null, error: 'bad URL' }); return; }
-    const json = JSON.stringify(payload);
-    const body = param ? `${param}=${encodeURIComponent(json)}` : json;
+    try { parsed = new URL(url); } catch { resolve({ httpStatus: null, raw: null, error: 'bad URL' }); return; }
+    const body = `${param}=${encodeURIComponent(JSON.stringify(payload))}`;
     const lib  = parsed.protocol === 'https:' ? https : http;
     const req  = lib.request({
       hostname: parsed.hostname,
@@ -181,34 +189,129 @@ function _post(url, payload, param) {
       path:     parsed.pathname + parsed.search,
       method:   'POST',
       headers:  {
-        'Content-Type':   param ? 'application/x-www-form-urlencoded' : 'application/json',
+        'Content-Type':   'application/x-www-form-urlencoded',
         'Content-Length': Buffer.byteLength(body),
       },
     }, (res) => {
       let data = '';
       res.on('data', (c) => (data += c));
-      res.on('end', () => {
-        const xml = /<string[^>]*>([\s\S]*?)<\/string>/.exec(data);
-        try { resolve({ httpStatus: res.statusCode, body: JSON.parse(xml ? xml[1] : data) }); }
-        catch { resolve({ httpStatus: res.statusCode, body: null, error: `unreadable reply: ${data.slice(0, 200)}` }); }
-      });
+      res.on('end', () => resolve({ httpStatus: res.statusCode, raw: data, error: null }));
     });
-    req.setTimeout(TIMEOUT_MS, () => { req.destroy(); resolve({ httpStatus: null, body: null, error: 'timeout' }); });
-    req.on('error', (e) => resolve({ httpStatus: null, body: null, error: e.message }));
+    req.setTimeout(TIMEOUT_MS, () => { req.destroy(); resolve({ httpStatus: null, raw: null, error: 'timeout' }); });
+    req.on('error', (e) => resolve({ httpStatus: null, raw: null, error: e.message }));
     req.write(body);
     req.end();
   });
 }
 
-const _isSignatureError = (httpStatus, body) =>
-  httpStatus === 401 || httpStatus === 403 || /secure_id|signature|secret/i.test(body?.msg ?? '');
+// ASMX's reply as JSON for ip_asmx_logs: its own JSON object, or — when it
+// sent no JSON — { code } / { reply }. null when nothing came back.
+function _responseJson(raw, reply) {
+  if (raw == null || !reply.inner) return null;
+  if (reply.json) return reply.json;
+  if (reply.code) return { code: reply.code };
+  return { reply: reply.inner ?? '' };
+}
+
+// One row in ip_asmx_logs per attempt: request_payload = the exact JSON sent
+// in patientJson, response_payload = ASMX's JSON (no XML wrapper). The URL,
+// signed string and raw XML are in patient_sync.log. Never the secret.
+async function _logAttempt({ payload, httpStatus, raw, reply, ok, errorMessage }) {
+  const request  = payload;
+  const response = _responseJson(raw, reply);
+  try {
+    await db.execute(
+      `INSERT INTO ip_asmx_logs
+         (endpoint, booking_ref, booking_id, mobile_no,
+          request_payload, response_payload, http_status, success, error_message)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        ENDPOINT_LABEL, null, null, payload.mobile_no,
+        JSON.stringify(request),
+        response ? JSON.stringify(response) : null,
+        httpStatus, ok ? 1 : 0,
+        errorMessage ? String(errorMessage).slice(0, 500) : null,
+      ]
+    );
+  } catch (e) {
+    console.error('[patientSync] ip_asmx_logs insert failed:', e.message);
+  }
+}
+
+// ── Deliver (shared by the save-first flow and the retry job) ────────────────
+
+/**
+ * Signs, sends, retries once on a signature error, logs every attempt.
+ * @returns {Promise<{ ok: boolean, kind: 'success'|'down'|'refused'|'not_configured',
+ *                     message: string|null, httpStatus: number|null }>}
+ */
+async function deliver(patient, mobileNo, label) {
+  const url = process.env.ASMX_PATIENT_UPDATE_URL;
+  const head = [`PATIENT UPDATE  ${label}  ref=${patient.patient_id_ref}  by=${USER_TYPE}:${mobileNo}`];
+  if (!url) {
+    writeBlock([...head, 'RESULT    NOT SENT - ASMX_PATIENT_UPDATE_URL is not set in server/.env']);
+    return { ok: false, kind: 'not_configured', message: 'Patient update is not available right now', httpStatus: null };
+  }
+  const param = process.env.ASMX_PATIENT_UPDATE_PARAM || DEFAULT_PARAM;
+  const lines = [...head];
+
+  const attempt = async (secret, note) => {
+    const payload = buildPayload(patient, mobileNo, secret);   // fresh timestamp each time
+    const { httpStatus, raw, error } = await _post(url, payload, param);
+    const reply = parseReply(raw);
+    const ok = reply.json?.status === 'success';
+    const errorMessage = ok ? null : _failureMessage(httpStatus, reply, error);
+    await _logAttempt({ payload, httpStatus, raw, reply, ok, errorMessage });
+    lines.push(
+      ...(note ? [note] : []),
+      `  endpoint      : ${url} (form field "${param}")`,
+      `  timestamp     : ${payload.timestamp}`,
+      `  signed string : ${payload.mobile_no}|${payload.user_type}|${payload.timestamp}`,
+      `  secure_id     : ${payload.secure_id}`,
+      `  payload       : ${JSON.stringify(payload)}`,
+      `RESPONSE  http:${httpStatus ?? '-'}${error ? `  error: ${error}` : ''}`,
+      `  raw body      : ${raw == null ? '-' : raw}`,
+      `  parsed        : ${ok ? 'success' : errorMessage}`,
+    );
+    return { ok, httpStatus, reply, errorMessage };
+  };
+
+  let r = await attempt(await getSecret());
+  if (!r.ok && _isSignatureError(r.httpStatus, r.reply)) {
+    r = await attempt(await refreshSecret(), 'RETRY     signature refused - secret reloaded, new timestamp, resent once');
+  }
+
+  const kind = r.ok ? 'success'
+    : (r.httpStatus == null || r.httpStatus >= 500) ? 'down'
+    : 'refused';
+  lines.push(`RESULT    ${kind.toUpperCase()}${r.ok ? ' - ASMX accepted the update' : ` - ${r.errorMessage}`}`);
+  writeBlock(lines);
+  return { ok: r.ok, kind, message: r.errorMessage, httpStatus: r.httpStatus };
+}
+
+// ── Save-first flow (patientsController.updatePatient) ───────────────────────
+
+/**
+ * Sends the details about to be saved. The caller saves only when ok.
+ * @param {object} patient  ip_patients-shaped fields with the NEW values + patient_id_ref
+ * @param {string} mobileNo the account's login number (signs the request)
+ */
+async function sendBeforeSave(patient, mobileNo) {
+  try {
+    return await deliver(patient, mobileNo, `our_patient_id=${patient.patient_id}`);
+  } catch (e) {
+    writeBlock([`PATIENT UPDATE  our_patient_id=${patient.patient_id}`, `RESULT    ERROR - ${e.message}`]);
+    return { ok: false, kind: 'down', message: e.message, httpStatus: null };
+  }
+}
 
 // ── Status columns (tolerant before the migration) ───────────────────────────
 
 async function markEdited(patientId, editedVia) {
   try {
     await db.execute(
-      `UPDATE ip_patients SET edited_via = ?, asmx_sync_status = IF(patient_id_ref IS NULL, NULL, 'pending')
+      `UPDATE ip_patients SET edited_via = ?, asmx_sync_status = IF(patient_id_ref IS NULL, NULL, 'synced'),
+              asmx_synced_at = IF(patient_id_ref IS NULL, asmx_synced_at, NOW())
        WHERE patient_id = ?`,
       [editedVia, patientId]
     );
@@ -229,15 +332,11 @@ async function _setStatus(patientId, status) {
   }
 }
 
-// ── Send ─────────────────────────────────────────────────────────────────────
+// ── Retry job (edits left pending by the old flow) ───────────────────────────
 
 /**
- * Sends one patient's current details to ASMX. Never throws.
- * @param {number} patientId  ip_patients.patient_id
- * @param {{ mobile: string, type: string }} initiator  account login number + 'customer'
+ * Sends one saved patient's details to ASMX. Never throws.
  * @returns {Promise<'synced'|'pending'|'failed'|'local'>}
- *   local = patient not in ASMX yet (no patient_id_ref) — it reaches ASMX with
- *   its first booking, as today.
  */
 async function sendPatientUpdate(patientId, initiator) {
   try {
@@ -248,58 +347,18 @@ async function sendPatientUpdate(patientId, initiator) {
        FROM ip_patients WHERE patient_id = ? AND deleted_at IS NULL LIMIT 1`,
       [patientId]
     );
-    const head = [`PATIENT UPDATE  our_patient_id=${patientId}  by=${initiator.type}:${initiator.mobile}`];
     if (!patient) {
-      writeBlock([...head, 'RESULT    FAILED - patient not found (deleted?), nothing sent']);
+      writeLog(`PATIENT UPDATE  our_patient_id=${patientId}\nRESULT    FAILED - patient not found (deleted?), nothing sent`);
       return 'failed';
     }
-    if (!patient.patient_id_ref) {
-      writeBlock([...head, 'RESULT    LOCAL - not in ASMX yet (no patient_id_ref); saved locally only, goes with its first booking']);
-      return 'local';
-    }
+    if (!patient.patient_id_ref) return 'local';
 
-    const url = process.env.ASMX_PATIENT_UPDATE_URL;
-    if (!url) {
-      await _setStatus(patientId, 'pending');
-      writeBlock([...head, `RESULT    PENDING - ASMX_PATIENT_UPDATE_URL is not set in server/.env (ref=${patient.patient_id_ref})`]);
-      return 'pending';
-    }
-    const param  = process.env.ASMX_PATIENT_UPDATE_PARAM || null;
-    const sentTo = `  sent to       : ${new URL(url).host}${new URL(url).pathname} (${param ? `form field "${param}"` : 'JSON body'})`;
-
-    let payload = buildPayload(patient, initiator, await getSecret());
-    let { httpStatus, body, error } = await _post(url, payload, param);
-    const lines = [...head, ..._requestLines(payload), sentTo, _responseLine(httpStatus, body, error)];
-
-    // Secret rotated? Refresh once and resend (same as the booking sync).
-    if (_isSignatureError(httpStatus, body)) {
-      lines.push('RETRY     signature refused - secret refreshed from ip_key_rotations, resent once');
-      payload = buildPayload(patient, initiator, await refreshSecret());
-      ({ httpStatus, body, error } = await _post(url, payload, param));
-      lines.push(_responseLine(httpStatus, body, error));
-    }
-    const ok = body?.status === 'success';
-    // Not delivered (no reply / 5xx / signature) → pending, retried later.
-    // ASMX refused the data (other 4xx) → failed, not retried.
-    const status = ok ? 'synced'
-      : (httpStatus == null || httpStatus >= 500 || _isSignatureError(httpStatus, body)) ? 'pending'
-      : 'failed';
+    const r = await deliver(patient, initiator.mobile, `our_patient_id=${patientId} (retry job)`);
+    const status = r.ok ? 'synced' : r.kind === 'refused' ? 'failed' : 'pending';
     await _setStatus(patientId, status);
-
-    const { secure_id: _omit, ...loggedRequest } = payload;   // never log the signature
-    await logAsmx(ENDPOINT_LABEL, {
-      mobileNo: initiator.mobile, request: loggedRequest, response: body, httpStatus,
-      success: ok, errorMessage: ok ? null : (body?.msg ?? error ?? `HTTP ${httpStatus}`),
-    });
-    const why = status === 'synced' ? 'ASMX accepted the update'
-      : status === 'pending' ? 'not delivered, will retry every 5 minutes'
-      : 'ASMX refused the data, not retried - see msg above';
-    lines.push(`RESULT    ${status.toUpperCase()} - ${why}`);
-    writeBlock(lines);
     return status;
   } catch (e) {
-    writeBlock([`PATIENT UPDATE  our_patient_id=${patientId}`, `RESULT    PENDING - send error: ${e.message}`]);
-    await _setStatus(patientId, 'pending');
+    writeLog(`PATIENT UPDATE  our_patient_id=${patientId}\nRESULT    PENDING - send error: ${e.message}`);
     return 'pending';
   }
 }
@@ -319,8 +378,7 @@ async function retryPendingPatientUpdates() {
        LIMIT 20`
     );
   } catch (e) {
-    // Column missing until the migration is run — nothing to retry yet.
-    return 0;
+    return 0;   // column missing until the migration is run
   }
   if (!rows.length) return 0;
   if (!process.env.ASMX_PATIENT_UPDATE_URL) {
@@ -329,7 +387,7 @@ async function retryPendingPatientUpdates() {
   }
   writeLog(`RETRY JOB  resending ${rows.length} pending patient update(s)`);
   for (const r of rows) {
-    await sendPatientUpdate(r.patient_id, { mobile: r.account_mobile, type: 'customer' });
+    await sendPatientUpdate(r.patient_id, { mobile: r.account_mobile });
   }
   return rows.length;
 }
@@ -349,7 +407,7 @@ async function pendingPatientIds(clientId) {
 }
 
 module.exports = {
-  sendPatientUpdate, retryPendingPatientUpdates, pendingPatientIds, markEdited,
+  sendBeforeSave, sendPatientUpdate, retryPendingPatientUpdates, pendingPatientIds, markEdited,
   // exported for tests
-  buildPatientDetails, buildPayload, formatDobShort,
+  buildPatientDetails, buildPayload, formatDob, parseReply,
 };

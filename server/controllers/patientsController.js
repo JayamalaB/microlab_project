@@ -181,7 +181,7 @@ exports.updatePatient = async (req, res) => {
     // The account's own (Self) profile keeps its mobile — the login number —
     // and stays "Self", whatever the app sends.
     const [[current]] = await db.query(
-      `SELECT patient_id, patient_mobile, patient_relation FROM ip_patients
+      `SELECT patient_id, patient_id_ref, patient_mobile, patient_relation FROM ip_patients
        WHERE (patient_id=? OR patient_id_ref=?) AND (client_id=? OR patient_mobile=?) LIMIT 1`,
       [id, id, client_id, jwtMobile]
     );
@@ -192,6 +192,28 @@ exports.updatePatient = async (req, res) => {
       }
       mobile   = current.patient_mobile;
       relation = 'Self';
+    }
+
+    // Already in ASMX → send the new details there FIRST; save nothing unless
+    // ASMX answers "success" (services/patientSync.js).
+    if (current?.patient_id_ref) {
+      const asmx = await patientSync.sendBeforeSave({
+        patient_id: current.patient_id, patient_id_ref: current.patient_id_ref,
+        patient_name: name, patient_mobile: mobile, patient_gender: gender,
+        patient_city: location, patient_address: address, patient_email: email,
+        patient_dob: date_of_birth, patient_age: age, patient_relation: relation,
+        health_conditions: health_condition, patient_photo: photo_url,
+      }, jwtMobile);
+      if (!asmx.ok) {
+        writeLog(`[updatePatient] patient_id=${current.patient_id} NOT saved — ASMX ${asmx.kind}: ${asmx.message}`);
+        return res.status(asmx.kind === 'refused' ? 422 : 502).json({
+          success: false,
+          message: asmx.kind === 'refused'
+            ? `Could not update: ${asmx.message}`
+            : 'Could not update the details right now. Please try again.',
+          asmxSync: 'failed',
+        });
+      }
     }
 
     const [[userRow]] = await db.query('SELECT user_name FROM ip_users WHERE user_id = ?', [user_id]);
@@ -245,16 +267,12 @@ exports.updatePatient = async (req, res) => {
     );
     const saved = rows[0];
 
-    // Send the edit to Jayamala/ASMX in the background — the customer doesn't
-    // wait for it. Patients not in ASMX yet go with their first booking.
+    // ASMX already accepted it above; a patient not in ASMX yet is saved
+    // locally only and goes with its first booking.
     let asmxSync = 'local';
     if (saved?.patient_id) {
-      asmxSync = saved.patient_id_ref ? 'pending' : 'local';
+      asmxSync = saved.patient_id_ref ? 'synced' : 'local';
       await patientSync.markEdited(saved.patient_id, 'customer');
-      // Always called so every edit leaves a block in patient_sync.log — a
-      // patient not in ASMX yet is logged as LOCAL and nothing is sent.
-      patientSync.sendPatientUpdate(saved.patient_id, { mobile: jwtMobile, type: 'customer' })
-        .catch((e) => console.error('[updatePatient] ASMX sync error:', e.message));
     }
     writeLog(`[updatePatient] patient_id=${saved?.patient_id} saved by customer — asmx=${asmxSync}`);
     res.json({ success: true, data: saved, asmxSync });
