@@ -260,9 +260,17 @@ exports.getTestComponents = async (req, res) => {
       return res.json({ success: true, packageType: pkType, sections: [], flatItems: [], totalParams: 0 });
     }
 
+    // Cache computed totalParams back to ip_products so the catalog list can show it
+    const _cacheParamCount = (productId, count) => {
+      if (count > 0)
+        db.execute('UPDATE ip_products SET param_count = ? WHERE product_id = ?', [count, productId])
+          .catch(e => console.error('[components] param_count cache failed:', e.message));
+    };
+
     if (pkType.toLowerCase() === 'group') {
       const items  = await _callGroupPackList(testCode, 'Group');
       const mapped = items.map(i => ({ testCode: i.testid, testName: i.testname }));
+      _cacheParamCount(req.params.id, mapped.length);
       return res.json({ success: true, packageType: pkType, sections: [], flatItems: mapped, totalParams: mapped.length });
     }
 
@@ -285,6 +293,7 @@ exports.getTestComponents = async (req, res) => {
 
     const flatItems   = packFlat.map(i => ({ testCode: i.testid, testName: i.testname }));
     const totalParams = sections.reduce((s, g) => s + g.items.length, 0) + flatItems.length;
+    _cacheParamCount(req.params.id, totalParams);
 
     return res.json({ success: true, packageType: pkType, sections, flatItems, totalParams });
   } catch (err) {
