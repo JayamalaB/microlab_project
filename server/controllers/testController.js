@@ -175,10 +175,9 @@ async function _callGroupPackList(testCode, testtype, timeoutMs = 8000) {
     const timestamp = Math.floor(Date.now() / 1000);
     const secure_id = crypto.createHmac('sha256', secret).update(`${testCode}|${timestamp}`).digest('hex');
     const payload   = new URLSearchParams({
-      user_type: 'patient_user',
       timestamp: String(timestamp),
       secure_id,
-      test_id:   testCode,
+      testid:    testCode,
       testtype,
     }).toString();
     _dbg(`  payload: ${payload}`);
