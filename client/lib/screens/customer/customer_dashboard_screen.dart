@@ -3367,7 +3367,23 @@ class TestDetailSheetState extends State<TestDetailSheet> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Profile', style: CxText.cardTitle),
+                          Row(children: [
+                            const Text('Profile', style: CxText.cardTitle),
+                            if ((widget.test.packageType ?? '').isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppColors.brandGreen.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  widget.test.packageType!,
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.brandGreen),
+                                ),
+                              ),
+                            ],
+                          ]),
                           if (_totalParams > 0)
                             Text('$_totalParams parameters', style: CxText.caption),
                         ],
