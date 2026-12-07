@@ -1,4 +1,8 @@
-const db = require('../config/db');
+const crypto = require('crypto');
+const https  = require('https');
+const http   = require('http');
+const db     = require('../config/db');
+const { getSecret } = require('../services/secretCache');
 
 // Maps ip_products row → shape TestModel.fromJson() expects
 function mapProduct(r) {
@@ -25,6 +29,7 @@ function mapProduct(r) {
     pre_instrs:     r.pre_instructions ?? null,
     report_sts:     r.report_tat_hours != null ? `${Number(r.report_tat_hours)} hrs` : null,
     test_code:      r.test_code ?? null,
+    package_type:   r.package_type ?? null,
     available_for_home: r.available_for_home ?? 1,
     available_for_lab:  r.available_for_lab  ?? 1,
     is_recommended:     r.is_recommended === 1 || r.is_recommended === '1' || r.is_recommended === true,
@@ -146,6 +151,48 @@ exports.getCategories = async (req, res) => {
   }
 };
 
+// Calls ASMX GetGroupPackTestList, returns package_list array or [].
+// Signing: HMAC-SHA256("<testCode>|<timestamp>", key from ip_key_rotations)
+async function _callGroupPackList(testCode, testtype, timeoutMs = 8000) {
+  const url = process.env.NEURALARC_GROUP_PACK_URL;
+  if (!url || !testCode) return [];
+  try {
+    const secret    = await getSecret();
+    const timestamp = Math.floor(Date.now() / 1000);
+    const secure_id = crypto.createHmac('sha256', secret).update(`${testCode}|${timestamp}`).digest('hex');
+    const payload   = new URLSearchParams({
+      user_type: 'patient_user',
+      timestamp: String(timestamp),
+      secure_id,
+      test_id:   testCode,
+      testtype,
+    }).toString();
+    const parsed = new URL(url);
+    const lib    = parsed.protocol === 'https:' ? https : http;
+    return await new Promise((resolve) => {
+      const req = lib.request({
+        hostname: parsed.hostname,
+        port:     parsed.port || (parsed.protocol === 'https:' ? 443 : 80),
+        path:     parsed.pathname + parsed.search,
+        method:   'POST',
+        headers:  { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(payload) },
+      }, (res) => {
+        let data = '';
+        res.on('data', c => (data += c));
+        res.on('end', () => {
+          const match = data.match(/<string[^>]*>([\s\S]*?)<\/string>/);
+          if (!match) { resolve([]); return; }
+          try { resolve(JSON.parse(match[1])?.package_list ?? []); } catch { resolve([]); }
+        });
+      });
+      req.setTimeout(timeoutMs, () => { req.destroy(); resolve([]); });
+      req.on('error', () => resolve([]));
+      req.write(payload);
+      req.end();
+    });
+  } catch { return []; }
+}
+
 // GET /api/tests/:id — single product
 exports.getTest = async (req, res) => {
   try {
@@ -158,6 +205,58 @@ exports.getTest = async (req, res) => {
     res.json({ success: true, package: mapProduct(rows[0]) });
   } catch (err) {
     console.error('getTest:', err.message);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
+// GET /api/tests/:id/components — ASMX package expansion
+// Returns the constituent tests for a Group or Pack product.
+// Individual products return empty sections immediately (no ASMX call).
+exports.getTestComponents = async (req, res) => {
+  try {
+    const [rows] = await db.execute(
+      'SELECT test_code, package_type FROM ip_products WHERE product_id = ? AND product_active = 1 AND deleted_at IS NULL',
+      [req.params.id]
+    );
+    if (!rows.length)
+      return res.status(404).json({ success: false, message: 'Product not found' });
+
+    const { test_code: testCode, package_type: rawType } = rows[0];
+    const pkType = (rawType ?? 'Individual').trim();
+
+    if (!testCode || pkType.toLowerCase() === 'individual') {
+      return res.json({ success: true, packageType: pkType, sections: [], flatItems: [], totalParams: 0 });
+    }
+
+    if (pkType.toLowerCase() === 'group') {
+      const items  = await _callGroupPackList(testCode, 'Group');
+      const mapped = items.map(i => ({ testCode: i.testid, testName: i.testname }));
+      return res.json({ success: true, packageType: pkType, sections: [], flatItems: mapped, totalParams: mapped.length });
+    }
+
+    // Pack — first call gets groups + individuals mixed
+    const packItems  = await _callGroupPackList(testCode, 'Pack');
+    const packGroups = packItems.filter(i => (i.TestType ?? '').toLowerCase() === 'group');
+    const packFlat   = packItems.filter(i => (i.TestType ?? '').toLowerCase() !== 'group');
+
+    // Expand each group in parallel
+    const sections = await Promise.all(
+      packGroups.map(async (g) => {
+        const subItems = await _callGroupPackList(g.testid, 'Group');
+        return {
+          groupCode: g.testid,
+          groupName: g.testname,
+          items: subItems.map(i => ({ testCode: i.testid, testName: i.testname })),
+        };
+      })
+    );
+
+    const flatItems   = packFlat.map(i => ({ testCode: i.testid, testName: i.testname }));
+    const totalParams = sections.reduce((s, g) => s + g.items.length, 0) + flatItems.length;
+
+    return res.json({ success: true, packageType: pkType, sections, flatItems, totalParams });
+  } catch (err) {
+    console.error('getTestComponents:', err.message);
     res.status(500).json({ success: false, message: 'Server error' });
   }
 };

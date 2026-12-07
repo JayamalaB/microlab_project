@@ -1858,6 +1858,20 @@ class ApiService {
     return false;
   }
 
+  // Returns constituent tests for a Group or Pack product via ASMX proxy.
+  // Shape: {packageType, sections:[{groupCode, groupName, items:[{testCode,testName}]}], flatItems:[...], totalParams}
+  // Returns null on error; returns empty sections for Individual products.
+  static Future<Map<String, dynamic>?> getTestComponents(String productId) async {
+    try {
+      final res = await http
+          .get(Uri.parse('$baseUrl/api/tests/$productId/components'))
+          .timeout(const Duration(seconds: 20));
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (body['success'] == true) return body;
+    } catch (_) {}
+    return null;
+  }
+
   static Future<bool> setDefaultAddress(int id) async {
     try {
       final token = await getToken();

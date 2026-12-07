@@ -3262,7 +3262,7 @@ class _SectionHeader extends StatelessWidget {
 
 // ─── Test Detail Sheet ────────────────────────────────────────────────────────
 
-class _TestDetailSheet extends StatelessWidget {
+class _TestDetailSheet extends StatefulWidget {
   final TestModel test;
   final bool inCart;
   final VoidCallback onToggleCart;
@@ -3272,10 +3272,47 @@ class _TestDetailSheet extends StatelessWidget {
     required this.onToggleCart,
   });
 
+  @override
+  State<_TestDetailSheet> createState() => _TestDetailSheetState();
+}
+
+class _TestDetailSheetState extends State<_TestDetailSheet> {
+  bool _loading = false;
+  List<Map<String, dynamic>> _sections = [];
+  List<Map<String, dynamic>> _flatItems = [];
+  int _totalParams = 0;
+  final Set<String> _expandedSections = {};
+
+  @override
+  void initState() {
+    super.initState();
+    final pt = (widget.test.packageType ?? '').toLowerCase();
+    if (widget.test.testCode != null && pt != 'individual' && pt.isNotEmpty) {
+      _loadComponents();
+    }
+  }
+
+  Future<void> _loadComponents() async {
+    setState(() => _loading = true);
+    final data = await ApiService.getTestComponents(widget.test.id);
+    if (!mounted) return;
+    if (data != null) {
+      setState(() {
+        _sections   = List<Map<String, dynamic>>.from(data['sections'] ?? []);
+        _flatItems  = List<Map<String, dynamic>>.from(data['flatItems'] ?? []);
+        _totalParams = (data['totalParams'] as num?)?.toInt() ?? 0;
+      });
+    }
+    setState(() => _loading = false);
+  }
+
   String _formatTat(String raw) => formatReportTat(raw);
 
   @override
   Widget build(BuildContext context) {
+    final test = widget.test;
+    final hasComponents = _loading || _sections.isNotEmpty || _flatItems.isNotEmpty;
+
     return CustomerThemeScope(
       child: Align(
       alignment: Alignment.bottomCenter,
@@ -3286,7 +3323,7 @@ class _TestDetailSheet extends StatelessWidget {
       ),
       constraints: BoxConstraints(
           maxWidth: CxSize.sheetMaxWidth,
-          maxHeight: MediaQuery.of(context).size.height * 0.80),
+          maxHeight: MediaQuery.of(context).size.height * 0.85),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -3352,7 +3389,72 @@ class _TestDetailSheet extends StatelessWidget {
                   ],
                   _InfoRow('Final Price', '₹${test.finalPrice.toInt()}',
                       highlight: true),
-                  const SizedBox(height: 20),
+
+                  // ── Component accordion (Group / Pack) ──────────────────
+                  if (hasComponents) ...[
+                    const SizedBox(height: CxSpace.lg),
+                    const Divider(height: 1),
+                    const SizedBox(height: CxSpace.md),
+
+                    // Profile header bar
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: CxSpace.md, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: CxColors.surfaceMuted,
+                        borderRadius: CxRadius.mdAll,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          const Text('Profile', style: CxText.cardTitle),
+                          if (_totalParams > 0)
+                            Text('$_totalParams parameters', style: CxText.caption),
+                        ],
+                      ),
+                    ),
+
+                    if (_loading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: CxSpace.xl),
+                        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                      )
+                    else ...[
+                      // Accordion sections (Pack groups)
+                      for (final section in _sections)
+                        _ComponentSection(
+                          groupName: section['groupName'] as String? ?? '',
+                          items: List<Map<String, dynamic>>.from(section['items'] ?? []),
+                          expanded: _expandedSections.contains(section['groupCode'] as String? ?? ''),
+                          onTap: () {
+                            final code = section['groupCode'] as String? ?? '';
+                            setState(() {
+                              if (_expandedSections.contains(code)) {
+                                _expandedSections.remove(code);
+                              } else {
+                                _expandedSections.add(code);
+                              }
+                            });
+                          },
+                        ),
+
+                      // Flat individual tests (Group type or Pack loose items)
+                      for (int i = 0; i < _flatItems.length; i++) ...[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          child: Text(
+                            _flatItems[i]['testName'] as String? ?? '',
+                            style: CxText.bodySecondary,
+                          ),
+                        ),
+                        if (i < _flatItems.length - 1)
+                          const Divider(height: 1),
+                      ],
+                    ],
+                    const SizedBox(height: CxSpace.md),
+                  ],
+
+                  const SizedBox(height: 8),
                 ],
               ),
             ),
@@ -3378,12 +3480,12 @@ class _TestDetailSheet extends StatelessWidget {
               ),
               const SizedBox(width: CxSpace.lg),
               Expanded(
-                child: inCart
+                child: widget.inCart
                     ? CxButton.destructive(
                         icon: Icons.remove_shopping_cart_outlined,
                         label: 'Remove from cart',
                         onPressed: () {
-                          onToggleCart();
+                          widget.onToggleCart();
                           Navigator.pop(context);
                         },
                       )
@@ -3391,7 +3493,7 @@ class _TestDetailSheet extends StatelessWidget {
                         icon: Icons.add_shopping_cart_rounded,
                         label: 'Add to cart',
                         onPressed: () {
-                          onToggleCart();
+                          widget.onToggleCart();
                           Navigator.pop(context);
                         },
                       ),
@@ -3402,6 +3504,66 @@ class _TestDetailSheet extends StatelessWidget {
       ),
       ),
       ),
+    );
+  }
+}
+
+// Single accordion section: group header + expandable individual tests
+class _ComponentSection extends StatelessWidget {
+  final String groupName;
+  final List<Map<String, dynamic>> items;
+  final bool expanded;
+  final VoidCallback onTap;
+  const _ComponentSection({
+    required this.groupName,
+    required this.items,
+    required this.expanded,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(groupName, style: CxText.cardTitle),
+                ),
+                Icon(
+                  expanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                  size: 20,
+                  color: CxColors.textSecondary,
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (expanded)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (int i = 0; i < items.length; i++) ...[
+                Padding(
+                  padding: const EdgeInsets.only(left: CxSpace.sm, bottom: 10, top: 2),
+                  child: Text(
+                    items[i]['testName'] as String? ?? '',
+                    style: CxText.bodySecondary,
+                  ),
+                ),
+                if (i < items.length - 1)
+                  const Divider(height: 1, indent: CxSpace.sm),
+              ],
+              const SizedBox(height: 4),
+            ],
+          ),
+        const Divider(height: 1),
+      ],
     );
   }
 }

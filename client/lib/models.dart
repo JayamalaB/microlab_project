@@ -126,6 +126,7 @@ class TestModel {
   final List<String> recommendedIds;
   final bool availableForHome;
   final bool availableForLab;
+  final String? packageType; // 'Individual' | 'Group' | 'Pack' from ip_products.package_type
 
   TestModel({
     required this.id,
@@ -147,6 +148,7 @@ class TestModel {
     this.preInstructions,
     this.availableForHome = true,
     this.availableForLab = true,
+    this.packageType,
   });
 
   factory TestModel.fromJson(Map<String, dynamic> j) {
@@ -185,6 +187,7 @@ class TestModel {
           .toList(),
       availableForHome: j['available_for_home'] != 0 && j['available_for_home'] != '0' && j['available_for_home'] != false,
       availableForLab:  j['available_for_lab']  != 0 && j['available_for_lab']  != '0' && j['available_for_lab']  != false,
+      packageType: j['package_type']?.toString(),
     );
   }
 }

@@ -9,6 +9,10 @@ router.get('/', testController.getCatalog);
 // (must stay above /:id, or "categories" would be read as a product id)
 router.get('/categories', testController.getCategories);
 
+// GET /api/tests/:id/components — ASMX expansion (groups/items inside a package)
+// Must be above /:id so Express doesn't absorb "components" as the id segment.
+router.get('/:id/components', testController.getTestComponents);
+
 // GET /api/tests/:id — single test
 router.get('/:id', testController.getTest);
 
