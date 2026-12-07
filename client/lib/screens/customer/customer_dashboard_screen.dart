@@ -3189,6 +3189,15 @@ class _TestCard extends StatelessWidget {
                 ],
               ],
             ),
+            // Info button — opens detail sheet without adding to cart
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: const Padding(
+                padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
+                child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
+              ),
+            ),
           ],
         ),
       ),
