@@ -3315,8 +3315,6 @@ class _TestDetailSheetState extends State<_TestDetailSheet> {
     setState(() => _loading = false);
   }
 
-  String _formatTat(String raw) => formatReportTat(raw);
-
   @override
   Widget build(BuildContext context) {
     final test = widget.test;
@@ -3343,68 +3341,12 @@ class _TestDetailSheetState extends State<_TestDetailSheet> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    spacing: CxSpace.sm,
-                    runSpacing: 4,
-                    children: [
-                      CxChip(
-                        label: test.type == 'package' ? 'Package' : 'Test',
-                        icon: test.type == 'package' ? Icons.inventory_2_outlined : Icons.science_outlined,
-                        tone: test.type == 'package' ? CxTone.brand : CxTone.info,
-                      ),
-                      if (test.hasOffer)
-                        CxChip(
-                          label: '${(test.offerPercent ?? 0).toInt()}% OFF',
-                          icon: Icons.local_offer_outlined,
-                          tone: CxTone.offer,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: CxSpace.md),
-                  Text(test.name, style: CxText.pageTitle),
                   const SizedBox(height: CxSpace.sm),
-                  Text(test.description, style: CxText.body.copyWith(color: CxColors.textSecondary)),
-                  const SizedBox(height: CxSpace.lg),
-                  const Divider(height: 1),
+                  Text(test.name, style: CxText.pageTitle),
                   const SizedBox(height: CxSpace.md),
-                  _InfoRow('Category', test.category),
-                  _InfoRow('Report Status', _formatTat(test.reportStatus)),
-                  _InfoRow('Prescription',
-                      test.docRequired ? 'Required' : 'Not required',
-                      highlight: test.docRequired),
-                  if (test.preInstructions != null) ...[
-                    const SizedBox(height: CxSpace.sm),
-                    CxBanner(
-                      tone: CxTone.success,
-                      icon: Icons.checklist_rounded,
-                      message: 'Preparation: ${test.preInstructions!}',
-                    ),
-                    const SizedBox(height: CxSpace.sm),
-                  ],
-                  if (test.docRequired) ...[
-                    const SizedBox(height: CxSpace.sm),
-                    const CxBanner(
-                      tone: CxTone.warning,
-                      message: 'Full payment is available only after a phlebotomist verifies your uploaded prescription.',
-                    ),
-                    const SizedBox(height: CxSpace.xs),
-                  ],
-                  _InfoRow('Original Price', '₹${test.originalPrice.toInt()}'),
-                  if (test.hasOffer) ...[
-                    _InfoRow('Discount',
-                        '${(test.offerPercent ?? 0).toInt()}%'),
-                    _InfoRow('Offer Valid',
-                        '${test.startDate ?? ''} – ${test.endDate ?? ''}'),
-                  ],
-                  _InfoRow('Final Price', '₹${test.finalPrice.toInt()}',
-                      highlight: true),
 
                   // ── Component accordion (Group / Pack) ──────────────────
                   if (hasComponents) ...[
-                    const SizedBox(height: CxSpace.lg),
-                    const Divider(height: 1),
-                    const SizedBox(height: CxSpace.md),
-
                     // Profile header bar
                     Container(
                       width: double.infinity,
@@ -3573,40 +3515,6 @@ class _ComponentSection extends StatelessWidget {
           ),
         const Divider(height: 1),
       ],
-    );
-  }
-}
-
-class _InfoRow extends StatelessWidget {
-  final String label;
-  final String value;
-  final bool highlight;
-  const _InfoRow(this.label, this.value, {this.highlight = false});
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 130,
-            child: Text(label, style: CxText.bodySecondary),
-          ),
-          Expanded(
-            child: Text(value,
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: highlight
-                        ? FontWeight.w700
-                        : FontWeight.w500,
-                    color: highlight
-                        ? CxColors.brand
-                        : CxColors.textPrimary)),
-          ),
-        ],
-      ),
     );
   }
 }
