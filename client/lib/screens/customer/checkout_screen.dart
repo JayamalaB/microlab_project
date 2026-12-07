@@ -14,6 +14,7 @@ import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
 import 'my_bookings_screen.dart';
 import 'booking_widgets.dart';
+import 'customer_dashboard_screen.dart' show TestDetailSheet;
 import 'package:microlab/models.dart';
 
 // ─── Family member added during checkout ──────────────────────────────────────
@@ -3863,6 +3864,28 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     ]);
   }
 
+  void _showTestDetail(TestModel t) {
+    final checked = _selectedTests.containsKey(t.id);
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => TestDetailSheet(
+        test: t,
+        inCart: checked,
+        onToggleCart: () {
+          setState(() {
+            if (_selectedTests.containsKey(t.id)) {
+              _selectedTests.remove(t.id);
+            } else {
+              _selectedTests[t.id] = t;
+            }
+          });
+        },
+      ),
+    );
+  }
+
   // Compact pick row (~44px): checkbox, name (+ Package tag), price.
   Widget _buildTestTile(TestModel t) {
     final checked = _selectedTests.containsKey(t.id);
@@ -3917,6 +3940,14 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
                 const SizedBox(width: 8),
                 Text('₹${t.finalPrice.toInt()}',
                     style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _showTestDetail(t),
+                  child: const Padding(
+                    padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
+                    child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
+                  ),
+                ),
               ]),
             ),
           ),
