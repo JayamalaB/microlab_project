@@ -127,6 +127,7 @@ class TestModel {
   final bool availableForHome;
   final bool availableForLab;
   final String? packageType; // 'Individual' | 'Group' | 'Pack' from ip_products.package_type
+  final int? paramCount;    // pre-stored parameter count from ip_products.param_count
 
   TestModel({
     required this.id,
@@ -149,6 +150,7 @@ class TestModel {
     this.availableForHome = true,
     this.availableForLab = true,
     this.packageType,
+    this.paramCount,
   });
 
   factory TestModel.fromJson(Map<String, dynamic> j) {
@@ -188,6 +190,7 @@ class TestModel {
       availableForHome: j['available_for_home'] != 0 && j['available_for_home'] != '0' && j['available_for_home'] != false,
       availableForLab:  j['available_for_lab']  != 0 && j['available_for_lab']  != '0' && j['available_for_lab']  != false,
       packageType: j['package_type']?.toString(),
+      paramCount:  j['param_count'] != null ? (j['param_count'] as num).toInt() : null,
     );
   }
 }

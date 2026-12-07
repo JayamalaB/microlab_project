@@ -3096,6 +3096,7 @@ class _TestCard extends StatelessWidget {
     // A compact row inside the bordered list. Tapping it adds / removes the
     // test (same as before).
     final meta = [
+      if ((test.paramCount ?? 0) > 0) '${test.paramCount} parameters',
       if (test.reportStatus.trim().isNotEmpty) 'Report within ${formatReportTat(test.reportStatus)}',
     ].join(' · ');
     return Semantics(

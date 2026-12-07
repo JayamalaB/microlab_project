@@ -30,6 +30,7 @@ function mapProduct(r) {
     report_sts:     r.report_tat_hours != null ? `${Number(r.report_tat_hours)} hrs` : null,
     test_code:      r.test_code ?? null,
     package_type:   r.package_type ?? null,
+    param_count:    r.param_count != null ? Number(r.param_count) : null,
     available_for_home: r.available_for_home ?? 1,
     available_for_lab:  r.available_for_lab  ?? 1,
     is_recommended:     r.is_recommended === 1 || r.is_recommended === '1' || r.is_recommended === true,
