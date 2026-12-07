@@ -1154,6 +1154,8 @@ class ApiService {
             'category':     m['category']?.toString() ?? 'General',
             'price':        (m['final_price'] as num?)?.toStringAsFixed(0) ?? '0',
             'docRequired':  m['doc_req']?.toString() ?? 'no',
+            'package_type': m['package_type']?.toString() ?? '',
+            'test_code':    m['test_code']?.toString() ?? '',
           };
         }).toList();
       }
