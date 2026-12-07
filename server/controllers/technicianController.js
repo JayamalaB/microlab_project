@@ -360,6 +360,10 @@ exports.logoutTechnician = async (req, res) => {
 
     await connection.commit();
 
+    // A logged-out phone must not keep getting technician pushes.
+    try { await sessions.clearTechnicianPushToken(technicianId); }
+    catch (e) { console.error('[logoutTechnician] push token not cleared:', e.message); }
+
     // Force the technician out of the live dispatch pool regardless of
     // whether their socket's technician_offline event actually arrived.
     // That event can silently fail to reach the server if the socket was

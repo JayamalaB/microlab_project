@@ -188,6 +188,45 @@ async function clearTechnicianLogin(technicianId, exec = db) {
     [technicianId]);
 }
 
+/**
+ * Forgets the technician app's push token for [technicianId], so a logged-out
+ * phone stops getting technician pushes (admin assign, reminders, unassign).
+ * Clears every place TECHNICIAN_PUSH_TOKEN / the live-location fallback reads:
+ *   - the ip_users mirror, only when it holds this technician's token (the
+ *     customer app's token on the same number is left alone);
+ *   - ip_user_sessions.fcm_token for the technician role;
+ *   - ip_technician_live_location.fcm_token.
+ * The app sends its token again on the next login / go-online.
+ */
+async function clearTechnicianPushToken(technicianId, exec = db) {
+  if (technicianId == null) return;
+  // Mirror first — it is matched against the session token cleared next.
+  await _run(exec, 'query',
+    `UPDATE ip_users u
+     JOIN ip_technicians t ON t.user_id = u.user_id
+     LEFT JOIN ip_user_sessions s ON s.user_id = u.user_id AND s.role = 'technician'
+     LEFT JOIN ip_technician_live_location tll ON tll.technician_id = t.technician_id
+     SET u.user_notification_token = NULL
+     WHERE t.technician_id = ?
+       AND (u.user_notification_token = s.fcm_token OR u.user_notification_token = tll.fcm_token)`,
+    [technicianId],
+    // Legacy (no ip_user_sessions): one session per number, technician only.
+    `UPDATE ip_users u
+     JOIN ip_technicians t ON t.user_id = u.user_id
+     SET u.user_notification_token = NULL
+     WHERE t.technician_id = ?`,
+    [technicianId]);
+  await _run(exec, 'query',
+    `UPDATE ip_user_sessions s
+     JOIN ip_technicians t ON t.user_id = s.user_id
+     SET s.fcm_token = NULL
+     WHERE t.technician_id = ? AND s.role = 'technician'`,
+    [technicianId]);
+  await exec.query(
+    'UPDATE ip_technician_live_location SET fcm_token = NULL WHERE technician_id = ?',
+    [technicianId]);
+}
+
 /** Saves this app's push token against [role]. */
 async function saveFcmToken(userId, role, fcmToken, exec = db) {
   await _run(exec, 'query',
@@ -253,6 +292,7 @@ module.exports = {
   PUSH_TOKEN_JOINS,
   TECHNICIAN_PUSH_TOKEN,
   CUSTOMER_PUSH_TOKEN,
+  clearTechnicianPushToken,
   ROLES,
   roleOf,
   otherRoleOf,

@@ -24,6 +24,10 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   final type = message.data['type'];
 
   if (type == 'preferred_assignment') {
+    // The server's push carries its own visible notification, which Android
+    // already shows in the background — showing ours too gave two of the
+    // same. Only build one when the push has no visible part.
+    if (message.notification != null) return;
     const channelId   = 'booking_requests';
     const channelName = 'Booking Requests';
     final plugin = FlutterLocalNotificationsPlugin();
@@ -46,9 +50,10 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
     final bookingId = message.data['bookingId']?.toString() ?? '';
     // "Ref No. 183114" from the server (Admin No. before the lab sync).
     final ref = message.data['refLabel']?.toString().trim() ?? '';
+    final byAdmin = message.data['source'] == 'admin';
     await plugin.show(
       bookingId.hashCode,
-      'Booking Assigned',
+      byAdmin ? 'Booking Assigned by Admin' : 'Booking Assigned',
       'You have been assigned ${ref.isEmpty ? 'a booking' : 'booking $ref'}. Open the app to view.',
       const NotificationDetails(
         android: AndroidNotificationDetails(
@@ -234,6 +239,9 @@ class NotificationService {
       final token = await FirebaseMessaging.instance.getToken();
       if (token != null) {
         SocketService.instance.updateFcmToken(token);
+        // Logout clears the technician push token on the server, so send it
+        // again now — pushes then work even before the technician goes online.
+        await ApiService.registerFcmToken(token);
         debugPrint('[FCM] token loaded: ...${token.substring(token.length - 10)}');
       }
     } catch (e) {
@@ -264,11 +272,17 @@ class NotificationService {
       final bookingId = int.tryParse(message.data['bookingId']?.toString() ?? '') ?? 0;
       // "Ref No. 183114" from the server (Admin No. before the lab sync).
       final ref = message.data['refLabel']?.toString().trim() ?? '';
-      // Show a simple heads-up notification (no Accept/Decline — already assigned).
+      final byAdmin = message.data['source'] == 'admin';
+      // Show a simple heads-up notification (no Accept/Decline — already
+      // assigned). Android doesn't show the server's notification while the
+      // app is open, so show it here — with the server's exact text, so it
+      // reads the same as in the background.
       _localNotifs.show(
         bookingId,
-        'Booking Assigned',
-        'You have been assigned ${ref.isEmpty ? 'a booking' : 'booking $ref'}. No action needed.',
+        message.notification?.title ?? (byAdmin ? 'Booking Assigned by Admin' : 'Booking Assigned'),
+        message.notification?.body ??
+            'You have been assigned ${ref.isEmpty ? 'a booking' : 'booking $ref'}'
+            '${byAdmin ? ' by admin. Open the app to start the journey.' : '. No action needed.'}',
         const NotificationDetails(
           android: AndroidNotificationDetails(
             _channelId,

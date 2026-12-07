@@ -98,6 +98,27 @@ describe('writes', () => {
     expect(params).toEqual([42, 'customer']);
   });
 
+  test('clearTechnicianPushToken forgets the technician app token everywhere', async () => {
+    await sessions.clearTechnicianPushToken(7);
+    const sqls = db.query.mock.calls.map(([sql]) => sql);
+    expect(sqls).toHaveLength(3);
+    // ip_users mirror: only when it is this technician's token (customer token kept).
+    expect(sqls[0]).toMatch(/SET u\.user_notification_token = NULL/);
+    expect(sqls[0]).toMatch(/u\.user_notification_token = s\.fcm_token OR u\.user_notification_token = tll\.fcm_token/);
+    expect(sqls[1]).toMatch(/SET s\.fcm_token = NULL[\s\S]*s\.role = 'technician'/);
+    expect(sqls[2]).toMatch(/UPDATE ip_technician_live_location SET fcm_token = NULL/);
+    db.query.mock.calls.forEach(([, params]) => expect(params).toEqual([7]));
+  });
+
+  test('clearTechnicianPushToken without the table clears the ip_users token and live location', async () => {
+    db.query.mockRejectedValueOnce(missingTable());
+    await sessions.clearTechnicianPushToken(7);
+    const sqls = db.query.mock.calls.map(([sql]) => sql);
+    expect(sqls[1]).toMatch(/SET u\.user_notification_token = NULL\s+WHERE t\.technician_id = \?$/);
+    expect(sqls.some((s) => /ip_user_sessions/.test(s) && s !== sqls[0])).toBe(false);
+    expect(sqls[sqls.length - 1]).toMatch(/ip_technician_live_location SET fcm_token = NULL/);
+  });
+
   test('writes are skipped quietly without the table', async () => {
     db.query.mockRejectedValueOnce(missingTable());
     await expect(sessions.saveFcmToken(42, 'customer', 'fcm')).resolves.toBeUndefined();

@@ -2050,6 +2050,47 @@ exports.releaseResult = async (req, res) => {
   }
 };
 
+// Admin assigned (or moved) a booking: push to the technician who has it now,
+// and — when it was moved — to the one who had it.
+//
+// The new technician's push uses type 'preferred_assignment', which the
+// technician app already handles (heads-up "Booking Assigned", no Accept /
+// Decline, refreshes the active bookings list) — so it works on the current
+// app build. source: 'admin' lets a newer app word it "Assigned by admin".
+async function _notifyAdminAssignment(bookingId, technicianId, previousTechId) {
+  const { sendToTechnician } = require('../services/technicianPush');
+  const [[b]] = await db.execute(
+    `SELECT b.reference_no, b.booking_ref, b.city, p.patient_name,
+            TIME_FORMAT(av.slot_time, '%h:%i %p') AS slot_time
+     FROM ip_bookings b
+     LEFT JOIN ip_patients p          ON p.patient_id = b.patient_id
+     LEFT JOIN ip_available_slots av  ON av.available_slot_id = b.available_slot_id
+     WHERE b.booking_id = ? LIMIT 1`,
+    [bookingId]
+  );
+  const ref = refLabelOf(b);   // "Ref No. 183114" / "Admin No. …"
+  // "RAJA · 11:00 AM · Coimbatore" — whatever is known.
+  const time = b?.slot_time ? String(b.slot_time).replace(/^0/, '') : null;
+  const details = [b?.patient_name, time, b?.city].filter(Boolean).join(' · ');
+
+  const sent = await sendToTechnician(technicianId, {
+    title: 'Booking Assigned by Admin 📋',
+    body:  `You have been assigned booking${ref ? ` ${ref}` : ''}${details ? ` — ${details}` : ''}. ` +
+           'Open the app to start the journey.',
+    data:  { type: 'preferred_assignment', source: 'admin', bookingId, refLabel: ref ?? '' },
+  });
+  blog(`📲 [ADMIN ASSIGN] booking_id=${bookingId} push to technician ${technicianId} — ${sent.sent ? 'sent' : `skipped (${sent.reason})`}`);
+
+  if (previousTechId) {
+    const old = await sendToTechnician(previousTechId, {
+      title: 'Booking Unassigned',
+      body:  `You are no longer assigned to booking${ref ? ` ${ref}` : ''} (reassigned by admin).`,
+      data:  { type: 'booking_unassigned', booking_id: bookingId },
+    });
+    blog(`📲 [ADMIN ASSIGN] booking_id=${bookingId} unassign push to technician ${previousTechId} — ${old.sent ? 'sent' : `skipped (${old.reason})`}`);
+  }
+}
+
 // ── PUT /api/bookings/:bookingId/admin-status ─────────────────────────────────
 // Admin override for the full booking status lifecycle.
 // Updates ip_bookings, ip_technician_collection, AND ip_booking_requests
@@ -2117,13 +2158,37 @@ exports.updateAdminStatus = async (req, res) => {
 
     // ── 2. Update / create ip_technician_collection ───────────────────────
     const collectionStatus = COLLECTION_STATUS_MAP[status];
+    // Admin moved the booking from one technician to another (told below).
+    let previousTechId = null;
     if (collectionStatus) {
       const [[existing]] = await db.execute(
         `SELECT tc.technician_id FROM ip_technician_collection tc WHERE tc.booking_id = ? LIMIT 1`,
         [bookingId]
       );
 
-      if (existing) {
+      const reassigning = existing && status === 'technician_assigned' && technicianId
+        && Number(technicianId) !== Number(existing.technician_id);
+
+      if (reassigning) {
+        // A different technician chosen: the booking moves to them.
+        const [[techRow]] = await db.execute(
+          `SELECT u.user_name FROM ip_technicians t
+           JOIN ip_users u ON u.user_id = t.user_id
+           WHERE t.technician_id = ? LIMIT 1`,
+          [technicianId]
+        );
+        await db.execute(
+          `UPDATE ip_technician_collection
+           SET technician_id = ?, technician_name = ?, collection_status = ?,
+               assigned_at = NOW(), updated_at = NOW()
+           WHERE booking_id = ?`,
+          [technicianId, techRow?.user_name ?? null, collectionStatus, bookingId]
+        );
+        previousTechId = existing.technician_id;
+        // The old technician is free for other jobs again.
+        freeTechnician(previousTechId, Number(bookingId));
+        blog(`🔁 [ADMIN ASSIGN] booking_id=${bookingId} reassigned technician ${previousTechId} → ${technicianId}`);
+      } else if (existing) {
         // Row already exists — just update the status
         await db.execute(
           `UPDATE ip_technician_collection
@@ -2246,6 +2311,11 @@ exports.updateAdminStatus = async (req, res) => {
           `${techName || 'Your phlebotomist'} has been assigned to your booking. They will be on their way soon.`,
           { type: 'technician_assigned', booking_id: String(bookingId) }
         );
+
+        // Tell the technician too (and the one it was taken from).
+        // Fire-and-forget — the assignment is already saved.
+        _notifyAdminAssignment(Number(bookingId), assignedTechId, previousTechId)
+          .catch((e) => blog(`⚠️  [ADMIN ASSIGN] booking_id=${bookingId} technician push failed — ${e.message}`));
       }
     } else if (status === 'cancelled') {
       await db.execute(

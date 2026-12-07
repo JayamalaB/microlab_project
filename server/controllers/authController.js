@@ -448,6 +448,7 @@ async function _endOtherAppSession(userId, role, sessionRow, mobile) {
         await db.query(
           `UPDATE ip_technician_live_location SET online_status = 'offline', socket_id = NULL, updated_at = NOW()
            WHERE technician_id = ?`, [tech.technician_id]);
+        await sessions.clearTechnicianPushToken(tech.technician_id, db);
         try { forceTechnicianOffline(Number(tech.technician_id)); } catch (_) {}
       }
     }
@@ -1080,6 +1081,9 @@ exports.logout = async (req, res) => {
       } finally {
         connection.release();
       }
+      // A logged-out phone must not keep getting technician pushes.
+      try { await sessions.clearTechnicianPushToken(technicianId, db); }
+      catch (e) { console.error('[logout] push token not cleared:', e.message); }
       forceTechnicianOffline(Number(technicianId));
       console.log(`🚪 [logout] technician_id=${technicianId} fully logged out`);
     }
