@@ -151,10 +151,18 @@ exports.getCategories = async (req, res) => {
   }
 };
 
-// DEBUG: log first 5 /components calls only, then go silent
+// DEBUG: log first 5 /components calls to file + console, then go silent
+const fs   = require('fs');
+const path = require('path');
+const _DBG_LOG = path.join(__dirname, '../logs/components-debug.log');
 let _dbgCount = 0;
 const _DBG_MAX = 5;
-function _dbg(...args) { if (_dbgCount <= _DBG_MAX) console.log('[components-debug]', ...args); }
+function _dbg(...args) {
+  if (_dbgCount > _DBG_MAX) return;
+  const line = `[${new Date().toISOString()}] ` + args.join(' ') + '\n';
+  console.log('[components-debug]', ...args);
+  try { fs.appendFileSync(_DBG_LOG, line); } catch (e) { console.error('log write failed:', e.message); }
+}
 
 // Calls ASMX GetGroupPackTestList, returns package_list array or [].
 // Signing: HMAC-SHA256("<testCode>|<timestamp>", key from ip_key_rotations)
