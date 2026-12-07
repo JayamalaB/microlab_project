@@ -764,7 +764,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => _TestDetailSheet(
+      builder: (_) => TestDetailSheet(
         test: test,
         inCart: _inCart(test),
         onToggleCart: () => _toggleCart(test),
@@ -3272,21 +3272,22 @@ class _SectionHeader extends StatelessWidget {
 
 // ─── Test Detail Sheet ────────────────────────────────────────────────────────
 
-class _TestDetailSheet extends StatefulWidget {
+class TestDetailSheet extends StatefulWidget {
   final TestModel test;
   final bool inCart;
   final VoidCallback onToggleCart;
-  const _TestDetailSheet({
+  const TestDetailSheet({
+    super.key,
     required this.test,
     required this.inCart,
     required this.onToggleCart,
   });
 
   @override
-  State<_TestDetailSheet> createState() => _TestDetailSheetState();
+  State<TestDetailSheet> createState() => TestDetailSheetState();
 }
 
-class _TestDetailSheetState extends State<_TestDetailSheet> {
+class TestDetailSheetState extends State<TestDetailSheet> {
   bool _loading = false;
   List<Map<String, dynamic>> _sections = [];
   List<Map<String, dynamic>> _flatItems = [];
@@ -3366,7 +3367,23 @@ class _TestDetailSheetState extends State<_TestDetailSheet> {
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
-                          const Text('Profile', style: CxText.cardTitle),
+                          Row(children: [
+                            const Text('Profile', style: CxText.cardTitle),
+                            if ((widget.test.packageType ?? '').isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppColors.brandGreen.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  widget.test.packageType!,
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.brandGreen),
+                                ),
+                              ),
+                            ],
+                          ]),
                           if (_totalParams > 0)
                             Text('$_totalParams parameters', style: CxText.caption),
                         ],
@@ -3381,7 +3398,7 @@ class _TestDetailSheetState extends State<_TestDetailSheet> {
                     else ...[
                       // Accordion sections (Pack groups)
                       for (final section in _sections)
-                        _ComponentSection(
+                        ComponentSection(
                           groupName: section['groupName'] as String? ?? '',
                           items: List<Map<String, dynamic>>.from(section['items'] ?? []),
                           expanded: _expandedSections.contains(section['groupCode'] as String? ?? ''),
@@ -3468,12 +3485,13 @@ class _TestDetailSheetState extends State<_TestDetailSheet> {
 }
 
 // Single accordion section: group header + expandable individual tests
-class _ComponentSection extends StatelessWidget {
+class ComponentSection extends StatelessWidget {
   final String groupName;
   final List<Map<String, dynamic>> items;
   final bool expanded;
   final VoidCallback onTap;
-  const _ComponentSection({
+  const ComponentSection({
+    super.key,
     required this.groupName,
     required this.items,
     required this.expanded,
