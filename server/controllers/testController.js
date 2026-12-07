@@ -151,10 +151,16 @@ exports.getCategories = async (req, res) => {
   }
 };
 
+// DEBUG: log first 5 /components calls only, then go silent
+let _dbgCount = 0;
+const _DBG_MAX = 5;
+function _dbg(...args) { if (_dbgCount <= _DBG_MAX) console.log('[components-debug]', ...args); }
+
 // Calls ASMX GetGroupPackTestList, returns package_list array or [].
 // Signing: HMAC-SHA256("<testCode>|<timestamp>", key from ip_key_rotations)
 async function _callGroupPackList(testCode, testtype, timeoutMs = 8000) {
   const url = process.env.NEURALARC_GROUP_PACK_URL;
+  _dbg(`_callGroupPackList  testCode=${testCode}  testtype=${testtype}  url=${url ?? 'NOT SET'}`);
   if (!url || !testCode) return [];
   try {
     const secret    = await getSecret();
@@ -167,6 +173,7 @@ async function _callGroupPackList(testCode, testtype, timeoutMs = 8000) {
       test_id:   testCode,
       testtype,
     }).toString();
+    _dbg(`  payload: ${payload}`);
     const parsed = new URL(url);
     const lib    = parsed.protocol === 'https:' ? https : http;
     return await new Promise((resolve) => {
@@ -180,17 +187,28 @@ async function _callGroupPackList(testCode, testtype, timeoutMs = 8000) {
         let data = '';
         res.on('data', c => (data += c));
         res.on('end', () => {
+          _dbg(`  ASMX raw response (${res.statusCode}): ${data.slice(0, 300)}`);
           const match = data.match(/<string[^>]*>([\s\S]*?)<\/string>/);
-          if (!match) { resolve([]); return; }
-          try { resolve(JSON.parse(match[1])?.package_list ?? []); } catch { resolve([]); }
+          if (!match) {
+            _dbg('  no <string> match in response — returning []');
+            resolve([]); return;
+          }
+          try {
+            const list = JSON.parse(match[1])?.package_list ?? [];
+            _dbg(`  parsed package_list length: ${list.length}`);
+            resolve(list);
+          } catch (e) {
+            _dbg(`  JSON parse error: ${e.message}`);
+            resolve([]);
+          }
         });
       });
-      req.setTimeout(timeoutMs, () => { req.destroy(); resolve([]); });
-      req.on('error', () => resolve([]));
+      req.setTimeout(timeoutMs, () => { _dbg('  ASMX timeout'); req.destroy(); resolve([]); });
+      req.on('error', (e) => { _dbg(`  ASMX request error: ${e.message}`); resolve([]); });
       req.write(payload);
       req.end();
     });
-  } catch { return []; }
+  } catch (e) { _dbg(`  _callGroupPackList exception: ${e.message}`); return []; }
 }
 
 // GET /api/tests/:id — single product
@@ -213,18 +231,24 @@ exports.getTest = async (req, res) => {
 // Returns the constituent tests for a Group or Pack product.
 // Individual products return empty sections immediately (no ASMX call).
 exports.getTestComponents = async (req, res) => {
+  _dbgCount++;
+  _dbg(`=== getTestComponents #${_dbgCount}  product_id=${req.params.id} ===`);
   try {
     const [rows] = await db.execute(
       'SELECT test_code, package_type FROM ip_products WHERE product_id = ? AND product_active = 1 AND deleted_at IS NULL',
       [req.params.id]
     );
-    if (!rows.length)
+    if (!rows.length) {
+      _dbg('  product not found in DB');
       return res.status(404).json({ success: false, message: 'Product not found' });
+    }
 
     const { test_code: testCode, package_type: rawType } = rows[0];
+    _dbg(`  DB row → test_code=${testCode ?? 'NULL'}  package_type=${rawType ?? 'NULL'}`);
     const pkType = (rawType ?? 'Individual').trim();
 
     if (!testCode || pkType.toLowerCase() === 'individual') {
+      _dbg(`  skipping ASMX — testCode=${testCode ?? 'NULL'}  pkType=${pkType}`);
       return res.json({ success: true, packageType: pkType, sections: [], flatItems: [], totalParams: 0 });
     }
 

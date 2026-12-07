@@ -3296,21 +3296,28 @@ class _TestDetailSheetState extends State<_TestDetailSheet> {
   void initState() {
     super.initState();
     final pt = (widget.test.packageType ?? '').toLowerCase();
+    debugPrint('[components] initState  id=${widget.test.id}  testCode=${widget.test.testCode}  packageType=${widget.test.packageType}  pt="$pt"');
     if (widget.test.testCode != null && pt != 'individual' && pt.isNotEmpty) {
       _loadComponents();
+    } else {
+      debugPrint('[components] skipping load — testCode=${widget.test.testCode}  pt="$pt"');
     }
   }
 
   Future<void> _loadComponents() async {
+    debugPrint('[components] loading  id=${widget.test.id}  testCode=${widget.test.testCode}  packageType=${widget.test.packageType}');
     setState(() => _loading = true);
     final data = await ApiService.getTestComponents(widget.test.id);
     if (!mounted) return;
     if (data != null) {
+      debugPrint('[components] response  packageType=${data['packageType']}  sections=${(data['sections'] as List?)?.length ?? 0}  flatItems=${(data['flatItems'] as List?)?.length ?? 0}  totalParams=${data['totalParams']}');
       setState(() {
         _sections   = List<Map<String, dynamic>>.from(data['sections'] ?? []);
         _flatItems  = List<Map<String, dynamic>>.from(data['flatItems'] ?? []);
         _totalParams = (data['totalParams'] as num?)?.toInt() ?? 0;
       });
+    } else {
+      debugPrint('[components] API returned null — network error or server error');
     }
     setState(() => _loading = false);
   }
