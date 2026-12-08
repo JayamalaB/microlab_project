@@ -120,9 +120,14 @@ class TestModel {
   final String? startDate;
   final String? endDate;
   final String reportStatus;
+  final String? testCode;
   final String? preInstructions;
   final bool isRecommended;
   final List<String> recommendedIds;
+  final bool availableForHome;
+  final bool availableForLab;
+  final String? packageType; // 'Individual' | 'Group' | 'Pack' from ip_products.package_type
+  final int? paramCount;    // pre-stored parameter count from ip_products.param_count
 
   TestModel({
     required this.id,
@@ -138,9 +143,14 @@ class TestModel {
     this.startDate,
     this.endDate,
     required this.reportStatus,
+    this.testCode,
     this.isRecommended = false,
     this.recommendedIds = const [],
     this.preInstructions,
+    this.availableForHome = true,
+    this.availableForLab = true,
+    this.packageType,
+    this.paramCount,
   });
 
   factory TestModel.fromJson(Map<String, dynamic> j) {
@@ -169,6 +179,7 @@ class TestModel {
       startDate: j['start_date']?.toString(),
       endDate: j['end_date']?.toString(),
       reportStatus: j['report_sts']?.toString() ?? '',
+      testCode: j['test_code']?.toString().isNotEmpty == true ? j['test_code'].toString() : null,
       preInstructions: j['pre_instrs']?.toString().isNotEmpty == true ? j['pre_instrs'].toString() : null,
       isRecommended: j['is_recommended'] == true || j['is_recommended'] == 1 || j['is_recommended'] == '1',
       recommendedIds: (j['recommended_ids']?.toString() ?? '')
@@ -176,6 +187,10 @@ class TestModel {
           .map((s) => s.trim())
           .where((s) => s.isNotEmpty)
           .toList(),
+      availableForHome: j['available_for_home'] != 0 && j['available_for_home'] != '0' && j['available_for_home'] != false,
+      availableForLab:  j['available_for_lab']  != 0 && j['available_for_lab']  != '0' && j['available_for_lab']  != false,
+      packageType: j['package_type']?.toString(),
+      paramCount:  j['param_count'] != null ? (j['param_count'] as num).toInt() : null,
     );
   }
 }
@@ -298,6 +313,10 @@ class BookingModel {
   // Added by the technician on site (with a reason) — part of grandTotal.
   final double additionalCharge;
   final String? additionalChargeReason;
+  // Discount the technician gave on site (with a reason) — already taken
+  // off grandTotal.
+  final double discount;
+  final String? discountReason;
   final double testsTotal;
   final double grandTotal;
   final double paidAmount;
@@ -331,7 +350,8 @@ class BookingModel {
   final String? refundStatus;       // null | 'initiated' | 'processed'
   final int rescheduleCount;
   final bool canReschedule;
-  final String? referenceNo;        // ASMX bill_id stored in ip_bookings.reference_no
+  final String? bookingRef;         // ip_bookings.booking_ref — shown as Admin No
+  final String? referenceNo;        // ip_bookings.reference_no (ASMX bill_id) — shown as Ref No
   final String? collectionNotes;    // customer notes from checkout
   final String? doctorName;         // doctor name referred by (per booking)
   final String? serviceChargeProductName; // ip_products.product_name for home-collection service charge
@@ -359,6 +379,8 @@ class BookingModel {
     required this.serviceCharge,
     this.additionalCharge = 0,
     this.additionalChargeReason,
+    this.discount = 0,
+    this.discountReason,
     required this.testsTotal,
     required this.grandTotal,
     required this.paidAmount,
@@ -391,6 +413,7 @@ class BookingModel {
     this.refundStatus,
     this.rescheduleCount = 0,
     this.canReschedule = true,
+    this.bookingRef,
     this.referenceNo,
     this.collectionNotes,
     this.doctorName,

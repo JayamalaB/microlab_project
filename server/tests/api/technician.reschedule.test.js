@@ -13,6 +13,7 @@ jest.mock('../../services/clientSync', () => ({
   syncVisitCompletionToClient: jest.fn(),
 }));
 jest.mock('../../services/customerPush', () => ({
+  ...jest.requireActual('../../services/customerPush'),   // real Ref No. labels
   sendToBookingOwner: jest.fn().mockResolvedValue(undefined),
 }));
 jest.mock('../../utils/sms');

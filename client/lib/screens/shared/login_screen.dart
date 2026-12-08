@@ -142,7 +142,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 Text(
                   _selectedRole == 'customer'
                       ? 'Enter mobile number'
-                      : 'Technician login',
+                      : 'Phlebotomist login',
                   style: const TextStyle(
                     fontSize: 20,
                     fontWeight: FontWeight.w600,
@@ -154,7 +154,7 @@ class _LoginScreenState extends State<LoginScreen> {
                 Text(
                   _selectedRole == 'customer'
                       ? "We'll send a 4-digit OTP to verify your number"
-                      : 'Enter your registered technician mobile number',
+                      : 'Enter your registered phlebotomist mobile number',
                   style: const TextStyle(
                     fontSize: 12,
                     color: AppColors.textSecondary,
@@ -179,7 +179,7 @@ class _LoginScreenState extends State<LoginScreen> {
                     const SizedBox(width: 10),
                     Expanded(
                       child: _RoleCard(
-                        label: 'Technician',
+                        label: 'Phlebotomist',
                         description: 'Manage jobs',
                         icon: Icons.medical_services_outlined,
                         selected: _selectedRole == 'technician',

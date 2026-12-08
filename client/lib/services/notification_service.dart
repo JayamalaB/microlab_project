@@ -21,7 +21,55 @@ import 'socket_service.dart';
 // automatically and this handler is NEVER invoked.
 @pragma('vm:entry-point')
 Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
-  if (message.data['type'] != 'booking_request') return;
+  final type = message.data['type'];
+
+  if (type == 'preferred_assignment') {
+    // The server's push carries its own visible notification, which Android
+    // already shows in the background — showing ours too gave two of the
+    // same. Only build one when the push has no visible part.
+    if (message.notification != null) return;
+    const channelId   = 'booking_requests';
+    const channelName = 'Booking Requests';
+    final plugin = FlutterLocalNotificationsPlugin();
+    await plugin
+        .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+        ?.createNotificationChannel(const AndroidNotificationChannel(
+      channelId,
+      channelName,
+      description: 'Incoming booking request alerts for technicians',
+      importance: Importance.max,
+      playSound: true,
+      enableVibration: true,
+    ));
+    await plugin.initialize(
+      const InitializationSettings(
+        android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+      ),
+      onDidReceiveBackgroundNotificationResponse: onBackgroundNotificationAction,
+    );
+    final bookingId = message.data['bookingId']?.toString() ?? '';
+    // "Ref No. 183114" from the server (Admin No. before the lab sync).
+    final ref = message.data['refLabel']?.toString().trim() ?? '';
+    final byAdmin = message.data['source'] == 'admin';
+    await plugin.show(
+      bookingId.hashCode,
+      byAdmin ? 'Booking Assigned by Admin' : 'Booking Assigned',
+      'You have been assigned ${ref.isEmpty ? 'a booking' : 'booking $ref'}. Open the app to view.',
+      const NotificationDetails(
+        android: AndroidNotificationDetails(
+          channelId,
+          channelName,
+          importance: Importance.max,
+          priority: Priority.max,
+          playSound: true,
+          enableVibration: true,
+        ),
+      ),
+    );
+    return;
+  }
+
+  if (type != 'booking_request') return;
 
   const channelId   = 'booking_requests';
   const channelName = 'Booking Requests';
@@ -34,7 +82,7 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
       ?.createNotificationChannel(const AndroidNotificationChannel(
     channelId,
     channelName,
-    description: 'Incoming booking request alerts for technicians',
+    description: 'Incoming booking request alerts for phlebotomists',
     importance: Importance.max,
     playSound: true,
     enableVibration: true,
@@ -58,11 +106,14 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
   final booking = SocketBooking.fromJson(data);
   final name    = booking.patientName.isEmpty ? 'Patient' : booking.patientName;
   final address = booking.patientAddress.isEmpty ? 'Location pending' : booking.patientAddress;
+  // Ref No. (lab) or Admin No. — never our internal booking id.
+  final ref     = booking.refLabel;
+  final heading = ref == null ? name : '$name · $ref';
 
   await plugin.show(
     booking.bookingId,
     'New Booking Request',
-    '$name · #${booking.bookingId}',
+    heading,
     NotificationDetails(
       android: AndroidNotificationDetails(
         channelId,
@@ -73,9 +124,9 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
         enableVibration: true,
         timeoutAfter: 40000,
         styleInformation: BigTextStyleInformation(
-          '$name · Booking #${booking.bookingId}\n'
+          '$heading\n'
           '📍 $address\n'
-          '🕐 ${formatBookingTime(booking.createdAt)}'
+          '🕐 ${appointmentLabel(booking)}'
           '${booking.notes != null ? '\n📝 Note: ${booking.notes}' : ''}',
         ),
         actions: const [
@@ -126,7 +177,7 @@ class NotificationService {
     await androidPlugin?.createNotificationChannel(const AndroidNotificationChannel(
       _channelId,
       _channelName,
-      description: 'Incoming booking request alerts for technicians',
+      description: 'Incoming booking request alerts for phlebotomists',
       importance: Importance.max,
       playSound: true,
       enableVibration: true,
@@ -239,6 +290,9 @@ class NotificationService {
       final token = await _getFcmToken();
       if (token != null) {
         SocketService.instance.updateFcmToken(token);
+        // Logout clears the technician push token on the server, so send it
+        // again now — pushes then work even before the technician goes online.
+        await ApiService.registerFcmToken(token);
         debugPrint('[FCM] token loaded: ...${token.substring(token.length - 10)}');
       }
     } catch (e) {
@@ -264,6 +318,37 @@ class NotificationService {
   // we must call _localNotifs.show() manually.
   void _onForeground(RemoteMessage message) {
     final type = message.data['type'];
+
+    if (type == 'preferred_assignment') {
+      final bookingId = int.tryParse(message.data['bookingId']?.toString() ?? '') ?? 0;
+      // "Ref No. 183114" from the server (Admin No. before the lab sync).
+      final ref = message.data['refLabel']?.toString().trim() ?? '';
+      final byAdmin = message.data['source'] == 'admin';
+      // Show a simple heads-up notification (no Accept/Decline — already
+      // assigned). Android doesn't show the server's notification while the
+      // app is open, so show it here — with the server's exact text, so it
+      // reads the same as in the background.
+      _localNotifs.show(
+        bookingId,
+        message.notification?.title ?? (byAdmin ? 'Booking Assigned by Admin' : 'Booking Assigned'),
+        message.notification?.body ??
+            'You have been assigned ${ref.isEmpty ? 'a booking' : 'booking $ref'}'
+            '${byAdmin ? ' by admin. Open the app to start the journey.' : '. No action needed.'}',
+        const NotificationDetails(
+          android: AndroidNotificationDetails(
+            _channelId,
+            _channelName,
+            importance: Importance.max,
+            priority: Priority.max,
+            playSound: true,
+            enableVibration: true,
+          ),
+        ),
+      );
+      // Trigger dashboard to refresh active bookings list immediately.
+      BookingNotificationService.instance.firePreferredAssignment(bookingId);
+      return;
+    }
 
     if (type == 'booking_request') {
       // If socket is connected, _listenToSocket() on the dashboard handles it

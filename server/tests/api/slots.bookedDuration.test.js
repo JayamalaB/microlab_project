@@ -16,13 +16,15 @@ jest.mock('../../services/technicianBranches', () => ({
   describeTechnicians: jest.fn(async (ids) => ids.join(', ')),
 }));
 const db      = require('../../config/db');
+const express = require('express');
 const request = require('supertest');
-const { buildTestApp } = require('../helpers/testApp');
-const { technicianToken, primeAuthCheck } = require('../helpers/jwt');
 const { createMockConnection } = require('../helpers/mockConnection');
+const technicianController = require('../../controllers/technicianController');
 
-const technicians = buildTestApp('/api/technicians', require('../../routes/technicians'));
-const techToken   = technicianToken({ id: 17 });
+// The technician route is refused now (availability is set by admin), so
+// saveSlots' own logic is tested through a test-only route.
+const technicians = express().use(express.json())
+  .put('/api/technicians/:technicianId/slots', technicianController.saveSlots);
 const FUTURE = '2099-01-01';
 
 beforeAll(() => { jest.spyOn(process.stdout, 'write').mockImplementation(() => true); });
@@ -38,9 +40,8 @@ function save(existing, slots, presentTimes = []) {
   });
   db.getConnection.mockResolvedValue(conn);
   db.execute.mockReset().mockResolvedValue([[], {}]);
-  primeAuthCheck(db, techToken);
   db.execute.mockResolvedValueOnce([[{ branch_id: 4 }]]); // ip_technicians own branch
-  return { conn, res: request(technicians).put('/api/technicians/17/slots').set('Authorization', `Bearer ${techToken}`).send({ slots }) };
+  return { conn, res: request(technicians).put('/api/technicians/17/slots').send({ slots }) };
 }
 const run = (conn, re) => conn.query.mock.calls.filter(c => re.test(c[0]));
 const timeInserts = (conn) => run(conn, /INSERT INTO ip_available_slots/).map(c => String(c[1][2]).slice(0, 5));

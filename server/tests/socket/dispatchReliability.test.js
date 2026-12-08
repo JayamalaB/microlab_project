@@ -3,7 +3,7 @@
 // fallback, and restart recovery.
 jest.mock('../../config/db');
 jest.mock('../../config/firebase', () => ({ messaging: null }));
-jest.mock('../../services/customerPush', () => ({ sendToBookingOwner: jest.fn() }));
+jest.mock('../../services/customerPush', () => ({ ...jest.requireActual("../../services/customerPush"), sendToBookingOwner: jest.fn() }));
 jest.mock('../../services/clientSync', () => ({ syncVisitCompletionToClient: jest.fn() }));
 jest.mock('../../utils/dbLogger');
 // Who works at a branch is tested in tests/services/technicianBranches.test.js;

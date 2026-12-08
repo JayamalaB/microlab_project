@@ -127,6 +127,7 @@ describe('syncVisitCompletionToClient — outbound payload content', () => {
     // Payment data
     expect(entry.payment_details).toEqual({
       total_amount: 878, paid_amount: 878, payment_type: 'full payment', razorpay_payment_id: 'pay_test123',
+      discount_amount: 0, discount_reason: '',
     });
     // Collection photo
     expect(entry.proof_photo).toBe('/uploads/collection/900_proof.jpg');

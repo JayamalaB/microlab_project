@@ -12,7 +12,6 @@ import 'package:microlab/services/foreground_service.dart';
 import 'package:microlab/models/technician_booking.dart';
 import 'technician_booking_detail_screen.dart';
 import 'technician_history_screen.dart';
-import 'technician_slot_screen.dart';
 import 'technician_profile_screen.dart';
 import 'booking_request_overlay.dart';
 import 'package:microlab/services/booking_notification_service.dart';
@@ -47,6 +46,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
   StreamSubscription<SocketBooking>? _bookingRequestSub;
   StreamSubscription<SocketBooking>? _bookingNotifAcceptSub;
   StreamSubscription<int>? _iosBookingTapSub;
+  StreamSubscription<int>? _preferredAssignmentSub;
   bool _overlayOpen = false;
   int  _sessionRequestCount = 0;
 
@@ -297,6 +297,16 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     _iosBookingTapSub =
         BookingNotificationService.instance.onIosBookingTapped.listen((_) {
       if (mounted) _showPendingBackgroundBooking();
+    });
+
+    // Preferred assignment: booking already confirmed in DB — skip overlay,
+    // just refresh the active bookings list and show a success banner.
+    _preferredAssignmentSub =
+        BookingNotificationService.instance.onPreferredAssignment.listen((bookingId) {
+      if (!mounted) return;
+      _loadActiveBookings();
+      AppMessages.success(context, 'Booking #$bookingId assigned to you',
+          duration: const Duration(seconds: 4));
     });
 
     // booking_cancelled is handled inside BookingRequestOverlay itself.
@@ -1042,8 +1052,11 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
 
   int _profileTick = 0; // bumped when the Profile tab opens → it reloads
 
+  // Tabs: 0 Home · 1 History · 2 Profile.
+  static const _profileTab = 2;
+
   void _onNavTap(int index) => setState(() {
-        if (index == 3 && _selectedIndex != 3) _profileTick++;
+        if (index == _profileTab && _selectedIndex != _profileTab) _profileTick++;
         _selectedIndex = index;
       });
 
@@ -1053,6 +1066,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     _bookingRequestSub?.cancel();
     _bookingNotifAcceptSub?.cancel();
     _iosBookingTapSub?.cancel();
+    _preferredAssignmentSub?.cancel();
     _refreshTimer?.cancel();
     _stopLocationStream();
     if (_isOnline) {
@@ -1112,7 +1126,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Text(
-                                      'Welcome, ${_techName.isNotEmpty ? _techName.split(RegExp(r"\s+")).first : "Technician"}!',
+                                      'Welcome, ${_techName.isNotEmpty ? _techName.split(RegExp(r"\s+")).first : "Phlebotomist"}!',
                                       style: const TextStyle(
                                           color: Colors.white,
                                           fontSize: 17,
@@ -1242,10 +1256,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                           ),
                         ],
                       ),
-                SafeArea(
-                    top: false,
-                    bottom: false,
-                    child: TechnicianSlotScreen(embedded: true, mobile: widget.mobile)),
+                // No Schedule tab: availability (slots) is set by admin only.
                 SafeArea(
                     top: false,
                     bottom: false,
@@ -1288,11 +1299,6 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
               icon: Icon(Icons.dashboard_outlined),
               activeIcon: Icon(Icons.dashboard),
               label: 'Home',
-            ),
-            BottomNavigationBarItem(
-              icon: Icon(Icons.calendar_month_outlined),
-              activeIcon: Icon(Icons.calendar_month),
-              label: 'Schedule',
             ),
             BottomNavigationBarItem(
               icon: Icon(Icons.history_outlined),

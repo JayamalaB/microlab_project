@@ -3,7 +3,7 @@ const db       = require('../config/db');
 const settings = require('../config/settings');
 const { calculateHomeCollectionProduct, FareCalculationError, resolveMainBranchId } = require('../services/fareCalculator');
 const { syncBookingToClient } = require('../services/clientSync');
-const { sendToBookingOwner } = require('../services/customerPush');
+const { sendToBookingOwner, refLabelOf, refLabel } = require('../services/customerPush');
 const { messaging } = require('../config/firebase');
 const userSessions = require('../services/userSessions');
 const { getSecret, refreshSecret } = require('../services/secretCache');
@@ -36,6 +36,15 @@ function logNotify(msg) {
   const line = `[${ist}] ${msg}\n`;
   process.stdout.write(line);
   fs.appendFileSync(NOTIFY_LOG, line, 'utf8');
+}
+
+// ── Preferred technician log ──────────────────────────────────────────────────
+const PREFERRED_LOG = path.join(__dirname, '..', 'logs', 'preferred.log');
+function logPreferred(msg) {
+  const ist = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+  const line = `[${ist}] ${msg}\n`;
+  process.stdout.write(line);
+  fs.appendFileSync(PREFERRED_LOG, line, 'utf8');
 }
 
 // ── Booking log ───────────────────────────────────────────────────────────────
@@ -109,8 +118,9 @@ exports.createBooking = async (req, res) => {
     collectionLongitude = null,
     paymentType       = 'pay_later',
     razorpayPaymentId = null,
-    razorpayOrderId   = null,
-    doctorName        = null,
+    razorpayOrderId          = null,
+    doctorName               = null,
+    preferredTechnicianId    = null,
   } = req.body;
   // Recomputed server-side below from the checked item prices and the
   // authoritative fare, never trusted as sent.
@@ -378,6 +388,86 @@ exports.createBooking = async (req, res) => {
 
     if (isPaid && razorpayPaymentId) captureRazorpayPayment(razorpayPaymentId, verifiedPayment.amount);
 
+    // If customer chose a preferred technician: assign directly, skip dispatch.
+    let preferredAssigned = false;
+    logPreferred(`─── booking_id=${bookingId} ref=${bookingRef} preferredTechnicianId=${preferredTechnicianId} bookingType=${bookingType}`);
+    if (preferredTechnicianId && bookingType === 'home_collection') {
+      logPreferred(`Step 1 — entering preferred assignment block`);
+      try {
+        const techId = parseInt(preferredTechnicianId, 10);
+        logPreferred(`Step 2 — parsed techId=${techId} isInt=${Number.isInteger(techId)}`);
+        if (Number.isInteger(techId) && techId > 0) {
+          logPreferred(`Step 3 — inserting into ip_technician_collection`);
+          const [insResult] = await db.execute(
+            `INSERT INTO ip_technician_collection (booking_id, technician_id, collection_status, collection_date, assigned_at)
+             VALUES (?, ?, 'assigned', (SELECT booking_date FROM ip_bookings WHERE booking_id = ?), NOW())
+             ON DUPLICATE KEY UPDATE technician_id = VALUES(technician_id), collection_status = 'assigned', assigned_at = NOW()`,
+            [bookingId, techId, bookingId]
+          );
+          logPreferred(`Step 4 — INSERT affectedRows=${insResult.affectedRows}`);
+          const [updResult] = await db.execute(
+            `UPDATE ip_bookings SET status = 'confirmed', updated_at = NOW() WHERE booking_id = ?`,
+            [bookingId]
+          );
+          logPreferred(`Step 5 — UPDATE booking status affectedRows=${updResult.affectedRows}`);
+          preferredAssigned = true;
+          blog(`👷 Preferred technician assigned — booking_id=${bookingId} technician_id=${techId}`);
+
+          // Notify the technician via FCM (fire-and-forget)
+          (async () => {
+            try {
+              logPreferred(`Step 6 — fetching FCM token for technician_id=${techId}`);
+              const [[techUser]] = await db.execute(
+                `SELECT u.user_notification_token, tll.fcm_token AS live_fcm_token, u.user_name, u.user_mobile_no
+                 FROM ip_technicians t
+                 LEFT JOIN ip_users u ON u.user_id = t.user_id
+                 LEFT JOIN ip_technician_live_location tll ON tll.technician_id = t.technician_id
+                 WHERE t.technician_id = ? LIMIT 1`,
+                [techId]
+              );
+              const fcmToken = techUser?.user_notification_token || techUser?.live_fcm_token;
+              logPreferred(`Step 7 — tech=${techUser?.user_name} fcmToken=${fcmToken ? fcmToken.slice(0,20)+'…' : 'MISSING'} messaging=${!!messaging}`);
+              if (fcmToken && messaging) {
+                // "Ref No. 183114" once the lab has numbered it, else the Admin No.
+                const label = (await refLabel(bookingId)) || `Admin No. ${bookingRef}`;
+                await messaging.send({
+                  token: fcmToken,
+                  notification: {
+                    title: 'New Booking Request 🏥',
+                    body:  `A customer has requested you for booking ${label}. Please check your app.`,
+                  },
+                  data: { bookingId: String(bookingId), type: 'preferred_assignment', refLabel: label },
+                });
+                logPreferred(`Step 8 — FCM sent ✅`);
+                blog(`📲 FCM sent to preferred technician — technician_id=${techId} booking_id=${bookingId}`);
+              } else {
+                logPreferred(`Step 8 — FCM skipped (no token or messaging not init)`);
+              }
+            } catch (fcmErr) {
+              logPreferred(`FCM error — ${fcmErr.message}`);
+              blog(`⚠️  FCM to preferred technician failed — ${fcmErr.message}`);
+              if (fcmErr.code === 'messaging/registration-token-not-registered') {
+                await db.execute(
+                  `UPDATE ip_users u JOIN ip_technicians t ON t.user_id = u.user_id
+                   SET u.user_notification_token = NULL
+                   WHERE t.technician_id = ?`,
+                  [techId]
+                ).catch(() => {});
+                logPreferred(`Step 8b — stale FCM token cleared for technician_id=${techId}`);
+              }
+            }
+          })();
+        } else {
+          logPreferred(`Step 2b — invalid techId, skipping`);
+        }
+      } catch (assignErr) {
+        logPreferred(`Assignment error — ${assignErr.message}\n${assignErr.stack}`);
+        blog(`⚠️  Preferred technician assign failed — ${assignErr.message}`);
+      }
+    } else {
+      logPreferred(`Skipped — preferredTechnicianId=${preferredTechnicianId} bookingType=${bookingType}`);
+    }
+
     // Sync all bookings to client server regardless of payment status (fire-and-forget)
     syncBookingToClient(bookingId, {
       mobile: req.user.mobile,
@@ -386,10 +476,11 @@ exports.createBooking = async (req, res) => {
     }).catch(err => console.error('[clientSync] unhandled:', err.message));
 
     res.status(201).json({
-      success:     true,
+      success:          true,
       bookingId,
       bookingRef,
-      isScheduled: bookingStatus === 'scheduled',
+      isScheduled:      bookingStatus === 'scheduled',
+      preferredAssigned,
       bookingItems: bookingItemsInserted.map(i => ({
         bookingItemId: i.bookingItemId,
         productId:     i.productId,
@@ -478,6 +569,8 @@ exports.getMyBookings = async (req, res) => {
          b.additional_charge_amount,
          b.additional_charge_reason,
          b.discount_amount,
+         b.technician_discount_amount,
+         b.technician_discount_reason,
          b.refund_amount,
          b.refund_status,
          (SELECT COALESCE(SUM(pt.amount_paid), 0)
@@ -720,7 +813,7 @@ exports.cancelBooking = async (req, res) => {
     // Fixed rule (not a setting): once the technician is on the way, the
     // customer can't cancel.
     if (CANCEL_BLOCKED_FROM_EN_ROUTE.includes(booking.status)) {
-      return res.status(400).json({ success: false, code: 'TECHNICIAN_ON_THE_WAY', message: 'Your technician is already on the way, so this booking can\'t be cancelled now.' });
+      return res.status(400).json({ success: false, code: 'TECHNICIAN_ON_THE_WAY', message: 'Your phlebotomist is already on the way, so this booking can\'t be cancelled now.' });
     }
 
     if (!allowedBookingStatuses.includes(booking.status)) {
@@ -757,7 +850,7 @@ exports.cancelBooking = async (req, res) => {
       );
       tc = row ?? null;
       if (tc && CANCEL_BLOCKED_FROM_EN_ROUTE.includes(tc.collection_status)) {
-        return res.status(400).json({ success: false, code: 'TECHNICIAN_ON_THE_WAY', message: 'Your technician is already on the way, so this booking can\'t be cancelled now.' });
+        return res.status(400).json({ success: false, code: 'TECHNICIAN_ON_THE_WAY', message: 'Your phlebotomist is already on the way, so this booking can\'t be cancelled now.' });
       }
       if (tc && !allowedCollectionStatuses.includes(tc.collection_status)) {
         return res.status(400).json({ success: false, message: 'Cannot cancel — sample collection has already started' });
@@ -1024,7 +1117,7 @@ exports.cancelBooking = async (req, res) => {
             token: fcmToken,
             notification: {
               title: 'Booking Cancelled ❌',
-              body:  `Booking ${booking.reference_no ?? booking.booking_ref} has been cancelled by the customer. Do not travel to the location.`,
+              body:  `Booking ${refLabelOf(booking) ?? ''} has been cancelled by the customer. Do not travel to the location.`,
             },
             data: {
               type:        'booking_cancelled',
@@ -1846,6 +1939,7 @@ exports.getLinkedPatients = async (req, res) => {
               NULL AS booking_ref, NULL AS reference_no, NULL AS booking_id,
               NULL AS total_amount, NULL AS amount_due, NULL AS payment_status,
               NULL AS additional_charge_amount, NULL AS additional_charge_reason,
+              NULL AS technician_discount_amount, NULL AS technician_discount_reason,
               NULL AS doctor_name, NULL AS source_channel
        FROM ip_patient_bookings pb
        JOIN ip_patients p ON p.patient_id = pb.patient_id
@@ -1860,6 +1954,7 @@ exports.getLinkedPatients = async (req, res) => {
               b2.booking_ref, b2.reference_no, b2.booking_id,
               b2.total_amount, b2.amount_due, b2.payment_status,
               b2.additional_charge_amount, b2.additional_charge_reason,
+              b2.technician_discount_amount, b2.technician_discount_reason,
               b2.referring_doctor AS doctor_name, b2.source_channel
        FROM ip_bookings b1
        JOIN ip_bookings b2 ON b2.visit_group_id = b1.visit_group_id
@@ -1955,6 +2050,47 @@ exports.releaseResult = async (req, res) => {
   }
 };
 
+// Admin assigned (or moved) a booking: push to the technician who has it now,
+// and — when it was moved — to the one who had it.
+//
+// The new technician's push uses type 'preferred_assignment', which the
+// technician app already handles (heads-up "Booking Assigned", no Accept /
+// Decline, refreshes the active bookings list) — so it works on the current
+// app build. source: 'admin' lets a newer app word it "Assigned by admin".
+async function _notifyAdminAssignment(bookingId, technicianId, previousTechId) {
+  const { sendToTechnician } = require('../services/technicianPush');
+  const [[b]] = await db.execute(
+    `SELECT b.reference_no, b.booking_ref, b.city, p.patient_name,
+            TIME_FORMAT(av.slot_time, '%h:%i %p') AS slot_time
+     FROM ip_bookings b
+     LEFT JOIN ip_patients p          ON p.patient_id = b.patient_id
+     LEFT JOIN ip_available_slots av  ON av.available_slot_id = b.available_slot_id
+     WHERE b.booking_id = ? LIMIT 1`,
+    [bookingId]
+  );
+  const ref = refLabelOf(b);   // "Ref No. 183114" / "Admin No. …"
+  // "RAJA · 11:00 AM · Coimbatore" — whatever is known.
+  const time = b?.slot_time ? String(b.slot_time).replace(/^0/, '') : null;
+  const details = [b?.patient_name, time, b?.city].filter(Boolean).join(' · ');
+
+  const sent = await sendToTechnician(technicianId, {
+    title: 'Booking Assigned by Admin 📋',
+    body:  `You have been assigned booking${ref ? ` ${ref}` : ''}${details ? ` — ${details}` : ''}. ` +
+           'Open the app to start the journey.',
+    data:  { type: 'preferred_assignment', source: 'admin', bookingId, refLabel: ref ?? '' },
+  });
+  blog(`📲 [ADMIN ASSIGN] booking_id=${bookingId} push to technician ${technicianId} — ${sent.sent ? 'sent' : `skipped (${sent.reason})`}`);
+
+  if (previousTechId) {
+    const old = await sendToTechnician(previousTechId, {
+      title: 'Booking Unassigned',
+      body:  `You are no longer assigned to booking${ref ? ` ${ref}` : ''} (reassigned by admin).`,
+      data:  { type: 'booking_unassigned', booking_id: bookingId },
+    });
+    blog(`📲 [ADMIN ASSIGN] booking_id=${bookingId} unassign push to technician ${previousTechId} — ${old.sent ? 'sent' : `skipped (${old.reason})`}`);
+  }
+}
+
 // ── PUT /api/bookings/:bookingId/admin-status ─────────────────────────────────
 // Admin override for the full booking status lifecycle.
 // Updates ip_bookings, ip_technician_collection, AND ip_booking_requests
@@ -2022,13 +2158,37 @@ exports.updateAdminStatus = async (req, res) => {
 
     // ── 2. Update / create ip_technician_collection ───────────────────────
     const collectionStatus = COLLECTION_STATUS_MAP[status];
+    // Admin moved the booking from one technician to another (told below).
+    let previousTechId = null;
     if (collectionStatus) {
       const [[existing]] = await db.execute(
         `SELECT tc.technician_id FROM ip_technician_collection tc WHERE tc.booking_id = ? LIMIT 1`,
         [bookingId]
       );
 
-      if (existing) {
+      const reassigning = existing && status === 'technician_assigned' && technicianId
+        && Number(technicianId) !== Number(existing.technician_id);
+
+      if (reassigning) {
+        // A different technician chosen: the booking moves to them.
+        const [[techRow]] = await db.execute(
+          `SELECT u.user_name FROM ip_technicians t
+           JOIN ip_users u ON u.user_id = t.user_id
+           WHERE t.technician_id = ? LIMIT 1`,
+          [technicianId]
+        );
+        await db.execute(
+          `UPDATE ip_technician_collection
+           SET technician_id = ?, technician_name = ?, collection_status = ?,
+               assigned_at = NOW(), updated_at = NOW()
+           WHERE booking_id = ?`,
+          [technicianId, techRow?.user_name ?? null, collectionStatus, bookingId]
+        );
+        previousTechId = existing.technician_id;
+        // The old technician is free for other jobs again.
+        freeTechnician(previousTechId, Number(bookingId));
+        blog(`🔁 [ADMIN ASSIGN] booking_id=${bookingId} reassigned technician ${previousTechId} → ${technicianId}`);
+      } else if (existing) {
         // Row already exists — just update the status
         await db.execute(
           `UPDATE ip_technician_collection
@@ -2147,10 +2307,15 @@ exports.updateAdminStatus = async (req, res) => {
         // technician had been assigned at all.
         sendToBookingOwner(
           bookingId,
-          'Technician Assigned 🧑‍⚕️',
-          `${techName || 'Your technician'} has been assigned to your booking. They will be on their way soon.`,
+          'Phlebotomist Assigned 🧑‍⚕️',
+          `${techName || 'Your phlebotomist'} has been assigned to your booking. They will be on their way soon.`,
           { type: 'technician_assigned', booking_id: String(bookingId) }
         );
+
+        // Tell the technician too (and the one it was taken from).
+        // Fire-and-forget — the assignment is already saved.
+        _notifyAdminAssignment(Number(bookingId), assignedTechId, previousTechId)
+          .catch((e) => blog(`⚠️  [ADMIN ASSIGN] booking_id=${bookingId} technician push failed — ${e.message}`));
       }
     } else if (status === 'cancelled') {
       await db.execute(
@@ -2219,7 +2384,7 @@ exports.updateBookingItems = async (req, res) => {
     }
     if (booking.collection_status && blockedStatuses.includes(booking.collection_status)) {
       await conn.rollback();
-      return res.status(400).json({ success: false, message: 'Technician is already on the way — booking cannot be edited' });
+      return res.status(400).json({ success: false, message: 'Phlebotomist is already on the way — booking cannot be edited' });
     }
 
     const prices = await checkItemPrices(conn, items);
@@ -2341,7 +2506,7 @@ exports.selfEditItems = async (req, res) => {
     ];
     if (blockedCollectionStatuses.includes(booking.collection_status)) {
       await conn.rollback();
-      return res.status(400).json({ success: false, message: 'Cannot edit — technician is already on the way' });
+      return res.status(400).json({ success: false, message: 'Cannot edit — phlebotomist is already on the way' });
     }
     if (blockedBookingStatuses.includes(booking.status)) {
       await conn.rollback();
@@ -2902,7 +3067,7 @@ exports.dispatchBooking = async (req, res) => {
       return res.status(409).json({
         success: false,
         code: 'ALREADY_ASSIGNED',
-        message: 'A technician is already assigned to this booking — dispatch not needed',
+        message: 'A phlebotomist is already assigned to this booking — dispatch not needed',
       });
     }
 
@@ -3186,7 +3351,7 @@ exports.rescheduleBooking = async (req, res) => {
   try {
     // ── Load booking ──────────────────────────────────────────────────────────
     const [[booking]] = await db.execute(
-      `SELECT b.booking_id, b.booking_ref, b.status, b.booking_type,
+      `SELECT b.booking_id, b.booking_ref, b.reference_no, b.status, b.booking_type,
               b.available_slot_id AS old_slot_id, b.booking_date AS old_date,
               b.reschedule_count, b.visit_group_id
        FROM ip_bookings b
@@ -3402,7 +3567,7 @@ exports.rescheduleBooking = async (req, res) => {
         allIds,
         technicianId: tcRow.technician_id,
         notifyTitle:  'Booking Rescheduled',
-        notifyBody:   `Booking ${booking.booking_ref} was rescheduled by the customer to ${collectionDate} at ${newSlot.slot_label}. You are no longer assigned — it will be re-dispatched.`,
+        notifyBody:   `Booking ${refLabelOf(booking) ?? ''} was rescheduled by the customer to ${collectionDate} at ${newSlot.slot_label}. You are no longer assigned — it will be re-dispatched.`,
         notifyType:   'booking_unassigned',
       });
     }

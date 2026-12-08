@@ -22,23 +22,23 @@ void main() {
     testWidgets('defaults to Customer role', (tester) async {
       await tester.pumpWidget(wrap());
       expect(find.text('Enter mobile number'), findsOneWidget);
-      expect(find.text('Technician login'), findsNothing);
+      expect(find.text('Phlebotomist login'), findsNothing);
     });
 
-    // TC-LOGIN-01 — tapping the Technician card switches the active role,
-    // reflected in both the screen title and subtitle copy.
-    testWidgets('tapping Technician switches the active role', (tester) async {
+    // TC-LOGIN-01 — tapping the Phlebotomist (technician role) card switches
+    // the active role, reflected in both the screen title and subtitle copy.
+    testWidgets('tapping Phlebotomist switches the active role', (tester) async {
       await tester.pumpWidget(wrap());
-      await tester.tap(find.text('Technician'));
+      await tester.tap(find.text('Phlebotomist'));
       await tester.pump();
 
-      expect(find.text('Technician login'), findsOneWidget);
-      expect(find.text('Enter your registered technician mobile number'), findsOneWidget);
+      expect(find.text('Phlebotomist login'), findsOneWidget);
+      expect(find.text('Enter your registered phlebotomist mobile number'), findsOneWidget);
     });
 
     testWidgets('tapping back to Customer restores the customer copy', (tester) async {
       await tester.pumpWidget(wrap());
-      await tester.tap(find.text('Technician'));
+      await tester.tap(find.text('Phlebotomist'));
       await tester.pump();
       await tester.tap(find.text('Customer'));
       await tester.pump();

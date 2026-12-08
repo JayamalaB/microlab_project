@@ -21,6 +21,7 @@ import 'saved_addresses_screen.dart';
 import 'package:microlab/widgets/skeleton_loader.dart';
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
+import 'package:microlab/widgets/customer/home_banner_slider.dart';
 
 
 // ─── Screen ───────────────────────────────────────────────────────────────────
@@ -58,6 +59,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
   // Home "Your Recent Bookings": the latest booking of anyone on the account.
   Map<String, dynamic>? _recentBooking;
   bool _loadingRecent = true;
+  // Bumped on pull-to-refresh so the home banner reloads.
+  int _bannerTick = 0;
 
   @override
   void initState() {
@@ -634,45 +637,56 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                                   ),
                                 ),
                                 const SizedBox(width: 12),
-                                // Call MicroLab — phone icon in a circle.
-                                Material(
-                                  color: Colors.white.withValues(alpha: 0.16),
-                                  shape: CircleBorder(
-                                      side: BorderSide(color: Colors.white.withValues(alpha: 0.35))),
-                                  child: InkWell(
-                                    customBorder: const CircleBorder(),
-                                    onTap: () async {
+                                // 3-dot menu: Call, Chat, Logout
+                                PopupMenuButton<String>(
+                                  onSelected: (v) async {
+                                    if (v == 'call') {
                                       final uri = Uri(scheme: 'tel', path: '18004251316');
                                       if (await canLaunchUrl(uri)) launchUrl(uri);
-                                    },
-                                    child: const Tooltip(
-                                      message: 'Call us',
-                                      child: SizedBox(
-                                        width: 44,
-                                        height: 44,
-                                        child: Icon(Icons.phone_rounded, color: Colors.white, size: 22),
-                                      ),
+                                    } else if (v == 'chat') {
+                                      _openSupportChatbot();
+                                    } else if (v == 'logout') {
+                                      _confirmLogout(context);
+                                    }
+                                  },
+                                  color: Colors.white,
+                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                  child: Container(
+                                    width: 36,
+                                    height: 36,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white.withValues(alpha: 0.16),
+                                      shape: BoxShape.circle,
+                                      border: Border.all(color: Colors.white.withValues(alpha: 0.35)),
                                     ),
+                                    child: const Icon(Icons.more_vert_rounded, color: Colors.white, size: 18),
                                   ),
-                                ),
-                                const SizedBox(width: 8),
-                                // Logout
-                                Material(
-                                  color: Colors.white.withValues(alpha: 0.16),
-                                  shape: CircleBorder(
-                                      side: BorderSide(color: Colors.white.withValues(alpha: 0.35))),
-                                  child: InkWell(
-                                    customBorder: const CircleBorder(),
-                                    onTap: () => _confirmLogout(context),
-                                    child: const Tooltip(
-                                      message: 'Logout',
-                                      child: SizedBox(
-                                        width: 44,
-                                        height: 44,
-                                        child: Icon(Icons.logout_rounded, color: Colors.white, size: 22),
-                                      ),
+                                  itemBuilder: (_) => [
+                                    const PopupMenuItem(
+                                      value: 'call',
+                                      child: Row(children: [
+                                        Icon(Icons.phone_rounded, size: 18, color: AppColors.brandGreen),
+                                        SizedBox(width: 10),
+                                        Text('Call Us'),
+                                      ]),
                                     ),
-                                  ),
+                                    const PopupMenuItem(
+                                      value: 'chat',
+                                      child: Row(children: [
+                                        Icon(Icons.chat_bubble_rounded, size: 18, color: AppColors.brandGreen),
+                                        SizedBox(width: 10),
+                                        Text('Chat with Us'),
+                                      ]),
+                                    ),
+                                    const PopupMenuItem(
+                                      value: 'logout',
+                                      child: Row(children: [
+                                        Icon(Icons.logout_rounded, size: 18, color: Colors.red),
+                                        SizedBox(width: 10),
+                                        Text('Logout', style: TextStyle(color: Colors.red)),
+                                      ]),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
@@ -750,13 +764,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               ),
             ],
           ),
-          // Chatbot FAB — patientId is the logged-in customer's own self profile;
-          // null (not loaded yet / no self record) falls back to the inline login form.
-          Positioned(
-            right: 16,
-            bottom: 110,
-            child: SupportChatbotButton(patientId: _selfPatientId),
-          ),
         ],
       ),
       bottomNavigationBar: DecoratedBox(
@@ -813,15 +820,48 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
   Widget _homeBody() {
     return RefreshIndicator(
       color: AppColors.brandGreen,
-      onRefresh: () => Future.wait([_loadPatients(), _loadRecentBooking()]),
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.lg, CxSpace.gutter, 120),
-        children: [
+      onRefresh: () {
+        setState(() => _bannerTick++);   // home banners reload too
+        return Future.wait([_loadPatients(), _loadRecentBooking()]);
+      },
+      // Sections (with the side margin) → banners (edge to edge, so the side
+      // banners peek in) → the rest of the screen, with the chat button in
+      // the middle of it. On a short screen the chat simply follows the
+      // banners and the page scrolls — it never sits over anything.
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        slivers: [
+          SliverPadding(
+            // Compact spacing so the whole Home fits one screen on most phones.
+            padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.sm, CxSpace.gutter, 0),
+            sliver: SliverList(delegate: SliverChildListDelegate(_homeSections())),
+          ),
+          // Admin's home banners (ip_app_sliders, placement = home) —
+          // auto-sliding peek carousel; hidden when there are none.
+          SliverToBoxAdapter(child: HomeBannerSlider(reloadTick: _bannerTick)),
+          SliverFillRemaining(
+            hasScrollBody: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, CxSpace.md),
+              child: Column(children: [
+                const Spacer(),
+                Align(alignment: Alignment.centerRight, child: _ChatWithUsButton(onTap: _openSupportChatbot)),
+                const Spacer(),
+              ]),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  // Search, Recent Bookings and Quick Actions.
+  List<Widget> _homeSections() => [
           // Search bar — tapping opens the booking / test-search flow
           GestureDetector(
             onTap: _startBooking,
             child: Container(
-              height: 52,
+              height: 46,
               decoration: BoxDecoration(
                 color: Colors.white,
                 borderRadius: BorderRadius.circular(14),
@@ -847,7 +887,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               ]),
             ),
           ),
-          const SizedBox(height: CxSpace.xxl),
+          const SizedBox(height: 14),
 
           // Your Recent Bookings — latest booking of anyone on the account
           Row(children: [
@@ -859,7 +899,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               style: TextButton.styleFrom(
                 foregroundColor: CxColors.brand,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
-                minimumSize: const Size(48, 40),
+                minimumSize: const Size(48, 32),
+                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
               ),
               child: const Row(mainAxisSize: MainAxisSize.min, children: [
                 Text('View All',
@@ -868,18 +909,18 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               ]),
             ),
           ]),
-          const SizedBox(height: CxSpace.sm),
+          const SizedBox(height: 6),
           _recentBookingCard(),
-          const SizedBox(height: CxSpace.xxl),
+          const SizedBox(height: 14),
 
           // Quick Actions — 2×2 grid
           const Text('Quick Actions', style: CxText.sectionTitle),
-          const SizedBox(height: CxSpace.md),
+          const SizedBox(height: CxSpace.sm),
           Row(children: [
             _QuickAction(
               icon: Icons.home_outlined,
               label: 'Home Collection',
-              subtitle: 'Technician visits you',
+              subtitle: 'Phlebotomist visits you',
               color: AppColors.brandGreen,
               onTap: () => _startBooking(mode: 'Home Collection'),
             ),
@@ -892,7 +933,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               onTap: () => _startBooking(mode: 'Lab Test'),
             ),
           ]),
-          const SizedBox(height: 10),
+          const SizedBox(height: CxSpace.sm),
           Row(children: [
             _QuickAction(
               icon: Icons.upload_file_rounded,
@@ -910,41 +951,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               onTap: _openNearestBranch,
             ),
           ]),
-          const SizedBox(height: CxSpace.xxl),
-
-          // Trusted Diagnostics — feature strip
-          Container(
-            padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 14),
-            decoration: BoxDecoration(
-              color: AppColors.brandGreenSurface,
-              borderRadius: CxRadius.lgAll,
-              border: Border.all(color: AppColors.brandGreenLight),
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Row(children: [
-                  Icon(Icons.verified_user_rounded, color: AppColors.brandGreen, size: 20),
-                  SizedBox(width: 8),
-                  Text('Trusted Diagnostics', style: CxText.cardTitle),
-                ]),
-                const SizedBox(height: 14),
-                Row(children: [
-                  const _FeatureBadge(icon: Icons.biotech_outlined,  label: '1000+\nTests'),
-                  const SizedBox(width: 10),
-                  const _FeatureBadge(icon: Icons.verified_outlined, label: 'Certified\nLabs'),
-                  const SizedBox(width: 10),
-                  const _FeatureBadge(icon: Icons.home_outlined,     label: 'Home\nCollection'),
-                  const SizedBox(width: 10),
-                  const _FeatureBadge(icon: Icons.flash_on_rounded,  label: 'Fast\nReports'),
-                ]),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+        ];
 
   // Latest booking (getMyBookings is newest first). Tap → Bookings tab.
   Widget _recentBookingCard() {
@@ -1050,9 +1057,9 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
         'pending'               => 'Pending',
         'scheduled'             => 'Scheduled',
         'confirmed'             => 'Confirmed',
-        'assigned'              => 'Technician Allocated',
-        'en_route'              => 'Technician On the Way',
-        'arrived'               => 'Technician Arrived',
+        'assigned'              => 'Phlebotomist Allocated',
+        'en_route'              => 'Phlebotomist On the Way',
+        'arrived'               => 'Phlebotomist Arrived',
         'collection_started'    => 'Collection In Progress',
         'sample_collected'      => 'Sample Collected',
         'collected'             => 'Sample Collected', // older value
@@ -1093,10 +1100,49 @@ class _HomeCard extends StatelessWidget {
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: const EdgeInsets.all(CxSpace.lg),
+            padding: const EdgeInsets.all(CxSpace.md),
             child: child,
           ),
         ),
+        ),
+      );
+}
+
+/// "Chat with us": green circle with the chat icon, the label under it.
+class _ChatWithUsButton extends StatelessWidget {
+  final VoidCallback onTap;
+  const _ChatWithUsButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        label: 'Chat with us',
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: CxRadius.mdAll,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Container(
+                width: 48,
+                height: 48,
+                decoration: BoxDecoration(
+                  color: AppColors.brandGreen,
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                        color: AppColors.brandGreen.withValues(alpha: 0.30),
+                        blurRadius: 10,
+                        offset: const Offset(0, 3)),
+                  ],
+                ),
+                child: const Icon(Icons.chat_bubble_outline_rounded, color: Colors.white, size: 22),
+              ),
+              const SizedBox(height: 4),
+              const Text('Chat with us',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
+            ]),
+          ),
         ),
       );
 }
@@ -1127,14 +1173,14 @@ class _QuickAction extends StatelessWidget {
           child: InkWell(
             onTap: onTap,
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+              padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 10),
               child: Row(children: [
                 Container(
-                  width: 44, height: 44,
+                  width: 38, height: 38,
                   decoration: BoxDecoration(color: color.withValues(alpha: 0.1), borderRadius: CxRadius.mdAll),
-                  child: Icon(icon, color: color, size: 24),
+                  child: Icon(icon, color: color, size: 22),
                 ),
-                const SizedBox(width: 12),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Text(label,
@@ -1153,32 +1199,6 @@ class _QuickAction extends StatelessWidget {
               ]),
             ),
           ),
-        ),
-      );
-}
-
-class _FeatureBadge extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  const _FeatureBadge({required this.icon, required this.label});
-
-  @override
-  Widget build(BuildContext context) => Expanded(
-        child: Container(
-          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: CxRadius.mdAll,
-            border: Border.all(color: AppColors.brandGreenLight),
-          ),
-          child: Column(children: [
-            Icon(icon, color: AppColors.brandGreen, size: 20),
-            const SizedBox(height: 5),
-            Text(label,
-                textAlign: TextAlign.center,
-                maxLines: 2,
-                style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
-          ]),
         ),
       );
 }

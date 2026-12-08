@@ -43,6 +43,10 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
   final ImagePicker _picker = ImagePicker();
 
   bool get _isEditing => widget.existingMember != null;
+  // The account's own profile: its mobile is the login number and it stays
+  // "Self" — both read-only here (the server keeps them too).
+  bool get _isSelf =>
+      _isEditing && (widget.existingMember!.relation ?? '').toLowerCase() == 'self';
   bool get _hasPhoto => _imageBytes != null || _existingBytes != null || _existingPhotoUrl != null;
 
   final List<String> _genders = ['Male', 'Female', 'Other'];
@@ -409,6 +413,7 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                 controller: _mobileController,
                 hint: '10-digit mobile number',
                 icon: Icons.phone_outlined,
+                enabled: !_isSelf,
                 keyboardType: TextInputType.phone,
                 maxLength: 10,
                 inputFormatters: [FilteringTextInputFormatter.digitsOnly],
@@ -480,7 +485,8 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                           dropdownColor: AppColors.white,
                           borderRadius: BorderRadius.circular(12),
                           items: _relations.map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
-                          onChanged: (v) => setState(() => _relation = v),
+                          // Self profile: relation stays "Self" (null = read-only).
+                          onChanged: _isSelf ? null : (v) => setState(() => _relation = v),
                         ),
                       ],
                     ),
@@ -907,8 +913,10 @@ class _AppTextField extends StatelessWidget {
   final String? Function(String?)? validator;
   final String? prefix;
   final void Function(String)? onChanged;
+  final bool enabled;
 
   const _AppTextField({
+    this.enabled = true,
     required this.controller,
     required this.hint,
     required this.icon,
@@ -925,6 +933,7 @@ class _AppTextField extends StatelessWidget {
   @override
   Widget build(BuildContext context) => TextFormField(
         controller: controller,
+        enabled: enabled,
         keyboardType: keyboardType,
         maxLength: maxLength,
         maxLines: maxLines,

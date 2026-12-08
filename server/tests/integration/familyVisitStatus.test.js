@@ -4,7 +4,7 @@
 // visit as one job.
 jest.mock('../../config/db');
 jest.mock('../../config/firebase', () => ({ messaging: null }));
-jest.mock('../../services/customerPush', () => ({ sendToBookingOwner: jest.fn() }));
+jest.mock('../../services/customerPush', () => ({ ...jest.requireActual("../../services/customerPush"), sendToBookingOwner: jest.fn() }));
 jest.mock('../../services/clientSync', () => ({ syncVisitCompletionToClient: jest.fn() }));
 jest.mock('../../utils/dbLogger');
 const db = require('../../config/db');

@@ -23,7 +23,7 @@
 const db              = require('../config/db');
 const { branchCodeKey } = require('../services/branchCodes');
 const { messaging }   = require('../config/firebase');
-const { sendToBookingOwner } = require('../services/customerPush');
+const { sendToBookingOwner, refLabelOf } = require('../services/customerPush');
 const { syncVisitCompletionToClient } = require('../services/clientSync');
 const { moveBookingToSlot } = require('../services/slotChange');
 const { slotAtBranchSql, slotAtBranchParams } = require('../services/slotBranches');
@@ -97,6 +97,9 @@ async function sendFcmPush(fcmToken, bookingData) {
         slotLabel:       String(bookingData.slotLabel       ?? ''),
         appointmentTime: String(bookingData.appointmentTime ?? ''),
         notes:          String(bookingData.notes          ?? ''),
+        // Shown in the notification: Ref No. (lab), or Admin No. before sync.
+        referenceNo:    String(bookingData.referenceNo    ?? ''),
+        bookingRef:     String(bookingData.bookingRef     ?? ''),
         createdAt:      String(bookingData.createdAt      ?? new Date().toISOString()),
       },
       android: {
@@ -117,7 +120,9 @@ async function sendFcmPush(fcmToken, bookingData) {
           aps: {
             alert: {
               title: 'New Booking Request',
-              body:  `${bookingData.patientName || 'Patient'} · #${bookingData.bookingId ?? ''}`,
+              body:  [bookingData.patientName || 'Patient',
+                      refLabelOf({ reference_no: bookingData.referenceNo, booking_ref: bookingData.bookingRef })]
+                       .filter(Boolean).join(' · '),
             },
             sound: 'default',
             // Shows the Accept / Decline buttons the app registers for this
@@ -1760,12 +1765,14 @@ async function _runBookingRequest(io, socket, data = {}) {
        WHERE bi.booking_id = ? AND pr.document_required IN (1, '1', 'yes')
      ) AS doc_required,
      (SELECT b.notes        FROM ip_bookings b WHERE b.booking_id = ?) AS notes,
-     (SELECT b.reference_no FROM ip_bookings b WHERE b.booking_id = ?) AS reference_no`,
-    [bookingId, bookingId, bookingId]
+     (SELECT b.reference_no FROM ip_bookings b WHERE b.booking_id = ?) AS reference_no,
+     (SELECT b.booking_ref  FROM ip_bookings b WHERE b.booking_id = ?) AS booking_ref`,
+    [bookingId, bookingId, bookingId, bookingId]
   );
   const docRequired = !!docReqRow?.doc_required;
   const notes       = String(docReqRow?.notes ?? '').trim() || null;
   const referenceNo = docReqRow?.reference_no ?? null;
+  const bookingRef  = docReqRow?.booking_ref ?? null;   // Admin No. — push fallback
 
   // Build the full booking payload now — needed by both normal dispatch
   // and the slot-based fallback (which sends the complete data to the tech).
@@ -1778,6 +1785,7 @@ async function _runBookingRequest(io, socket, data = {}) {
     ...(appointmentTime != null && { appointmentTime }),
     ...(notes           != null && { notes }),
     ...(referenceNo     != null && { referenceNo }),
+    ...(bookingRef      != null && { bookingRef }),
     createdAt: new Date().toISOString(),
   };
 
@@ -2779,7 +2787,7 @@ module.exports = function bookingSocket(io, socket) {
 
     sendToBookingOwner(
       bookingId,
-      'Technician Assigned 🧑‍⚕️',
+      'Phlebotomist Assigned 🧑‍⚕️',
       `${actorName} has been assigned to your booking. They will be on their way soon.`,
       { type: 'technician_assigned', booking_id: String(bookingId) }
     );
@@ -2856,8 +2864,8 @@ module.exports = function bookingSocket(io, socket) {
     _notifyPatient(io, bookingId, 'technician_en_route', { bookingId });
     sendToBookingOwner(
       bookingId,
-      'Technician On the Way 🚴',
-      'Your technician is on the way to your location.',
+      'Phlebotomist On the Way 🚴',
+      'Your phlebotomist is on the way to your location.',
       { type: 'technician_en_route', booking_id: String(bookingId) }
     );
   });
@@ -2889,8 +2897,8 @@ module.exports = function bookingSocket(io, socket) {
     serviceCharge.applyOnArrival(bookingId).then(r => _logServiceCharge(bookingId, r));
     sendToBookingOwner(
       bookingId,
-      'Technician Arrived 📍',
-      'Your technician has arrived at your location.',
+      'Phlebotomist Arrived 📍',
+      'Your phlebotomist has arrived at your location.',
       { type: 'technician_arrived', booking_id: String(bookingId) }
     );
   });

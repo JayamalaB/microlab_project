@@ -147,7 +147,9 @@ class ProfileScreen extends StatelessWidget {
                       ],
                     ),
                   ),
-                  if (self != null && !self.isReadOnly)
+                  // Always editable — an edit to a profile that came from the
+                  // lab system is sent back to it (server: patient_update).
+                  if (self != null)
                     _EditButton(onTap: () => onEditMember(self)),
                 ],
               ),
@@ -544,7 +546,11 @@ class _FamilyMembersScreenState extends State<FamilyMembersScreen> {
                 separatorBuilder: (_, __) => const SizedBox(height: 10),
                 itemBuilder: (_, i) => _FamilyMemberCard(
                   member: patients[i],
-                  onEdit: patients[i].isReadOnly ? null : () => _edit(patients[i]),
+                  // Edit: every member — edits to members from the lab system
+                  // are sent back to it (server: patient_update).
+                  onEdit: () => _edit(patients[i]),
+                  // Delete: only members added in this app — the lab system
+                  // can't be told about a delete, so its members stay.
                   onRemove: patients[i].isReadOnly ? null : () => _remove(patients[i]),
                 ),
               ),

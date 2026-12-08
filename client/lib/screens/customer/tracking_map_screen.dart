@@ -169,7 +169,7 @@ class _TrackingMapScreenState extends State<TrackingMapScreen> {
               children: [
                 Icon(Icons.location_on_rounded, color: Colors.white, size: 18),
                 SizedBox(width: 8),
-                Text('Technician has arrived!',
+                Text('Phlebotomist has arrived!',
                     style: TextStyle(fontWeight: FontWeight.w600)),
               ],
             ),
@@ -712,7 +712,7 @@ class _TrackingMapScreenState extends State<TrackingMapScreen> {
                     const SizedBox(width: 10),
                     _CircleButton(
                       icon: Icons.my_location_rounded,
-                      tooltip: 'Follow technician',
+                      tooltip: 'Follow phlebotomist',
                       highlighted: !_followTech && _techLocation != null,
                       onTap: () {
                         if (_techLocation == null) return;
@@ -752,7 +752,7 @@ class _TrackingMapScreenState extends State<TrackingMapScreen> {
                           color: Colors.white, size: 20),
                       const SizedBox(width: 10),
                       const Expanded(
-                        child: Text('Technician is on the way!',
+                        child: Text('Phlebotomist is on the way!',
                             style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 14,
@@ -804,7 +804,7 @@ class _TrackingMapScreenState extends State<TrackingMapScreen> {
                           color: Colors.white, size: 20),
                       SizedBox(width: 10),
                       Expanded(
-                        child: Text('Technician has arrived!',
+                        child: Text('Phlebotomist has arrived!',
                             style: TextStyle(
                                 color: Colors.white,
                                 fontSize: 14,
@@ -922,7 +922,7 @@ class _TrackingMapScreenState extends State<TrackingMapScreen> {
                                         ? 'En Route — On the way to you'
                                         : _liveActive
                                             ? 'On the way to you'
-                                            : 'Locating technician…',
+                                            : 'Locating phlebotomist…',
                                 style: TextStyle(
                                   fontSize: 13,
                                   color: _arrived
@@ -1008,7 +1008,7 @@ class _TrackingMapScreenState extends State<TrackingMapScreen> {
                       const SizedBox(height: 14),
                       const Row(
                         children: [
-                          Text('Technician',
+                          Text('Phlebotomist',
                               style: TextStyle(
                                   fontSize: 12,
                                   color: AppColors.textSecondary,
@@ -1033,7 +1033,7 @@ class _TrackingMapScreenState extends State<TrackingMapScreen> {
                                 backgroundColor: CxColors.border,
                                 valueColor: const AlwaysStoppedAnimation<Color>(
                                     CxColors.info),
-                                semanticsLabel: 'Technician journey progress',
+                                semanticsLabel: 'Phlebotomist journey progress',
                               ),
                             ),
                           ),

@@ -238,7 +238,7 @@ describe('POST /api/auth/send-otp', () => {
         .send({ mobile: '9000000001', role: 'customer' });
 
       expect(res.status).toBe(403);
-      expect(res.body.message).toMatch(/technician account/i);
+      expect(res.body.message).toMatch(/phlebotomist account/i);
     } finally {
       sessions._resetForTests();
     }

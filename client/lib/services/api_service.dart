@@ -216,7 +216,14 @@ class ApiService {
     if (body['success'] != true) {
       throw Exception(body['message'] ?? 'Could not load tests');
     }
-    final items = (body['data'] as List)
+    final rawList = body['data'] as List;
+    if (rawList.isNotEmpty) {
+      final first = rawList.first as Map<String, dynamic>;
+      debugPrint('[API] test sample — name: ${first['name']}, test_code: ${first['test_code']}, report_sts: ${first['report_sts']}');
+    } else {
+      debugPrint('[API] getPackagesPage returned empty list');
+    }
+    final items = rawList
         .map((p) => TestModel.fromJson(p as Map<String, dynamic>))
         .toList();
     return (
@@ -906,6 +913,52 @@ class ApiService {
     }
   }
 
+  // Gives (or replaces) the visit's discount: ₹ amount + reason. A family
+  // visit's discount is split across the members by the server.
+  static Future<Map<String, dynamic>> applyDiscount({
+    required int bookingId,
+    required double amount,
+    required String reason,
+  }) async {
+    final token = await getToken();
+    if (token == null) return {'success': false, 'message': 'Not logged in'};
+    try {
+      final res = await _client.post(
+        Uri.parse('$baseUrl/api/technicians/bookings/$bookingId/discount'),
+        headers: {
+          'Authorization': 'Bearer $token',
+          'Content-Type': 'application/json',
+        },
+        body: jsonEncode({'amount': amount, 'reason': reason}),
+      ).timeout(const Duration(seconds: 15));
+      if (!res.body.trimLeft().startsWith('{')) {
+        return {'success': false, 'message': 'Discount isn\'t available on the server yet. Please try again later.'};
+      }
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('[applyDiscount] ERROR: $e');
+      return {'success': false, 'message': 'Network error'};
+    }
+  }
+
+  static Future<Map<String, dynamic>> removeDiscount(int bookingId) async {
+    final token = await getToken();
+    if (token == null) return {'success': false, 'message': 'Not logged in'};
+    try {
+      final res = await _client.delete(
+        Uri.parse('$baseUrl/api/technicians/bookings/$bookingId/discount'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 15));
+      if (!res.body.trimLeft().startsWith('{')) {
+        return {'success': false, 'message': 'Discount isn\'t available on the server yet. Please try again later.'};
+      }
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('[removeDiscount] ERROR: $e');
+      return {'success': false, 'message': 'Network error'};
+    }
+  }
+
   // Technician hands off an already-accepted job before starting travel — the
   // booking is released and re-dispatched to another technician, not cancelled
   // for the patient. Server only allows this while the job is still 'assigned'.
@@ -1057,6 +1110,8 @@ class ApiService {
           'items_total':    b['items_total'],
           'additional_charge_amount': b['additional_charge_amount'],
           'additional_charge_reason': b['additional_charge_reason'],
+          'technician_discount_amount': b['technician_discount_amount'],
+          'technician_discount_reason': b['technician_discount_reason'],
         };
       }
     } catch (e) {
@@ -1099,6 +1154,8 @@ class ApiService {
             'category':     m['category']?.toString() ?? 'General',
             'price':        (m['final_price'] as num?)?.toStringAsFixed(0) ?? '0',
             'docRequired':  m['doc_req']?.toString() ?? 'no',
+            'package_type': m['package_type']?.toString() ?? '',
+            'test_code':    m['test_code']?.toString() ?? '',
           };
         }).toList();
       }
@@ -1723,6 +1780,28 @@ class ApiService {
 
   // ─── Saved Addresses ────────────────────────────────────────────────────────
 
+  /// Image slides from the admin panel (ip_app_sliders) for [placement]
+  /// ('login' / 'home'). Public — works before login. Each slide's
+  /// `image_url` comes back as a full address. Empty on any problem, so the
+  /// screen keeps its built-in slides.
+  static Future<List<Map<String, dynamic>>> getSliders(String placement) async {
+    try {
+      final res = await http
+          .get(Uri.parse('$baseUrl/api/sliders?placement=$placement'))
+          .timeout(const Duration(seconds: 8));
+      if (res.statusCode != 200) return [];
+      final data = jsonDecode(res.body) as Map<String, dynamic>;
+      if (data['success'] != true) return [];
+      final base = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+      return (data['data'] as List)
+          .map((e) => Map<String, dynamic>.from(e as Map))
+          .map((s) => {...s, 'image_url': '$base${s['image_url']}'})
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
   static Future<List<AddressModel>> getAddresses() async {
     try {
       final token = await getToken();
@@ -1779,6 +1858,20 @@ class ApiService {
       return data['success'] == true;
     } catch (_) {}
     return false;
+  }
+
+  // Returns constituent tests for a Group or Pack product via ASMX proxy.
+  // Shape: {packageType, sections:[{groupCode, groupName, items:[{testCode,testName}]}], flatItems:[...], totalParams}
+  // Returns null on error; returns empty sections for Individual products.
+  static Future<Map<String, dynamic>?> getTestComponents(String productId) async {
+    try {
+      final res = await http
+          .get(Uri.parse('$baseUrl/api/tests/$productId/components'))
+          .timeout(const Duration(seconds: 20));
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (body['success'] == true) return body;
+    } catch (_) {}
+    return null;
   }
 
   static Future<bool> setDefaultAddress(int id) async {

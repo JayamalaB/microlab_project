@@ -90,10 +90,10 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> with WidgetsBin
         const {'Completed', 'Handed to Lab', 'Handed to Lab Pending'}.contains(bs)) return 7;
     if (const {'otp_verified', 'sample_collected'}.contains(cs) || bs == 'Sample Collected') return 5;
     if (const {'arrived', 'collection_started'}.contains(cs) ||
-        const {'Technician Arrived', 'Collection In Progress'}.contains(bs)) return 4;
-    if (cs == 'en_route' || bs == 'Technician On the Way') return 3;
+        const {'Phlebotomist Arrived', 'Collection In Progress'}.contains(bs)) return 4;
+    if (cs == 'en_route' || bs == 'Phlebotomist On the Way') return 3;
     if (cs.isNotEmpty ||
-        const {'Technician Allocated', 'In Progress'}.contains(bs)) return 2;
+        const {'Phlebotomist Allocated', 'In Progress'}.contains(bs)) return 2;
     return 1;
   }
 
@@ -134,7 +134,7 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> with WidgetsBin
             children: [
               // ── Booking reference ──────────────────────────────
               if (b.referenceNo != null) ...[
-                Text('Booking Id: ${b.referenceNo}',
+                Text('Ref No: ${b.referenceNo}',
                     style: const TextStyle(
                         fontSize: 15, fontWeight: FontWeight.w700, color: CxColors.textPrimary)),
                 const SizedBox(height: CxSpace.lg),
@@ -158,16 +158,18 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> with WidgetsBin
                         children: [
                           _StatusPill(status: b.status),
                           const Spacer(),
-                          TextButton.icon(
+                          OutlinedButton.icon(
                             onPressed: () => showSupportChatbot(context,
                                 patientId: b.member.id),
-                            icon: const Icon(Icons.support_agent_outlined, size: 16),
+                            icon: const Icon(Icons.chat_bubble_outline_rounded, size: 15),
                             label: const Text('Need Help'),
-                            style: TextButton.styleFrom(
+                            style: OutlinedButton.styleFrom(
                               foregroundColor: CxColors.textSecondary,
+                              side: const BorderSide(color: CxColors.border),
                               textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500),
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                               minimumSize: const Size(0, 32),
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
                             ),
                           ),
                         ],
@@ -226,9 +228,9 @@ class _StatusPill extends StatelessWidget {
 
 const _kStageLabels = [
   'Home Visit Scheduled',
-  'Technician Assigned',
-  'Technician Started',
-  'Technician Reached',
+  'Phlebotomist Assigned',
+  'Phlebotomist Started',
+  'Phlebotomist Reached',
   'Sample Collected',
   'Sample Delivered to Lab',
   'Sample Under Process',

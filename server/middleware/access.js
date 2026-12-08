@@ -9,7 +9,7 @@ const db = require('../config/db');
 // patient_id), which must never be read as a technician_id.
 function requireTechnician(req, res, next) {
   if (!req.user || req.user.role === 'technician') return next();
-  return res.status(403).json({ success: false, message: 'Technician access only' });
+  return res.status(403).json({ success: false, message: 'Phlebotomist access only' });
 }
 
 // /api/technicians/:technicianId/... — only that technician.

@@ -2,6 +2,7 @@ const db   = require('../config/db');
 const fs   = require('fs');
 const path = require('path');
 const { fetchPatientData } = require('../utils/secureId');
+const patientSync = require('../services/patientSync');
 
 const LOG_FILE = path.join(__dirname, '..', 'logs', 'patients.log');
 function writeLog(msg) {
@@ -168,12 +169,51 @@ exports.updatePatient = async (req, res) => {
     const { user_id, client_id, mobile: jwtMobile } = req.user;
     const { id } = req.params;
     const {
-      name, mobile, gender, location, address,
-      email, date_of_birth, age, relation, health_condition, photo_url,
+      name, gender, location, address,
+      email, date_of_birth, age, health_condition, photo_url,
     } = req.body;
+    let { mobile, relation } = req.body;
 
     if (!name || !mobile || !gender || !location || !address) {
       return res.status(422).json({ success: false, message: 'Required fields missing' });
+    }
+
+    // The account's own (Self) profile keeps its mobile — the login number —
+    // and stays "Self", whatever the app sends.
+    const [[current]] = await db.query(
+      `SELECT patient_id, patient_id_ref, patient_mobile, patient_relation FROM ip_patients
+       WHERE (patient_id=? OR patient_id_ref=?) AND (client_id=? OR patient_mobile=?) LIMIT 1`,
+      [id, id, client_id, jwtMobile]
+    );
+    const isSelf = String(current?.patient_relation ?? '').toLowerCase() === 'self';
+    if (isSelf) {
+      if (mobile !== current.patient_mobile || relation !== 'Self') {
+        writeLog(`[updatePatient] Self profile patient_id=${current.patient_id} — mobile/relation kept (sent mobile=${mobile} relation=${relation})`);
+      }
+      mobile   = current.patient_mobile;
+      relation = 'Self';
+    }
+
+    // Already in ASMX → send the new details there FIRST; save nothing unless
+    // ASMX answers "success" (services/patientSync.js).
+    if (current?.patient_id_ref) {
+      const asmx = await patientSync.sendBeforeSave({
+        patient_id: current.patient_id, patient_id_ref: current.patient_id_ref,
+        patient_name: name, patient_mobile: mobile, patient_gender: gender,
+        patient_city: location, patient_address: address, patient_email: email,
+        patient_dob: date_of_birth, patient_age: age, patient_relation: relation,
+        health_conditions: health_condition, patient_photo: photo_url,
+      }, jwtMobile);
+      if (!asmx.ok) {
+        writeLog(`[updatePatient] patient_id=${current.patient_id} NOT saved — ASMX ${asmx.kind}: ${asmx.message}`);
+        return res.status(asmx.kind === 'refused' ? 422 : 502).json({
+          success: false,
+          message: asmx.kind === 'refused'
+            ? `Could not update: ${asmx.message}`
+            : 'Could not update the details right now. Please try again.',
+          asmxSync: 'failed',
+        });
+      }
     }
 
     const [[userRow]] = await db.query('SELECT user_name FROM ip_users WHERE user_id = ?', [user_id]);
@@ -225,7 +265,17 @@ exports.updatePatient = async (req, res) => {
        WHERE (patient_id=? OR patient_id_ref=?) AND (client_id=? OR patient_mobile=?) LIMIT 1`,
       [id, id, client_id, jwtMobile]
     );
-    res.json({ success: true, data: rows[0] });
+    const saved = rows[0];
+
+    // ASMX already accepted it above; a patient not in ASMX yet is saved
+    // locally only and goes with its first booking.
+    let asmxSync = 'local';
+    if (saved?.patient_id) {
+      asmxSync = saved.patient_id_ref ? 'synced' : 'local';
+      await patientSync.markEdited(saved.patient_id, 'customer');
+    }
+    writeLog(`[updatePatient] patient_id=${saved?.patient_id} saved by customer — asmx=${asmxSync}`);
+    res.json({ success: true, data: saved, asmxSync });
   } catch (err) {
     console.error('updatePatient error:', err);
     res.status(500).json({ success: false, message: 'Server error' });

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/models/technician_booking.dart';
@@ -432,14 +433,16 @@ class _BookingList extends StatelessWidget {
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(TechSpace.lg, TechSpace.lg, TechSpace.lg, 32),
         itemCount: bookings.length,
-        itemBuilder: (_, i) => GestureDetector(
-          onTap: () => showModalBottomSheet(
+        itemBuilder: (_, i) => _HistoryCard(
+          booking: bookings[i],
+          formatDate: formatDate,
+          onView: () => showModalBottomSheet(
             context: context,
             isScrollControlled: true,
             backgroundColor: Colors.transparent,
             builder: (_) => _TechHistoryDetailSheet(booking: bookings[i]),
           ),
-          child: _HistoryCard(booking: bookings[i], formatDate: formatDate),
+          onCall: () => launchUrl(Uri.parse('tel:+91${bookings[i].customerPhone}')),
         ),
       ),
     );
@@ -786,34 +789,31 @@ class _HistoryCardSkeleton extends StatelessWidget {
         borderRadius: TechRadius.lgAll,
         border: Border.all(color: TechColors.border),
       ),
+      // Same shape as the card: time box | lines | button.
       child: SkeletonShimmer(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Status strip
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              color: AppColors.divider.withValues(alpha: 0.3),
-              child: Row(
-                children: [
-                  SkeletonBox(width: 70, height: 11, borderRadius: BorderRadius.circular(4)),
-                  const Spacer(),
-                  SkeletonBox(width: 50, height: 10, borderRadius: BorderRadius.circular(4)),
-                ],
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              SkeletonBox(width: 76, height: 64, borderRadius: BorderRadius.circular(10)),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SkeletonBox(width: 130, height: 13, borderRadius: BorderRadius.circular(4)),
+                    const SizedBox(height: 8),
+                    SkeletonBox(width: 70, height: 10, borderRadius: BorderRadius.circular(4)),
+                    const SizedBox(height: 8),
+                    SkeletonBox(width: 150, height: 10, borderRadius: BorderRadius.circular(4)),
+                  ],
+                ),
               ),
-            ),
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SkeletonBox(width: 140, height: 14, borderRadius: BorderRadius.circular(4)),
-                  const SizedBox(height: 10),
-                  SkeletonBox(width: 100, height: 11, borderRadius: BorderRadius.circular(4)),
-                ],
-              ),
-            ),
-          ],
+              const SizedBox(width: 8),
+              SkeletonBox(width: 72, height: 40, borderRadius: BorderRadius.circular(8)),
+            ],
+          ),
         ),
       ),
     );
@@ -853,148 +853,263 @@ String? _movedToLabel(TechnicianBooking b, String Function(DateTime) formatDate)
 
 // ─── History Card ─────────────────────────────────────────────────────────────
 
+// Same layout as the Dashboard booking card: time box | name, call, ref,
+// address, status pills | View. Tapping the card or View opens the details.
 class _HistoryCard extends StatelessWidget {
   final TechnicianBooking booking;
   final String Function(DateTime) formatDate;
+  final VoidCallback onView;
+  final VoidCallback onCall;
 
-  const _HistoryCard({required this.booking, required this.formatDate});
+  const _HistoryCard({
+    required this.booking,
+    required this.formatDate,
+    required this.onView,
+    required this.onCall,
+  });
+
+  // Short date for the time box: Today / Yesterday / Tomorrow / 3 Dec.
+  String _shortDate(DateTime d) {
+    final now = DateTime.now();
+    final diff = DateTime(d.year, d.month, d.day)
+        .difference(DateTime(now.year, now.month, now.day))
+        .inDays;
+    const months = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    if (diff == 0) return 'Today';
+    if (diff == -1) return 'Yesterday';
+    if (diff == 1) return 'Tomorrow';
+    return d.year == now.year
+        ? '${d.day} ${months[d.month]}'
+        : '${d.day} ${months[d.month]} ${d.year}';
+  }
+
+  // Same rule as the Dashboard and Schedule cards.
+  String _partOfDay(DateTime d, String timeSlot) {
+    final match = RegExp(r'^(\d{1,2}):').firstMatch(timeSlot);
+    int hour = d.hour;
+    if (match != null) hour = int.tryParse(match.group(1)!) ?? d.hour;
+    final upper = timeSlot.toUpperCase();
+    if (match != null && upper.contains('PM') && hour != 12) hour += 12;
+    if (match != null && upper.contains('AM') && hour == 12) hour = 0;
+    if (hour < 12) return 'Morning';
+    if (hour < 16) return 'Afternoon';
+    if (hour < 20) return 'Evening';
+    return 'Night';
+  }
 
   @override
   Widget build(BuildContext context) {
-    final isCompleted  = booking.status == 'Completed';
+    final isCompleted   = booking.status == 'Completed';
     final isRescheduled = booking.status == 'Rescheduled';
-    final statusColor  = _historyStatusColor(booking.status);
+    final statusColor   = _historyStatusColor(booking.status);
     final totalCollected = booking.serviceChargePaid + booking.testsTotal;
     final movedTo = _movedToLabel(booking, formatDate);
+    final ref = booking.referenceNo?.trim() ?? '';
+    final address = [booking.address, booking.city].where((s) => s.isNotEmpty).join(', ');
+    final hasTime = booking.timeSlot.isNotEmpty && booking.timeSlot != '—';
+    final by = _rescheduledByLabel(booking);
+    final statusLabel = isCompleted
+        ? 'Handed to Lab'
+        : (isRescheduled && by.isNotEmpty ? 'Rescheduled $by' : booking.status);
 
-    return Container(
-      margin: const EdgeInsets.only(bottom: TechSpace.md),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: TechRadius.lgAll,
-        border: Border.all(color: TechColors.border),
-        boxShadow: const [BoxShadow(color: Color(0x0A000000), blurRadius: 8, offset: Offset(0, 2))],
-      ),
-      child: ClipRRect(
-        borderRadius: TechRadius.lgAll,
-        child: Column(
-          children: [
-            // Status strip
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-              color: statusColor.withValues(alpha: 0.07),
-              child: Row(children: [
-                Icon(_historyStatusIcon(booking.status), size: 16, color: statusColor),
-                const SizedBox(width: 6),
-                Text(
-                    isRescheduled && _rescheduledByLabel(booking).isNotEmpty
-                        ? '${booking.status} ${_rescheduledByLabel(booking)}'
-                        : booking.status,
-                    style: TextStyle(
-                        fontSize: 13, fontWeight: FontWeight.w700, color: statusColor)),
-                const Spacer(),
-                if (booking.referenceNo != null)
-                  Text(booking.referenceNo!, style: TechText.caption),
-              ]),
-            ),
-
-            Padding(
-              padding: const EdgeInsets.all(14),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Container(
-                    width: 42,
-                    height: 42,
-                    alignment: Alignment.center,
-                    decoration: BoxDecoration(
-                      color: AppColors.brandGreenSurface,
-                      borderRadius: BorderRadius.circular(10),
-                    ),
-                    child: const Icon(Icons.person_outline_rounded, color: AppColors.brandGreen, size: 20),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        // Name
-                        Text(booking.customerName,
-                            style: const TextStyle(
-                                fontSize: 14, fontWeight: FontWeight.w700, color: TechColors.textPrimary)),
-                        const SizedBox(height: 8),
-
-                        // Date + time
-                        Row(children: [
-                          const Icon(Icons.event_outlined, size: 12, color: AppColors.textHint),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              booking.timeSlot.isNotEmpty && booking.timeSlot != '—'
-                                  ? '${formatDate(booking.date)} · ${booking.timeSlot}'
-                                  : formatDate(booking.date),
-                              style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                              maxLines: 1, overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ]),
-                        const SizedBox(height: 6),
-
-                        // Address
-                        if (booking.address.isNotEmpty)
-                          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            const Icon(Icons.location_on_outlined, size: 12, color: AppColors.textHint),
-                            const SizedBox(width: 5),
-                            Expanded(
-                              child: Text(
-                                [booking.address, booking.city]
-                                    .where((s) => s.isNotEmpty).join(', '),
-                                style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                                maxLines: 1, overflow: TextOverflow.ellipsis,
-                              ),
-                            ),
-                          ]),
-
-                        // Rescheduled: where the customer moved it to.
-                        if (isRescheduled && movedTo != null) ...[
-                          const SizedBox(height: 6),
-                          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                            Icon(Icons.arrow_forward_rounded, size: 13, color: statusColor),
-                            const SizedBox(width: 5),
-                            Expanded(
-                              child: Text('Moved to $movedTo',
-                                  maxLines: 2,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                      fontSize: 12, fontWeight: FontWeight.w600, color: statusColor)),
-                            ),
-                          ]),
-                        ],
-
-                        // Amount collected
-                        if (isCompleted && totalCollected > 0) ...[
-                          const SizedBox(height: 8),
-                          Row(children: [
-                            const Icon(Icons.payments_outlined, size: 13, color: AppColors.brandGreen),
-                            const SizedBox(width: 5),
-                            Text('Collected: ₹${totalCollected.toInt()}',
-                                style: const TextStyle(
-                                    fontSize: 12, color: AppColors.brandGreen, fontWeight: FontWeight.w600)),
-                          ]),
-                        ],
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  const Icon(Icons.chevron_right_rounded, color: AppColors.textHint, size: 20),
-                ],
+    return Padding(
+      padding: const EdgeInsets.only(bottom: TechSpace.md),
+      child: Material(
+        color: TechColors.brandSurface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: TechRadius.lgAll,
+          side: BorderSide(color: AppColors.brandGreenLight),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onView,
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              // ── Time box ──
+              Container(
+                width: 76,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text(hasTime ? booking.timeSlot : '—',
+                      maxLines: 2,
+                      style: const TextStyle(
+                          fontSize: 12.5, fontWeight: FontWeight.w700, color: AppColors.brandGreen)),
+                  if (hasTime) ...[
+                    const SizedBox(height: 2),
+                    Text(_partOfDay(booking.date, booking.timeSlot),
+                        style: const TextStyle(fontSize: 10, color: AppColors.textSecondary)),
+                  ],
+                  const SizedBox(height: 4),
+                  Text(_shortDate(booking.date),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                          fontSize: 10.5, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                ]),
               ),
-            ),
-          ],
+              const SizedBox(width: 10),
+
+              // ── Details ──
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Row(children: [
+                    Flexible(
+                      child: Text(booking.customerName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 13.5, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                    ),
+                    const SizedBox(width: 6),
+                    if (booking.customerPhone.isNotEmpty) _HCallButton(onTap: onCall),
+                  ]),
+                  if (ref.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Row(children: [
+                      const Icon(Icons.tag_rounded, size: 13, color: AppColors.textSecondary),
+                      const SizedBox(width: 3),
+                      Flexible(
+                        child: Text(ref,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
+                      ),
+                    ]),
+                  ],
+                  if (address.isNotEmpty) ...[
+                    const SizedBox(height: 4),
+                    Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      const Icon(Icons.location_on_outlined, size: 13, color: AppColors.textSecondary),
+                      const SizedBox(width: 3),
+                      Expanded(
+                        child: Text(address,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary)),
+                      ),
+                    ]),
+                  ],
+                  const SizedBox(height: 6),
+                  Wrap(spacing: 6, runSpacing: 4, children: [
+                    _HPill(label: statusLabel, icon: _historyStatusIcon(booking.status), color: statusColor),
+                    if (isCompleted && totalCollected > 0)
+                      _HPill(
+                          label: '₹${totalCollected.toInt()} collected',
+                          icon: Icons.payments_outlined,
+                          color: AppColors.brandGreen),
+                  ]),
+                  // Rescheduled: where it was moved to.
+                  if (isRescheduled && movedTo != null) ...[
+                    const SizedBox(height: 5),
+                    Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Icon(Icons.arrow_forward_rounded, size: 13, color: statusColor),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text('Moved to $movedTo',
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: statusColor)),
+                      ),
+                    ]),
+                  ],
+                ]),
+              ),
+              const SizedBox(width: 8),
+
+              // ── Action ──
+              SizedBox(width: 72, child: _HViewButton(onTap: onView)),
+            ]),
+          ),
         ),
       ),
     );
   }
+}
+
+// Round call button beside the customer name (same as the Dashboard card).
+class _HCallButton extends StatelessWidget {
+  final VoidCallback onTap;
+  const _HCallButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Colors.white,
+        shape: const CircleBorder(side: BorderSide(color: AppColors.brandGreenLight)),
+        child: InkWell(
+          customBorder: const CircleBorder(),
+          onTap: onTap,
+          child: const Tooltip(
+            message: 'Call customer',
+            child: SizedBox(
+              width: 32,
+              height: 32,
+              child: Icon(Icons.phone_rounded, size: 17, color: AppColors.brandGreen),
+            ),
+          ),
+        ),
+      );
+}
+
+// Small coloured chip (status / amount), same as the Dashboard card.
+class _HPill extends StatelessWidget {
+  final String label;
+  final IconData icon;
+  final Color color;
+  const _HPill({required this.label, required this.icon, required this.color});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: color.withValues(alpha: 0.35)),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(icon, size: 12, color: color),
+          const SizedBox(width: 4),
+          Flexible(
+            child: Text(label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: color)),
+          ),
+        ]),
+      );
+}
+
+// Outlined "View" button, styled like the Dashboard card's Manage button.
+class _HViewButton extends StatelessWidget {
+  final VoidCallback onTap;
+  const _HViewButton({required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Colors.white,
+        shape: const RoundedRectangleBorder(
+          borderRadius: TechRadius.mdAll,
+          side: BorderSide(color: TechColors.brand, width: 1.2),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: const SizedBox(
+            height: TechSize.minTouch,
+            child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+              Icon(Icons.visibility_outlined, size: 16, color: TechColors.brand),
+              SizedBox(width: 4),
+              Text('View',
+                  style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: TechColors.brand)),
+            ]),
+          ),
+        ),
+      );
 }
 
 // ─── Period filter chip ──────────────────────────────────────────────────────

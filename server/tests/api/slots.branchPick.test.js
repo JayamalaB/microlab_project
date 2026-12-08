@@ -21,19 +21,39 @@ jest.mock('../../services/technicianBranches', () => ({
   describeTechnicians: jest.fn(async (ids) => ids.join(', ')),
 }));
 const db      = require('../../config/db');
+const express = require('express');
 const request = require('supertest');
 const { buildTestApp } = require('../helpers/testApp');
 const { technicianToken, primeAuthCheck } = require('../helpers/jwt');
 const { createMockConnection } = require('../helpers/mockConnection');
+const technicianController = require('../../controllers/technicianController');
 
 const technicians = buildTestApp('/api/technicians', require('../../routes/technicians'));
 const slotsApp    = buildTestApp('/api/slots', require('../../routes/slots'));
+// The technician route refuses saving now (availability is set by admin);
+// saveSlots' own logic is tested through a test-only route.
+const saveApp     = express().use(express.json())
+  .put('/api/technicians/:technicianId/slots', technicianController.saveSlots);
 const techToken   = technicianToken({ id: 17 });
 const FUTURE = '2099-01-01';
 
 beforeAll(() => { jest.spyOn(process.stdout, 'write').mockImplementation(() => true); });
 
-describe('saving slots with their branches', () => {
+describe('technician app saving slots', () => {
+  test('is refused: availability is set by admin, nothing is written', async () => {
+    db.execute.mockReset().mockResolvedValue([[], {}]);
+    db.getConnection.mockReset();
+    primeAuthCheck(db, techToken);
+    const res = await request(technicians).put('/api/technicians/17/slots')
+      .set('Authorization', `Bearer ${techToken}`)
+      .send({ slots: [{ date: FUTURE, slot_ids: [2], durations: { 2: 30 } }] });
+    expect(res.status).toBe(403);
+    expect(res.body.code).toBe('SLOTS_SET_BY_ADMIN');
+    expect(db.getConnection).not.toHaveBeenCalled();  // no transaction, no slot rows touched
+  });
+});
+
+describe('saving slots with their branches (saveSlots logic)', () => {
   function save(existing, slots) {
     const conn = createMockConnection();
     conn.query.mockImplementation(async (sql) => {
@@ -43,9 +63,8 @@ describe('saving slots with their branches', () => {
     });
     db.getConnection.mockResolvedValue(conn);
     db.execute.mockReset().mockResolvedValue([[], {}]);
-    primeAuthCheck(db, techToken);
     db.execute.mockResolvedValueOnce([[{ branch_id: 4 }]]); // ip_technicians own branch
-    return { conn, res: request(technicians).put('/api/technicians/17/slots').set('Authorization', `Bearer ${techToken}`).send({ slots }) };
+    return { conn, res: request(saveApp).put('/api/technicians/17/slots').send({ slots }) };
   }
   const run = (conn, re) => conn.query.mock.calls.filter(c => re.test(c[0]));
   const branchInserts = (conn) => run(conn, /INSERT INTO ip_technician_slot_branches/).map(c => c[1]);

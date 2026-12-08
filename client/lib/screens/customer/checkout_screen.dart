@@ -14,6 +14,7 @@ import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
 import 'my_bookings_screen.dart';
 import 'booking_widgets.dart';
+import 'customer_dashboard_screen.dart' show TestDetailSheet;
 import 'package:microlab/models.dart';
 
 // ─── Family member added during checkout ──────────────────────────────────────
@@ -189,14 +190,19 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   String _paymentType = 'full';
   bool _isProcessing = false;
 
-  // ── Checkout step (0 = Schedule, 1 = Details, 2 = Payment) ───
-  int _currentStep = 0;
+  // ── Accordion section (0=Summary,1=Schedule,2=Collection,3=Details,4=Family,5=Prescription,6=Payment) ──
+  int _expandedSection = 1;
+  late List<TestModel> _cart;
 
   // ── Family members (Home Collection only) ─────────────────
   final List<_FamilyMember> _familyMembers = [];
 
   // ── VIP: selected technician ─────────────────────────────
   TechnicianModel? _selectedTechnician;
+
+  // ── Preferred technician (customer choice at checkout) ───
+  List<Map<String, dynamic>> _preferredTechnicians = [];
+  int? _chosenPreferredTechnicianId; // null = no preference (auto-dispatch)
 
   // ── VIP: mock available technicians (replace with GET /api/technicians?date=&slot=) ──
   final List<TechnicianModel> _availableTechnicians = const [
@@ -238,12 +244,12 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   }
 
   // ── Computed ──────────────────────────────────────────────
-  double get _testsTotal => widget.cart.fold(0, (s, t) => s + t.finalPrice);
+  double get _testsTotal => _cart.fold(0, (s, t) => s + t.finalPrice);
   double get _familyTotal => _familyMembers.fold(0.0, (s, m) => s + m.testsTotal);
   double get _serviceCharge => _fareAmount ?? 0;
   double get _grandTotal => _testsTotal + _familyTotal + _serviceCharge;
 
-  bool get _primaryNeedsPrescription => widget.cart.any((t) => t.docRequired);
+  bool get _primaryNeedsPrescription => _cart.any((t) => t.docRequired);
 
   bool get _anyDocRequired =>
       _primaryNeedsPrescription ||
@@ -270,6 +276,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   @override
   void initState() {
     super.initState();
+    _cart    = List.from(widget.cart);
     _address = widget.address;
     _pincode = widget.pincode;
     _city    = widget.city;
@@ -409,7 +416,27 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           ? TimeInterval(time: interval['time'] as String? ?? '', label: interval['label'] as String? ?? '')
           : null;
       _selectedTechnician = null;
+      _chosenPreferredTechnicianId = null;
+      _expandedSection = 2; // auto-advance to Collection Info after time selected
     });
+    if (widget.mode == 'Home Collection') _fetchPreferredTechnicians();
+  }
+
+  Future<void> _fetchPreferredTechnicians() async {
+    try {
+      final res = await http.get(
+        Uri.parse('${AppConstants.serverUrl}/api/technicians/preferred'),
+      ).timeout(const Duration(seconds: 10));
+      if (!mounted) return;
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        setState(() {
+          _preferredTechnicians = List<Map<String, dynamic>>.from(body['data'] as List);
+        });
+      }
+    } catch (_) {
+      // silently ignore — preferred picker is optional
+    }
   }
 
   // ── Date strip (3 days) ───────────────────────────────────
@@ -703,10 +730,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => _AddMemberSheet(
-        primaryPatientId:  widget.patientId,
+        primaryPatientId:   widget.patientId,
         excludedPatientIds: excludedIds,
         onAdd: (m) => setState(() => _familyMembers.add(m)),
-        onMemberAdded: widget.onMemberAdded,
+        onMemberAdded:      widget.onMemberAdded,
+        isHomeCollection:   _isHomeCollection,
       ),
     );
   }
@@ -890,6 +918,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
   // ── Open Razorpay checkout (or confirm directly for Pay Later) ──────────
   Future<void> _proceedToPayment() async {
+    if (_cart.isEmpty) {
+      AppMessages.error(context, 'Please choose at least one test.');
+      setState(() => _expandedSection = 0);
+      return;
+    }
     if (!_canProceed) return;
 
     // Validate doctor name — required only when 'Doctor' type is chosen
@@ -929,7 +962,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       'key': AppConstants.razorpayKeyId,
       'amount': (_payableNow * 100).round(), // paise
       'name': 'MicroLab',
-      'description': widget.cart.map((t) => t.name).join(', '),
+      'description': _cart.map((t) => t.name).join(', '),
       'prefill': {
         'contact': widget.member.mobile,
         'email': widget.member.email ?? '',
@@ -938,7 +971,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       'notes': {
         'booking_mode': widget.mode,
         'customer_name': widget.member.name,
-        'tests': widget.cart.map((t) => t.name).join(', '),
+        'tests': _cart.map((t) => t.name).join(', '),
       },
       'theme': {
         'color': '#0A5C4A',
@@ -982,7 +1015,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         .join(', ');
 
     // Build items list from cart
-    final items = widget.cart.map((t) => {
+    final items = _cart.map((t) => {
       'packageId':   int.tryParse(t.id) ?? 0,
       'packageType': t.type == 'package' ? 'package' : 'test',
       'finalPrice':  t.finalPrice,
@@ -1011,6 +1044,8 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       if (_lng != null) 'collectionLongitude': _lng,
       if (_selectedSlot != null && int.tryParse(_selectedSlot!.id) != null)
         'availableSlotId': int.parse(_selectedSlot!.id),
+      if (_chosenPreferredTechnicianId != null)
+        'preferredTechnicianId': _chosenPreferredTechnicianId,
     };
 
     debugPrint('\n📤 [CHECKOUT] POST /api/bookings');
@@ -1166,58 +1201,97 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     return '${days[d.weekday - 1]}, ${d.day} ${months[d.month]} ${d.year}';
   }
 
-  // ── Step indicator bar ────────────────────────────────────
-  Widget _buildStepBar() {
-    const labels = ['Schedule', 'Details', 'Payment'];
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, CxSpace.sm),
-      child: Row(
+  // ── Accordion section card ────────────────────────────────
+  Widget _buildSection({
+    required int index,
+    required IconData icon,
+    required String title,
+    String? patientBadge,
+    bool isRequired = false,
+    bool isComplete = false,
+    String collapsedSummary = '',
+    Widget? headerTrailing,
+    required Widget body,
+  }) {
+    final expanded = _expandedSection == index;
+    return Material(
+      color: Colors.white,
+      shape: const RoundedRectangleBorder(
+        borderRadius: CxRadius.lgAll,
+        side: BorderSide(color: CxColors.border),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          for (int i = 0; i < 3; i++) ...[
-            if (i > 0)
-              Expanded(
-                child: Container(
-                  height: 2,
-                  color: i <= _currentStep ? AppColors.brandGreen : CxColors.border,
-                ),
-              ),
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
+          InkWell(
+            onTap: () => setState(() => _expandedSection = expanded ? -1 : index),
+            child: Padding(
+              padding: const EdgeInsets.all(CxSpace.md),
+              child: Row(children: [
                 Container(
-                  width: 26,
-                  height: 26,
+                  width: 34, height: 34,
                   decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: i < _currentStep
-                        ? AppColors.brandGreen
-                        : i == _currentStep
-                            ? AppColors.brandGreenSurface
-                            : const Color(0xFFF5F5F5),
-                    border: Border.all(
-                      color: i <= _currentStep ? AppColors.brandGreen : CxColors.border,
-                      width: 2,
-                    ),
+                    color: isComplete ? AppColors.brandGreenSurface : CxColors.page,
+                    borderRadius: CxRadius.mdAll,
                   ),
-                  child: Center(
-                    child: i < _currentStep
-                        ? const Icon(Icons.check_rounded, size: 13, color: Colors.white)
-                        : Text('${i + 1}',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w700,
-                              color: i == _currentStep ? AppColors.brandGreen : CxColors.textHint,
-                            )),
+                  child: Icon(icon, size: 18,
+                      color: isComplete ? AppColors.brandGreen : CxColors.textHint),
+                ),
+                const SizedBox(width: CxSpace.md),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(children: [
+                        Flexible(
+                          child: Text(title, style: CxText.cardTitle,
+                              maxLines: 1, overflow: TextOverflow.ellipsis),
+                        ),
+                        if (isRequired)
+                          const Text(' *', style: TextStyle(color: CxColors.error, fontWeight: FontWeight.w700)),
+                        if (patientBadge != null) ...[
+                          const SizedBox(width: 6),
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: AppColors.brandGreenSurface,
+                                borderRadius: CxRadius.pill,
+                              ),
+                              child: Text(patientBadge,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
+                                      color: AppColors.brandGreen)),
+                            ),
+                          ),
+                        ],
+                      ]),
+                      if (!expanded && collapsedSummary.isNotEmpty)
+                        Text(collapsedSummary, style: CxText.caption),
+                    ],
                   ),
                 ),
-                const SizedBox(height: 3),
-                Text(labels[i],
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: i == _currentStep ? FontWeight.w700 : FontWeight.w500,
-                      color: i == _currentStep ? AppColors.brandGreen : CxColors.textSecondary,
-                    )),
-              ],
+                if (headerTrailing != null) ...[
+                  headerTrailing,
+                  const SizedBox(width: 4),
+                ],
+                if (isComplete && !expanded)
+                  const Icon(Icons.check_circle_rounded, size: 18, color: AppColors.brandGreen),
+                const SizedBox(width: 4),
+                Icon(expanded
+                    ? Icons.keyboard_arrow_up_rounded
+                    : Icons.keyboard_arrow_down_rounded,
+                    color: CxColors.textSecondary, size: 22),
+              ]),
+            ),
+          ),
+          if (expanded) ...[
+            const Divider(height: 1),
+            Padding(
+              padding: const EdgeInsets.all(CxSpace.md),
+              child: body,
             ),
           ],
         ],
@@ -1225,9 +1299,591 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     );
   }
 
+  // ── Section bodies ────────────────────────────────────────
+
+  Widget _buildOrderSummaryBody() {
+    if (_cart.isEmpty) {
+      return const CxBanner(
+        tone: CxTone.warning,
+        icon: Icons.warning_amber_rounded,
+        message: 'Your cart is empty. Please go back and add tests.',
+      );
+    }
+    return Column(
+      children: _cart.asMap().entries.map((entry) {
+        final i = entry.key;
+        final t = entry.value;
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(children: [
+            if (t.type == 'package') ...[
+              const Icon(Icons.inventory_2_outlined, size: 18, color: CxColors.brand),
+              const SizedBox(width: 8),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600)),
+                  if (t.docRequired)
+                    const Text('⚠ Prescription required',
+                        style: TextStyle(fontSize: 12, color: CxColors.warning,
+                            fontWeight: FontWeight.w600)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text('₹${t.finalPrice.toInt()}',
+                style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
+            const SizedBox(width: 4),
+            IconButton(
+              icon: const Icon(Icons.delete_outline_rounded, size: 20, color: CxColors.error),
+              tooltip: 'Remove',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+              onPressed: () {
+                if (_cart.length == 1) {
+                  AppMessages.error(context, 'Please choose at least one test.');
+                  return;
+                }
+                setState(() => _cart.removeAt(i));
+              },
+            ),
+          ]),
+        );
+      }).toList(),
+    );
+  }
+
+  Widget _buildCollectionBody() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.mode == 'Home Collection') ...[
+          if (_address != null && _address!.isNotEmpty)
+            _InfoLine(Icons.location_on_outlined, _address!),
+          if ((_pincode != null && !(_address ?? '').contains(_pincode!)) ||
+              (_city != null && !(_address ?? '').toLowerCase().contains(_city!.toLowerCase())))
+            Row(children: [
+              if (_pincode != null)
+                Expanded(child: _InfoLine(Icons.pin_outlined, _pincode!)),
+              if (_pincode != null && _city != null)
+                const SizedBox(width: 12),
+              if (_city != null)
+                Expanded(child: _InfoLine(Icons.location_city_outlined, _city!)),
+            ]),
+          if (_lat == null) ...[
+            const SizedBox(height: CxSpace.sm),
+            const CxBanner(
+              tone: CxTone.warning,
+              icon: Icons.location_off_outlined,
+              message: 'Location not pinned on map — phlebotomist tracking will use address only.',
+            ),
+          ],
+          // Preferred technician picker — shown after a slot is selected
+          if (_selectedSlot != null && _preferredTechnicians.isNotEmpty) ...[
+            const SizedBox(height: CxSpace.md),
+            Row(children: [
+              const Text('Preferred Technician', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                decoration: BoxDecoration(
+                  color: CxColors.page,
+                  borderRadius: CxRadius.pill,
+                  border: Border.all(color: CxColors.border),
+                ),
+                child: const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+              ),
+            ]),
+            const SizedBox(height: 4),
+            const Text('Choose a technician or let us assign one for you.',
+                style: TextStyle(fontSize: 12, color: CxColors.textSecondary)),
+            const SizedBox(height: 10),
+            SizedBox(
+              height: 100,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _preferredTechnicians.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                itemBuilder: (_, i) {
+                  final tech = _preferredTechnicians[i];
+                  final techId = tech['technician_id'] as int?;
+                  final name   = (tech['name'] as String? ?? 'Technician').split(' ').first;
+                  final photo  = tech['photo'] as String?;
+                  final selected = _chosenPreferredTechnicianId == techId;
+                  return GestureDetector(
+                    onTap: () => setState(() => _chosenPreferredTechnicianId = techId),
+                    child: Container(
+                      width: 80,
+                      decoration: BoxDecoration(
+                        color: selected ? AppColors.brandGreenSurface : CxColors.page,
+                        borderRadius: CxRadius.mdAll,
+                        border: Border.all(
+                          color: selected ? AppColors.brandGreen : CxColors.border,
+                          width: selected ? 2 : 1,
+                        ),
+                      ),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          CircleAvatar(
+                            radius: 22,
+                            backgroundColor: AppColors.brandGreenSurface,
+                            backgroundImage: photo != null && photo.isNotEmpty
+                                ? NetworkImage(photo)
+                                : null,
+                            child: photo == null || photo.isEmpty
+                                ? Text(name[0].toUpperCase(),
+                                    style: const TextStyle(
+                                        color: AppColors.brandGreen,
+                                        fontWeight: FontWeight.w700,
+                                        fontSize: 16))
+                                : null,
+                          ),
+                          const SizedBox(height: 6),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4),
+                            child: Text(name,
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: selected ? AppColors.brandGreen : CxColors.textPrimary,
+                                )),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ],
+        if (widget.mode == 'Lab Test' && widget.branch != null) ...[
+          _InfoLine(Icons.local_hospital_outlined, widget.branch!.name),
+          _InfoLine(Icons.location_on_outlined, widget.branch!.address),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildDetailsBody() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          Text('Referred by', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
+          const SizedBox(width: 12),
+          _DoctorTypeChip(
+            label: 'Self',
+            icon: Icons.person_outline_rounded,
+            selected: !_isDoctor,
+            onTap: () => setState(() {
+              _doctorType = 'self';
+              _doctorNameController.clear();
+            }),
+          ),
+          const SizedBox(width: 10),
+          _DoctorTypeChip(
+            label: 'Doctor',
+            icon: Icons.local_hospital_outlined,
+            selected: _isDoctor,
+            onTap: () => setState(() => _doctorType = 'doctor'),
+          ),
+        ]),
+        if (_isDoctor) ...[
+          const SizedBox(height: CxSpace.md),
+          Row(children: [
+            Text('Doctor Name', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
+            const Text(' *', style: TextStyle(color: CxColors.error, fontSize: 13)),
+          ]),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _doctorNameController,
+            maxLines: 1,
+            maxLength: 150,
+            textInputAction: TextInputAction.next,
+            textCapitalization: TextCapitalization.words,
+            style: CxText.body,
+            decoration: const InputDecoration(
+              hintText: 'Enter doctor\'s name',
+              prefixIcon: Icon(Icons.person_outline_rounded, size: 20, color: CxColors.textHint),
+              counterStyle: CxText.caption,
+            ),
+          ),
+        ],
+        const SizedBox(height: 10),
+        ValueListenableBuilder<TextEditingValue>(
+          valueListenable: _notesController,
+          builder: (_, value, __) => TextField(
+            controller: _notesController,
+            minLines: 1,
+            maxLines: 4,
+            maxLength: 300,
+            textInputAction: TextInputAction.done,
+            textCapitalization: TextCapitalization.sentences,
+            style: CxText.body,
+            decoration: InputDecoration(
+              hintText: 'Notes — any special instructions (optional)',
+              prefixIcon: const Icon(Icons.notes_rounded, size: 18, color: CxColors.textHint),
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
+              counterText: value.text.length >= 250 ? null : '',
+              counterStyle: CxText.caption,
+            ),
+          ),
+        ),
+        // Optional prescription upload when doctor referral chosen
+        if (_isDoctor) ...[
+          const SizedBox(height: CxSpace.md),
+          Row(children: [
+            Text('Prescription', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
+            const SizedBox(width: 6),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: CxColors.page,
+                borderRadius: CxRadius.pill,
+                border: Border.all(color: CxColors.border),
+              ),
+              child: const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          if (_prescriptions.isNotEmpty)
+            SizedBox(
+              height: 80,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _prescriptions.length + (_prescriptions.length < _maxPrescrips ? 1 : 0),
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, i) {
+                  if (i == _prescriptions.length) {
+                    return _PresAddMoreTile(onTap: _isPicking ? null : _showPresSourcePicker);
+                  }
+                  return _PresThumbnailCard(
+                    doc: _prescriptions[i],
+                    onView: () => _viewPres(i),
+                    onDelete: () => _deletePres(i),
+                  );
+                },
+              ),
+            ),
+          if (_prescriptions.isEmpty)
+            OutlinedButton.icon(
+              onPressed: _isPicking ? null : _showPresSourcePicker,
+              icon: _isPicking
+                  ? const SizedBox(width: 14, height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2))
+                  : const Icon(Icons.upload_file_outlined, size: 18),
+              label: Text(_isPicking ? 'Picking…' : 'Upload prescription'),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: CxColors.brand,
+                side: const BorderSide(color: CxColors.border),
+                textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildFamilyBody() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (_familyMembers.isEmpty)
+          const Text('Share this visit — one service charge for everyone.', style: CxText.caption),
+        ..._familyMembers.map((m) => Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            _FamilyMemberTile(
+              member: m,
+              onRemove: () { m.dispose(); setState(() => _familyMembers.remove(m)); },
+            ),
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Referred by', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 6),
+                  Row(children: [
+                    _DoctorTypeChip(
+                      label: 'Self', icon: Icons.person_outline_rounded, selected: !m.isDoctor,
+                      onTap: () => setState(() { m.doctorType = 'self'; m.doctorCtrl.clear(); }),
+                    ),
+                    const SizedBox(width: 10),
+                    _DoctorTypeChip(
+                      label: 'Doctor', icon: Icons.local_hospital_outlined, selected: m.isDoctor,
+                      onTap: () => setState(() => m.doctorType = 'doctor'),
+                    ),
+                  ]),
+                  if (m.isDoctor) ...[
+                    const SizedBox(height: CxSpace.md),
+                    Row(children: [
+                      Text('Doctor Name', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
+                      const Text(' *', style: TextStyle(color: CxColors.error, fontSize: 13)),
+                    ]),
+                    const SizedBox(height: 6),
+                    TextField(
+                      controller: m.doctorCtrl,
+                      maxLines: 1, maxLength: 150,
+                      textInputAction: TextInputAction.next,
+                      textCapitalization: TextCapitalization.words,
+                      style: CxText.body,
+                      decoration: InputDecoration(
+                        hintText: 'Enter doctor\'s name',
+                        prefixIcon: const Icon(Icons.person_outline_rounded, size: 20, color: CxColors.textHint),
+                        counterStyle: CxText.caption,
+                      ),
+                    ),
+                    const SizedBox(height: CxSpace.md),
+                    Row(children: [
+                      Text('Prescription', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: CxColors.page,
+                          borderRadius: CxRadius.pill,
+                          border: Border.all(color: CxColors.border),
+                        ),
+                        child: const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                      ),
+                    ]),
+                    const SizedBox(height: 8),
+                    if (m.prescriptions.isNotEmpty)
+                      SizedBox(
+                        height: 80,
+                        child: ListView.separated(
+                          scrollDirection: Axis.horizontal,
+                          itemCount: m.prescriptions.length + (m.prescriptions.length < _maxPrescrips ? 1 : 0),
+                          separatorBuilder: (_, __) => const SizedBox(width: 8),
+                          itemBuilder: (_, i) {
+                            if (i == m.prescriptions.length) {
+                              return _PresAddMoreTile(onTap: _isPicking ? null : () => _showFamilyPresSourcePicker(m));
+                            }
+                            return _PresThumbnailCard(
+                              doc: m.prescriptions[i],
+                              onView: () => _viewFamilyPres(m, i),
+                              onDelete: () => _deleteFamilyPres(m, i),
+                            );
+                          },
+                        ),
+                      ),
+                    if (m.prescriptions.isEmpty)
+                      OutlinedButton.icon(
+                        onPressed: _isPicking ? null : () => _showFamilyPresSourcePicker(m),
+                        icon: _isPicking
+                            ? const SizedBox(width: 14, height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2))
+                            : const Icon(Icons.upload_file_outlined, size: 18),
+                        label: Text(_isPicking ? 'Picking…' : 'Upload prescription'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: CxColors.brand,
+                          side: const BorderSide(color: CxColors.border),
+                          textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        )),
+        const SizedBox(height: 4),
+        TextButton.icon(
+          onPressed: _showAddMemberSheet,
+          icon: const Icon(Icons.person_add_outlined, size: 18),
+          label: const Text('Add Member'),
+          style: TextButton.styleFrom(
+            foregroundColor: CxColors.brand,
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildPrescriptionBody() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        CxBanner(
+          tone: CxTone.warning,
+          message: widget.mode == 'Lab Test'
+              ? 'A valid prescription is required for ${widget.member.name}. Upload it below — payment will be collected at the branch after verification.'
+              : 'A valid prescription is required for ${widget.member.name}. Upload it below — you cannot proceed without uploading.',
+        ),
+        const SizedBox(height: CxSpace.md),
+        if (_prescriptions.isNotEmpty) ...[
+          SizedBox(
+            height: 112,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.only(top: 8, right: 8),
+              itemCount: _prescriptions.length + (_prescriptions.length < _maxPrescrips ? 1 : 0),
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) {
+                if (i == _prescriptions.length) {
+                  return _PresAddMoreTile(onTap: _isPicking ? null : _showPresSourcePicker);
+                }
+                return _PresThumbnailCard(
+                  doc: _prescriptions[i],
+                  onView: () => _viewPres(i),
+                  onDelete: () => _deletePres(i),
+                );
+              },
+            ),
+          ),
+          const SizedBox(height: 4),
+          Text('${_prescriptions.length} of $_maxPrescrips image${_prescriptions.length == 1 ? '' : 's'} uploaded',
+              style: CxText.caption),
+          const SizedBox(height: 10),
+        ],
+        if (_prescriptions.isEmpty)
+          Material(
+            color: CxColors.brandSurface,
+            shape: RoundedRectangleBorder(
+              borderRadius: CxRadius.mdAll,
+              side: BorderSide(color: CxColors.brand.withValues(alpha: 0.4), width: 1.5),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: _isPicking ? null : _showPresSourcePicker,
+              child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 22),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  _isPicking
+                      ? const SizedBox(width: 24, height: 24,
+                          child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.brandGreen))
+                      : const Icon(Icons.upload_file_outlined, size: 30, color: AppColors.brandGreen),
+                  const SizedBox(height: 8),
+                  Text(_isPicking ? 'Picking…' : 'Tap to upload prescription',
+                      style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600,
+                          color: AppColors.brandGreen)),
+                  const SizedBox(height: 3),
+                  Text('Up to $_maxPrescrips images · JPG or PNG', style: CxText.caption),
+                ]),
+              ),
+            ),
+          ),
+        if (_prescriptions.isNotEmpty && !_docVerified) ...[
+          const SizedBox(height: 10),
+          CxBanner(
+            tone: CxTone.brand,
+            icon: Icons.hourglass_top_rounded,
+            title: 'Prescription uploaded',
+            message: widget.mode == 'Lab Test'
+                ? 'Bring original to the branch on appointment day'
+                : 'Awaiting phlebotomist verification',
+          ),
+        ],
+        if (_docVerified) ...[
+          const SizedBox(height: 10),
+          const CxBanner(
+            tone: CxTone.success,
+            icon: Icons.verified_outlined,
+            message: 'Document verified by phlebotomist',
+          ),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildPaymentBody() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _BillRow('${widget.member.name} (Tests)', '₹${_testsTotal.toInt()}'),
+        ..._familyMembers.map((m) => _BillRow(m.patient.name, '₹${m.testsTotal.toInt()}')),
+        if (_isHomeCollection)
+          _fareLoading
+              ? const _BillRow('Service Charge', '…')
+              : _fareError != null
+                  ? _BillRow('Service Charge', _fareError!, sub: true)
+                  : _fareAmount != null
+                      ? _BillRow('Service Charge', '₹${_fareAmount!.toInt()}')
+                      : const _BillRow('Service Charge', 'N/A', sub: true),
+        const Divider(height: 16),
+        _BillRow('Grand Total', '₹${_grandTotal.toInt()}', bold: true),
+        const SizedBox(height: CxSpace.sm),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: const BoxDecoration(
+            color: CxColors.brandSurface,
+            borderRadius: CxRadius.mdAll,
+          ),
+          child: Column(children: [
+            _BillRow('Pay Now', '₹${_payableNow.toInt()}', bold: true, green: true),
+            if (_paymentType == 'pay_later')
+              _BillRow('Due at Collection', '₹${_payableLater.toInt()}', sub: true),
+          ]),
+        ),
+        const SizedBox(height: CxSpace.md),
+        IntrinsicHeight(
+          child: Row(children: [
+            Expanded(
+              child: _PaymentOptionCompact(
+                selected: _paymentType == 'full',
+                title: 'Pay Now',
+                amount: '₹${_grandTotal.toInt()}',
+                accentColor: _fullPaymentEnabled ? AppColors.brandGreen : AppColors.textHint,
+                enabled: _fullPaymentEnabled,
+                onTap: _fullPaymentEnabled ? () => setState(() => _paymentType = 'full') : null,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: _PaymentOptionCompact(
+                selected: _paymentType == 'pay_later',
+                title: 'Pay Later',
+                amount: '₹0 now',
+                accentColor: AppColors.blue,
+                enabled: true,
+                onTap: () => setState(() => _paymentType = 'pay_later'),
+              ),
+            ),
+          ]),
+        ),
+      ],
+    );
+  }
+
+  String _fmtCollapsed(DateTime d) {
+    const months = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
+    return '${days[d.weekday - 1]}, ${d.day} ${months[d.month]}';
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Customer look for checkout and the sheets it opens.
+    final scheduleComplete = _step0Complete;
+    final prescriptionNeeded = _anyDocRequired;
+    final isHome = _isHomeCollection;
+
+    final scheduleCollapsed = scheduleComplete
+        ? '${_fmtCollapsed(_selectedDate!)} · ${_selectedSlot!.label}'
+        : 'Select date and time slot';
+    final collectionCollapsed = _address != null && _address!.isNotEmpty
+        ? _address!
+        : (widget.branch?.name ?? 'Lab appointment');
+    final detailsCollapsed = _isDoctor ? 'Doctor referral' : 'Self referral';
+    final familyCollapsed = _familyMembers.isEmpty
+        ? 'No members added'
+        : '${_familyMembers.length} member${_familyMembers.length == 1 ? '' : 's'} added';
+    final prescriptionCollapsed = _prescriptions.isEmpty ? 'Upload required' : '${_prescriptions.length} uploaded';
+    final paymentCollapsed = _paymentType == 'full'
+        ? 'Pay ₹${_grandTotal.toInt()} now'
+        : 'Pay later (₹0 now)';
+
     return CustomerThemeScope(
       child: Scaffold(
       backgroundColor: CxColors.page,
@@ -1246,649 +1902,123 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       body: Center(
         child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: CxSize.contentMaxWidth),
-        child: Column(
-        children: [
-          _buildStepBar(),
-          Expanded(
-            child: ListView(
-            padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.sm, CxSpace.gutter, 140),
-            children: [
-          if (_currentStep == 0) ...[
-
-          // ── Order Summary ─────────────────────────────────
-          _SectionCard(
-            title: 'Order Summary',
-            icon: Icons.receipt_long_outlined,
-            child: Column(
-              children: [
-                ...widget.cart.map((t) => Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 4),
-                  child: Row(
-                    children: [
-                      if (t.type == 'package') ...[
-                        const Icon(Icons.inventory_2_outlined, size: 18, color: CxColors.brand),
-                        const SizedBox(width: 8),
-                      ],
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600)),
-                            if (t.docRequired)
-                              const Text('⚠ Prescription required',
-                                  style: TextStyle(fontSize: 12, color: CxColors.warning, fontWeight: FontWeight.w600)),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: CxSpace.sm),
-                      Text('₹${t.finalPrice.toInt()}',
-                          style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
-                    ],
-                  ),
-                )),
-              ],
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.sm, CxSpace.gutter, 140),
+          children: [
+            // 0 — Order Summary (patient name badge + delete icon per test)
+            _buildSection(
+              index: 0,
+              icon: Icons.receipt_long_outlined,
+              title: 'Order Summary',
+              patientBadge: widget.member.name,
+              isComplete: _cart.isNotEmpty,
+              collapsedSummary: _cart.isEmpty
+                  ? 'No tests selected'
+                  : '${_cart.length} test${_cart.length == 1 ? '' : 's'} · ₹${_testsTotal.toInt()}',
+              body: _buildOrderSummaryBody(),
             ),
-          ),
+            const SizedBox(height: CxSpace.sm),
 
-          const SizedBox(height: CxSpace.sm),
-
-          // ── Collection Info ───────────────────────────────
-          _SectionCard(
-            title: widget.mode == 'Lab Test' ? 'Lab Appointment' : widget.mode,
-            icon: widget.mode == 'Home Collection' ? Icons.home_outlined : Icons.local_hospital_outlined,
-            trailing: widget.mode == 'Home Collection'
-                ? TextButton.icon(
-                    onPressed: _editAddress,
-                    icon: const Icon(Icons.edit_outlined, size: 16),
-                    label: const Text('Edit'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: CxColors.brand,
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      minimumSize: const Size(48, 36),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
-                    ),
-                  )
-                : null,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                if (widget.mode == 'Home Collection') ...[
-                  if (_address != null && _address!.isNotEmpty)
-                    _InfoLine(Icons.location_on_outlined, _address!),
-                  // Pincode / city only when the address doesn't already say them.
-                  if ((_pincode != null && !(_address ?? '').contains(_pincode!)) ||
-                      (_city != null && !(_address ?? '').toLowerCase().contains(_city!.toLowerCase())))
-                    Row(children: [
-                      if (_pincode != null)
-                        Expanded(child: _InfoLine(Icons.pin_outlined, _pincode!)),
-                      if (_pincode != null && _city != null)
-                        const SizedBox(width: 12),
-                      if (_city != null)
-                        Expanded(child: _InfoLine(Icons.location_city_outlined, _city!)),
-                    ]),
-                  if (_lat == null) ...[
-                    const SizedBox(height: CxSpace.sm),
-                    const CxBanner(
-                      tone: CxTone.warning,
-                      icon: Icons.location_off_outlined,
-                      message: 'Location not pinned on map — technician tracking will use address only.',
-                    ),
-                  ],
-                ],
-                if (widget.mode == 'Lab Test' && widget.branch != null) ...[
-                  if (widget.branch != null) _InfoLine(Icons.local_hospital_outlined, widget.branch!.name),
-                  if (widget.branch != null) _InfoLine(Icons.location_on_outlined, widget.branch!.address),
-                ],
-              ],
-            ),
-          ),
-
-          const SizedBox(height: CxSpace.sm),
-
-          // ── Schedule (Date strip + Time grid) ─────────────
-          _SectionCard(
-            title: 'Schedule',
-            icon: Icons.calendar_today_outlined,
-            required: true,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                _buildDateStrip(),
-                const SizedBox(height: CxSpace.md),
-                _buildTimeGrid(),
-              ],
-            ),
-          ),
-          ], // ── end page 0 ──────────────────────────────────
-          if (_currentStep == 1) ...[
-
-          const SizedBox(height: CxSpace.sm),
-
-          // ── Prescription / Document (multi-image) ─────────
-          if (_primaryNeedsPrescription || widget.isVip)
-            _SectionCard(
-              title: 'Prescription · ${widget.member.name}',
-              icon: Icons.description_outlined,
-              required: _primaryNeedsPrescription,
-              child: Column(
+            // 1 — Schedule
+            _buildSection(
+              index: 1,
+              icon: Icons.calendar_today_outlined,
+              title: 'Schedule',
+              isRequired: true,
+              isComplete: scheduleComplete,
+              collapsedSummary: scheduleCollapsed,
+              body: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Info banner
-                  CxBanner(
-                    tone: CxTone.warning,
-                    message: widget.mode == 'Lab Test'
-                        ? 'A valid prescription is required for ${widget.member.name}. Upload it below — payment will be collected at the branch after verification.'
-                        : 'A valid prescription is required for ${widget.member.name}. Upload it below — you cannot proceed without uploading.',
-                  ),
+                  _buildDateStrip(),
                   const SizedBox(height: CxSpace.md),
-
-                  // Thumbnail grid
-                  if (_prescriptions.isNotEmpty) ...[
-                    SizedBox(
-                      height: 112,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.only(top: 8, right: 8),
-                        itemCount: _prescriptions.length +
-                            (_prescriptions.length < _maxPrescrips ? 1 : 0),
-                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                        itemBuilder: (_, i) {
-                          if (i == _prescriptions.length) {
-                            return _PresAddMoreTile(
-                              onTap: _isPicking ? null : _showPresSourcePicker,
-                            );
-                          }
-                          return _PresThumbnailCard(
-                            doc: _prescriptions[i],
-                            onView: () => _viewPres(i),
-                            onDelete: () => _deletePres(i),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      '${_prescriptions.length} of $_maxPrescrips image${_prescriptions.length == 1 ? '' : 's'} uploaded',
-                      style: CxText.caption,
-                    ),
-                    const SizedBox(height: 10),
-                  ],
-
-                  // Empty upload tile
-                  if (_prescriptions.isEmpty)
-                    Material(
-                      color: CxColors.brandSurface,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: CxRadius.mdAll,
-                        side: BorderSide(color: CxColors.brand.withValues(alpha: 0.4), width: 1.5),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                      onTap: _isPicking ? null : _showPresSourcePicker,
-                      child: Container(
-                        width: double.infinity,
-                        padding: const EdgeInsets.symmetric(vertical: 22),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _isPicking
-                                ? const SizedBox(
-                                    width: 24, height: 24,
-                                    child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: AppColors.brandGreen))
-                                : const Icon(Icons.upload_file_outlined,
-                                    size: 30, color: AppColors.brandGreen),
-                            const SizedBox(height: 8),
-                            Text(
-                              _isPicking ? 'Picking…' : 'Tap to upload prescription',
-                              style: const TextStyle(
-                                  fontSize: 15,
-                                  fontWeight: FontWeight.w600,
-                                  color: AppColors.brandGreen),
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              'Up to $_maxPrescrips images · JPG or PNG',
-                              style: CxText.caption,
-                            ),
-                          ],
-                        ),
-                      ),
-                      ),
-                    ),
-
-                  // Verification status
-                  if (_prescriptions.isNotEmpty && !_docVerified) ...[
-                    const SizedBox(height: 10),
-                    CxBanner(
-                      tone: CxTone.brand,
-                      icon: Icons.hourglass_top_rounded,
-                      title: 'Prescription uploaded',
-                      message: widget.mode == 'Lab Test'
-                          ? 'Bring original to the branch on appointment day'
-                          : 'Awaiting technician verification',
-                    ),
-                  ],
-                  if (_docVerified) ...[
-                    const SizedBox(height: 10),
-                    const CxBanner(
-                      tone: CxTone.success,
-                      icon: Icons.verified_outlined,
-                      message: 'Document verified by technician',
-                    ),
-                  ],
+                  _buildTimeGrid(),
                 ],
               ),
             ),
+            const SizedBox(height: CxSpace.sm),
 
-          if (_anyDocRequired) const SizedBox(height: CxSpace.sm),
-
-          // ── VIP: Technician Selection ─────────────────────
-          if (widget.isVip) ...[
-            _SectionCard(
-              title: 'Choose Technician',
-              icon: Icons.medical_services_outlined,
-              required: true,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_selectedDate == null || _selectedSlot == null)
-                    const CxBanner(
-                      tone: CxTone.neutral,
-                      message: 'Please select a date and time slot first to see available technicians.',
+            // 2 — Collection / Lab Info
+            _buildSection(
+              index: 2,
+              icon: isHome ? Icons.home_outlined : Icons.local_hospital_outlined,
+              title: isHome ? 'Home Collection' : 'Lab Appointment',
+              isComplete: true,
+              collapsedSummary: collectionCollapsed,
+              headerTrailing: isHome
+                  ? TextButton.icon(
+                      onPressed: _editAddress,
+                      icon: const Icon(Icons.edit_outlined, size: 16),
+                      label: const Text('Edit'),
+                      style: TextButton.styleFrom(
+                        foregroundColor: CxColors.brand,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        minimumSize: const Size(48, 36),
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                        textStyle: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+                      ),
                     )
-                  else ...[
-                    Text(
-                      'Available for ${_selectedSlot!.label} on ${_formatDate(_selectedDate!)}',
-                      style: CxText.bodySecondary,
-                    ),
-                    const SizedBox(height: 12),
-                    // TODO: replace with GET /api/technicians?date=_selectedDate&slot=_selectedSlot.time
-                    ..._availableTechnicians
-                        .where((t) => t.available)
-                        .map((t) => _TechnicianTile(
-                      technician: t,
-                      selected: _selectedTechnician?.id == t.id,
-                      onTap: t.available
-                          ? () => setState(() => _selectedTechnician = t)
-                          : null,
-                    )),
-                  ],
-                ],
-              ),
+                  : null,
+              body: _buildCollectionBody(),
             ),
             const SizedBox(height: CxSpace.sm),
-          ],
 
-          // ── Additional Details (Doctor / Self + Notes) ───
-          // (the card above already left the gap — no second one here)
-          _SectionCard(
-            title: 'Additional Details',
-            icon: Icons.edit_note_outlined,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                // Self / Doctor toggle — label and chips on one line
-                Row(children: [
-                  Text('Referred by', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
-                  const SizedBox(width: 12),
-                  _DoctorTypeChip(
-                    label: 'Self',
-                    icon: Icons.person_outline_rounded,
-                    selected: !_isDoctor,
-                    onTap: () => setState(() {
-                      _doctorType = 'self';
-                      _doctorNameController.clear();
-                    }),
-                  ),
-                  const SizedBox(width: 10),
-                  _DoctorTypeChip(
-                    label: 'Doctor',
-                    icon: Icons.local_hospital_outlined,
-                    selected: _isDoctor,
-                    onTap: () => setState(() => _doctorType = 'doctor'),
-                  ),
-                ]),
-
-
-                // Doctor name + optional prescription (only when Doctor chosen)
-                if (_isDoctor) ...[
-                  const SizedBox(height: CxSpace.md),
-                  Row(children: [
-                    Text('Doctor Name', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
-                    const Text(' *', style: TextStyle(color: CxColors.error, fontSize: 13)),
-                  ]),
-                  const SizedBox(height: 6),
-                  TextField(
-                    controller: _doctorNameController,
-                    maxLines: 1,
-                    maxLength: 150,
-                    textInputAction: TextInputAction.next,
-                    textCapitalization: TextCapitalization.words,
-                    style: CxText.body,
-                    decoration: const InputDecoration(
-                      hintText: 'Enter doctor\'s name',
-                      prefixIcon: Icon(Icons.person_outline_rounded, size: 20, color: CxColors.textHint),
-                      counterStyle: CxText.caption,
-                    ),
-                  ),
-                  const SizedBox(height: CxSpace.sm),
-                  Text('Prescription', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
-                  const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textHint)),
-                  const SizedBox(height: 8),
-                  if (_prescriptions.isNotEmpty) ...[
-                    SizedBox(
-                      height: 100,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        padding: const EdgeInsets.only(right: 8),
-                        itemCount: _prescriptions.length +
-                            (_prescriptions.length < _maxPrescrips ? 1 : 0),
-                        separatorBuilder: (_, __) => const SizedBox(width: 8),
-                        itemBuilder: (_, i) {
-                          if (i == _prescriptions.length) {
-                            return _PresAddMoreTile(onTap: _isPicking ? null : _showPresSourcePicker);
-                          }
-                          return _PresThumbnailCard(
-                            doc: _prescriptions[i],
-                            onView: () => _viewPres(i),
-                            onDelete: () => _deletePres(i),
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    Text('${_prescriptions.length} of $_maxPrescrips uploaded', style: CxText.caption),
-                    const SizedBox(height: 8),
-                  ],
-                  if (_prescriptions.isEmpty)
-                    Material(
-                      color: const Color(0xFFF5F5F5),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: CxRadius.mdAll,
-                        side: const BorderSide(color: CxColors.border),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: InkWell(
-                        onTap: _isPicking ? null : _showPresSourcePicker,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              _isPicking
-                                  ? const SizedBox(width: 18, height: 18,
-                                      child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.brandGreen))
-                                  : const Icon(Icons.upload_file_outlined, size: 20, color: AppColors.brandGreen),
-                              const SizedBox(width: 8),
-                              Text(_isPicking ? 'Picking…' : 'Upload prescription (optional)',
-                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500,
-                                      color: AppColors.brandGreen)),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-
-                // Notes — one line, grows while typing; the counter only
-                // shows near the 300-character limit.
-                const SizedBox(height: 10),
-                ValueListenableBuilder<TextEditingValue>(
-                  valueListenable: _notesController,
-                  builder: (_, value, __) => TextField(
-                    controller: _notesController,
-                    minLines: 1,
-                    maxLines: 4,
-                    maxLength: 300,
-                    textInputAction: TextInputAction.done,
-                    textCapitalization: TextCapitalization.sentences,
-                    style: CxText.body,
-                    decoration: InputDecoration(
-                      hintText: 'Notes — any special instructions (optional)',
-                      prefixIcon: const Icon(Icons.notes_rounded, size: 18, color: CxColors.textHint),
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 12, horizontal: 12),
-                      counterText: value.text.length >= 250 ? null : '',
-                      counterStyle: CxText.caption,
-                    ),
-                  ),
-                ),
-              ],
+            // 3 — Additional Details
+            _buildSection(
+              index: 3,
+              icon: Icons.edit_note_outlined,
+              title: 'Additional Details',
+              isComplete: true,
+              collapsedSummary: detailsCollapsed,
+              body: _buildDetailsBody(),
             ),
-          ),
-
-          // ── Family Members (Home Collection only) ─────────
-          if (widget.mode == 'Home Collection') ...[
             const SizedBox(height: CxSpace.sm),
-            _SectionCard(
-              title: 'Family Members (Same Visit)',
-              icon: Icons.group_outlined,
-              trailing: _AddPill(label: 'Add', onTap: _showAddMemberSheet),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (_familyMembers.isEmpty)
-                    const Text(
-                      'Share this visit — one service charge for everyone.',
-                      style: CxText.caption,
-                    ),
-                  ..._familyMembers.map((m) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      _FamilyMemberTile(
-                        member: m,
-                        onRemove: () { m.dispose(); setState(() => _familyMembers.remove(m)); },
-                      ),
-                      // Self / Doctor toggle for family member
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 8),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Referred by', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
-                            const SizedBox(height: 6),
-                            Row(children: [
-                              _DoctorTypeChip(
-                                label: 'Self',
-                                icon: Icons.person_outline_rounded,
-                                selected: !m.isDoctor,
-                                onTap: () => setState(() {
-                                  m.doctorType = 'self';
-                                  m.doctorCtrl.clear();
-                                }),
-                              ),
-                              const SizedBox(width: 10),
-                              _DoctorTypeChip(
-                                label: 'Doctor',
-                                icon: Icons.local_hospital_outlined,
-                                selected: m.isDoctor,
-                                onTap: () => setState(() => m.doctorType = 'doctor'),
-                              ),
-                            ]),
-                            if (m.isDoctor) ...[
-                              const SizedBox(height: CxSpace.md),
-                              Row(children: [
-                                Text('Doctor Name', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
-                                const Text(' *', style: TextStyle(color: CxColors.error, fontSize: 13)),
-                              ]),
-                              const SizedBox(height: 6),
-                              TextField(
-                                controller: m.doctorCtrl,
-                                maxLines: 1,
-                                maxLength: 150,
-                                textInputAction: TextInputAction.next,
-                                textCapitalization: TextCapitalization.words,
-                                style: CxText.body,
-                                decoration: InputDecoration(
-                                  hintText: 'Enter doctor\'s name',
-                                  prefixIcon: const Icon(Icons.person_outline_rounded, size: 20, color: CxColors.textHint),
-                                  counterStyle: CxText.caption,
-                                ),
-                              ),
-                              const SizedBox(height: CxSpace.sm),
-                              Text('Prescription', style: CxText.bodySecondary.copyWith(fontWeight: FontWeight.w600)),
-                              const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textHint)),
-                              const SizedBox(height: 8),
-                              if (m.prescriptions.isNotEmpty) ...[
-                                SizedBox(
-                                  height: 100,
-                                  child: ListView.separated(
-                                    scrollDirection: Axis.horizontal,
-                                    padding: const EdgeInsets.only(right: 8),
-                                    itemCount: m.prescriptions.length +
-                                        (m.prescriptions.length < _maxPrescrips ? 1 : 0),
-                                    separatorBuilder: (_, __) => const SizedBox(width: 8),
-                                    itemBuilder: (_, i) {
-                                      if (i == m.prescriptions.length) {
-                                        return _PresAddMoreTile(onTap: _isPicking ? null : () => _showFamilyPresSourcePicker(m));
-                                      }
-                                      return _PresThumbnailCard(
-                                        doc: m.prescriptions[i],
-                                        onView: () => _viewFamilyPres(m, i),
-                                        onDelete: () => _deleteFamilyPres(m, i),
-                                      );
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                Text('${m.prescriptions.length} of $_maxPrescrips uploaded', style: CxText.caption),
-                                const SizedBox(height: 8),
-                              ],
-                              if (m.prescriptions.isEmpty)
-                                Material(
-                                  color: const Color(0xFFF5F5F5),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: CxRadius.mdAll,
-                                    side: const BorderSide(color: CxColors.border),
-                                  ),
-                                  clipBehavior: Clip.antiAlias,
-                                  child: InkWell(
-                                    onTap: _isPicking ? null : () => _showFamilyPresSourcePicker(m),
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 14),
-                                      child: Row(
-                                        mainAxisAlignment: MainAxisAlignment.center,
-                                        children: [
-                                          _isPicking
-                                              ? const SizedBox(width: 18, height: 18,
-                                                  child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.brandGreen))
-                                              : const Icon(Icons.upload_file_outlined, size: 20, color: AppColors.brandGreen),
-                                          const SizedBox(width: 8),
-                                          Text(_isPicking ? 'Picking…' : 'Upload prescription (optional)',
-                                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500,
-                                                  color: AppColors.brandGreen)),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              const SizedBox(height: CxSpace.sm),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ],
-                  )),
-                ],
+
+            // 4 — Family Members (home collection only)
+            if (isHome) ...[
+              _buildSection(
+                index: 4,
+                icon: Icons.group_outlined,
+                title: 'Family Members',
+                isComplete: true,
+                collapsedSummary: familyCollapsed,
+                body: _buildFamilyBody(),
               ),
-            ),
-          ],
-          ], // ── end page 1 ──────────────────────────────────
-          if (_currentStep == 2) ...[
-
-          const SizedBox(height: CxSpace.sm),
-
-          // ── Billing Summary ───────────────────────────────
-          _SectionCard(
-            title: 'Billing Summary',
-            icon: Icons.calculate_outlined,
-            child: Column(
-              children: [
-                _BillRow('${widget.member.name} (Tests)', '₹${_testsTotal.toInt()}'),
-                ..._familyMembers.map((m) => _BillRow('${m.patient.name}', '₹${m.testsTotal.toInt()}')),
-                if (_isHomeCollection)
-                  _fareLoading
-                    ? const _BillRow('Service Charge', '…')
-                    : _fareError != null
-                      ? _BillRow('Service Charge', _fareError!, sub: true)
-                      : _fareAmount != null
-                        ? _BillRow('Service Charge', '₹${_fareAmount!.toInt()}')
-                        : const _BillRow('Service Charge', 'N/A', sub: true),
-                const Divider(height: 16),
-                _BillRow('Grand Total', '₹${_grandTotal.toInt()}', bold: true),
-                const SizedBox(height: CxSpace.sm),
-                // The amount the customer acts on, set apart.
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  decoration: const BoxDecoration(
-                    color: CxColors.brandSurface,
-                    borderRadius: CxRadius.mdAll,
-                  ),
-                  child: Column(children: [
-                    _BillRow('Pay Now', '₹${_payableNow.toInt()}', bold: true, green: true),
-                    if (_paymentType == 'pay_later')
-                      _BillRow('Due at Collection', '₹${_payableLater.toInt()}', sub: true),
-                  ]),
-                ),
-              ],
-            ),
-          ),
-
-          const SizedBox(height: CxSpace.sm),
-
-          // ── Payment Options (horizontal) ──────────────────
-          _SectionCard(
-            title: 'Payment Option',
-            icon: Icons.payment_outlined,
-            required: true,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                IntrinsicHeight(
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: _PaymentOptionCompact(
-                          selected: _paymentType == 'full',
-                          title: 'Pay Now',
-                          amount: '₹${_grandTotal.toInt()}',
-                          accentColor: _fullPaymentEnabled ? AppColors.brandGreen : AppColors.textHint,
-                          enabled: _fullPaymentEnabled,
-                          onTap: _fullPaymentEnabled ? () => setState(() => _paymentType = 'full') : null,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: _PaymentOptionCompact(
-                          selected: _paymentType == 'pay_later',
-                          title: 'Pay Later',
-                          amount: '₹0 now',
-                          accentColor: AppColors.blue,
-                          enabled: true,
-                          onTap: () => setState(() => _paymentType = 'pay_later'),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-          ], // ── end page 2 ──────────────────────────────────
+              const SizedBox(height: CxSpace.sm),
             ],
+
+            // 5 — Prescription (only if needed)
+            if (prescriptionNeeded) ...[
+              _buildSection(
+                index: 5,
+                icon: Icons.description_outlined,
+                title: 'Prescription',
+                isRequired: _primaryNeedsPrescription,
+                isComplete: _step1Complete,
+                collapsedSummary: prescriptionCollapsed,
+                body: _buildPrescriptionBody(),
+              ),
+              const SizedBox(height: CxSpace.sm),
+            ],
+
+            // 6 — Payment
+            _buildSection(
+              index: 6,
+              icon: Icons.payment_outlined,
+              title: 'Payment',
+              isComplete: true,
+              collapsedSummary: paymentCollapsed,
+              body: _buildPaymentBody(),
             ),
-          ),
-        ],
+          ],
         ),
         ),
       ),
 
-      // ── Bottom: step nav ─────────────────────────────────
+      // ── Bottom: single Pay button ─────────────────────────
       bottomNavigationBar: Container(
-        padding: EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, MediaQuery.of(context).padding.bottom + CxSpace.md),
+        padding: EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter,
+            MediaQuery.of(context).padding.bottom + CxSpace.md),
         decoration: const BoxDecoration(
           color: Colors.white,
           border: Border(top: BorderSide(color: CxColors.border)),
@@ -1901,8 +2031,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            // Error hints
-            if (_currentStep == 0 && !_step0Complete)
+            if (!scheduleComplete)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
@@ -1918,15 +2047,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                               : _currentSlotIntervals.isNotEmpty && _selectedAppointmentTime == null
                                   ? 'Please select an appointment time'
                                   : widget.isVip && _selectedTechnician == null
-                                      ? 'Please choose your preferred technician'
+                                      ? 'Please choose your preferred phlebotomist'
                                       : '',
-                      style: const TextStyle(fontSize: 13, color: CxColors.error, fontWeight: FontWeight.w500),
+                      style: const TextStyle(fontSize: 13, color: CxColors.error,
+                          fontWeight: FontWeight.w500),
                       textAlign: TextAlign.center,
                     )),
                   ],
                 ),
               ),
-            if (_currentStep == 1 && !_step1Complete)
+            if (!_step1Complete)
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Row(
@@ -1936,74 +2066,41 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                     const SizedBox(width: 6),
                     Flexible(child: Text(
                       'Upload prescription for ${widget.member.name} to continue',
-                      style: const TextStyle(fontSize: 13, color: CxColors.error, fontWeight: FontWeight.w500),
+                      style: const TextStyle(fontSize: 13, color: CxColors.error,
+                          fontWeight: FontWeight.w500),
                       textAlign: TextAlign.center,
                     )),
                   ],
                 ),
               ),
-            Row(children: [
-              // Back button on steps 1 and 2
-              if (_currentStep > 0) ...[
-                OutlinedButton(
-                  onPressed: () => setState(() => _currentStep--),
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: CxColors.textPrimary,
-                    side: const BorderSide(color: CxColors.border),
-                    shape: const RoundedRectangleBorder(borderRadius: CxRadius.mdAll),
-                    minimumSize: const Size(0, 52),
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                  ),
-                  child: const Text('Back'),
+            SizedBox(
+              height: 52,
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: _canProceed && !_isProcessing ? _proceedToPayment : null,
+                style: FilledButton.styleFrom(
+                  backgroundColor: CxColors.brand,
+                  foregroundColor: Colors.white,
+                  disabledBackgroundColor: _isProcessing ? CxColors.brand : CxColors.border,
+                  disabledForegroundColor: _isProcessing ? Colors.white : CxColors.textHint,
+                  shape: const RoundedRectangleBorder(borderRadius: CxRadius.mdAll),
+                  textStyle: CxText.button,
                 ),
-                const SizedBox(width: 10),
-              ],
-              // Next / Pay button
-              Expanded(
-                child: SizedBox(
-                  height: 52,
-                  child: _currentStep < 2
-                      ? FilledButton(
-                          onPressed: (_currentStep == 0 ? _step0Complete : _step1Complete)
-                              ? () => setState(() => _currentStep++)
-                              : null,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: CxColors.brand,
-                            foregroundColor: Colors.white,
-                            disabledBackgroundColor: CxColors.border,
-                            disabledForegroundColor: CxColors.textHint,
-                            shape: const RoundedRectangleBorder(borderRadius: CxRadius.mdAll),
-                            textStyle: CxText.button,
-                          ),
-                          child: Text(_currentStep == 0 ? 'Next: Details →' : 'Review & Pay →'),
-                        )
-                      : FilledButton(
-                          onPressed: _canProceed && !_isProcessing ? _proceedToPayment : null,
-                          style: FilledButton.styleFrom(
-                            backgroundColor: CxColors.brand,
-                            foregroundColor: Colors.white,
-                            disabledBackgroundColor: _isProcessing ? CxColors.brand : CxColors.border,
-                            disabledForegroundColor: _isProcessing ? Colors.white : CxColors.textHint,
-                            shape: const RoundedRectangleBorder(borderRadius: CxRadius.mdAll),
-                            textStyle: CxText.button,
-                          ),
-                          child: _isProcessing
-                              ? const SizedBox(width: 20, height: 20,
-                                  child: CircularProgressIndicator(strokeWidth: 2,
-                                      valueColor: AlwaysStoppedAnimation<Color>(Colors.white)))
-                              : Text(
-                                  _paymentType == 'pay_later'
-                                      ? 'Confirm Booking · Pay Later'
-                                      : _paymentType == 'cash'
-                                          ? 'Confirm Booking · Pay Cash'
-                                          : 'Pay ₹${_payableNow.toInt()} via Razorpay',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                ),
-                        ),
-                ),
+                child: _isProcessing
+                    ? const SizedBox(width: 20, height: 20,
+                        child: CircularProgressIndicator(strokeWidth: 2,
+                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white)))
+                    : Text(
+                        _paymentType == 'pay_later'
+                            ? 'Confirm Booking · Pay Later'
+                            : _paymentType == 'cash'
+                                ? 'Confirm Booking · Pay Cash'
+                                : 'Pay ₹${_payableNow.toInt()} via Razorpay',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
               ),
-            ]),
+            ),
           ],
           ),
           ),
@@ -2013,9 +2110,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     );
   }
 }
-
-
-
 // ─── Technician Tile ──────────────────────────────────────────────────────────
 
 class _TechnicianTile extends StatelessWidget {
@@ -2530,7 +2624,7 @@ class _BookingSuccessScreen extends StatelessWidget {
                         ),
                         if (booking.isVip && booking.selectedTechnician != null)
                           _ConfirmRow(Icons.medical_services_outlined,
-                              'Technician', booking.selectedTechnician!.name),
+                              'Phlebotomist', booking.selectedTechnician!.name),
                         if (booking.mode == 'Home Collection') ...[
                           if (booking.address != null && booking.address!.isNotEmpty)
                             _ConfirmRow(Icons.home_outlined, 'Address', booking.address!),
@@ -2543,7 +2637,7 @@ class _BookingSuccessScreen extends StatelessWidget {
                         if (booking.mode == 'Lab Test' && booking.branch != null)
                           if (booking.branch != null) _ConfirmRow(Icons.local_hospital_outlined, 'Branch', booking.branch!.name),
                         if (booking.selectedTechnician != null)
-                          _ConfirmRow(Icons.medical_services_outlined, 'Technician',
+                          _ConfirmRow(Icons.medical_services_outlined, 'Phlebotomist',
                               '${booking.selectedTechnician!.name}  ★ ${booking.selectedTechnician!.rating}'),
                       ],
                     ),
@@ -2593,7 +2687,7 @@ class _BookingSuccessScreen extends StatelessWidget {
                             _NextStep('4', 'Reports will be shared within the promised time'),
                           ]
                         : const [
-                            _NextStep('1', 'A technician has been allocated to your booking'),
+                            _NextStep('1', 'A phlebotomist has been allocated to your booking'),
                             _NextStep('2', 'You will receive a call 1 hour before the appointment'),
                             _NextStep('3', 'Keep your samples ready as per test requirements'),
                             _NextStep('4', 'Reports will be shared within the promised time'),
@@ -2657,7 +2751,7 @@ class _BookingScheduledScreen extends StatelessWidget {
                     tone: CxTone.info,
                     title: 'Booking Confirmed!',
                     reference: booking.referenceNo,
-                    message: 'A technician will be assigned closer to your appointment time.',
+                    message: 'A phlebotomist will be assigned closer to your appointment time.',
                   ),
 
                   const SizedBox(height: CxSpace.md),
@@ -2694,8 +2788,8 @@ class _BookingScheduledScreen extends StatelessWidget {
                     tone: CxTone.info,
                     steps: [
                       _NextStep('1', 'Your booking is confirmed and saved'),
-                      _NextStep('2', 'A technician will be assigned ~1 hour before your slot'),
-                      _NextStep('3', 'You will receive a call before the technician arrives'),
+                      _NextStep('2', 'A phlebotomist will be assigned ~1 hour before your slot'),
+                      _NextStep('3', 'You will receive a call before the phlebotomist arrives'),
                       _NextStep('4', 'Keep your samples ready as per test requirements'),
                     ],
                   ),
@@ -3140,12 +3234,14 @@ class _AddMemberSheet extends StatefulWidget {
   final Set<int> excludedPatientIds;
   final void Function(_FamilyMember) onAdd;
   final VoidCallback? onMemberAdded;
+  final bool isHomeCollection;
 
   const _AddMemberSheet({
     required this.primaryPatientId,
     required this.excludedPatientIds,
     required this.onAdd,
     this.onMemberAdded,
+    this.isHomeCollection = true,
   });
 
   @override
@@ -3175,7 +3271,7 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
   String? _dobError;
   String? _genderError;
   static const _genders   = ['Male', 'Female', 'Other'];
-  static const _relations = ['Spouse', 'Father', 'Mother', 'Son', 'Daughter', 'Brother', 'Sister', 'Other'];
+  static const _relations = ['Spouse', 'Father', 'Mother', 'Son', 'Daughter', 'Brother', 'Sister', 'Friend', 'Other'];
 
   // Tests load one page at a time, searched on the server.
   final PackagePager _pager = PackagePager();
@@ -3768,23 +3864,51 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     ]);
   }
 
+  void _showTestDetail(TestModel t) {
+    final checked = _selectedTests.containsKey(t.id);
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => TestDetailSheet(
+        test: t,
+        inCart: checked,
+        onToggleCart: () {
+          setState(() {
+            if (_selectedTests.containsKey(t.id)) {
+              _selectedTests.remove(t.id);
+            } else {
+              _selectedTests[t.id] = t;
+            }
+          });
+        },
+      ),
+    );
+  }
+
   // Compact pick row (~44px): checkbox, name (+ Package tag), price.
   Widget _buildTestTile(TestModel t) {
     final checked = _selectedTests.containsKey(t.id);
-    void toggle() => setState(() {
-          if (checked) {
-            _selectedTests.remove(t.id);
-          } else {
-            _selectedTests[t.id] = t;
-          }
-        });
+    final disabled = widget.isHomeCollection ? !t.availableForHome : !t.availableForLab;
+    void toggle() {
+      if (disabled) return;
+      setState(() {
+        if (checked) {
+          _selectedTests.remove(t.id);
+        } else {
+          _selectedTests[t.id] = t;
+        }
+      });
+    }
     return Semantics(
-      button: true,
+      button: !disabled,
       selected: checked,
-      child: Material(
+      child: Opacity(
+        opacity: disabled ? 0.45 : 1.0,
+        child: Material(
         color: checked ? CxColors.brandSurface : Colors.white,
         child: InkWell(
-          onTap: toggle,
+          onTap: disabled ? null : toggle,
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 44),
             child: Padding(
@@ -3794,7 +3918,7 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
                   width: 40,
                   child: Checkbox(
                     value: checked,
-                    onChanged: (_) => toggle(),
+                    onChanged: disabled ? null : (_) => toggle(),
                     activeColor: AppColors.brandGreen,
                     visualDensity: VisualDensity.compact,
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -3806,14 +3930,28 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
                     if (t.type == 'package')
                       const Text('Package',
                           style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
+                    if (disabled)
+                      Text(
+                        !t.availableForHome ? 'Lab visit only' : 'Home collection only',
+                        style: const TextStyle(fontSize: 11, color: CxColors.textHint, fontWeight: FontWeight.w500),
+                      ),
                   ]),
                 ),
                 const SizedBox(width: 8),
                 Text('₹${t.finalPrice.toInt()}',
                     style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _showTestDetail(t),
+                  child: const Padding(
+                    padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
+                    child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
+                  ),
+                ),
               ]),
             ),
           ),
+        ),
         ),
       ),
     );

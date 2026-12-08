@@ -101,7 +101,6 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
   bool _loadingTests = false;
   String _searchQuery = '';
   int?   _selectedPackageCategoryId;  // null = All
-  String _selectedAudience = 'General'; // General (= all) / Men / Women / Kids
   bool _showOffersOnly = false;
 
   final List<BranchModel> _branches = [];
@@ -219,7 +218,6 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       final page = await ApiService.getPackagesPage(
         search:             _searchQuery,
         packageCategoryId:  _selectedPackageCategoryId,
-        audience:           _selectedAudience == 'General' ? null : _selectedAudience.toLowerCase(),
         offersOnly:         _showOffersOnly,
         limit:              _pageSize,
         mode:               _isLabTest ? 'lab' : 'home',
@@ -246,7 +244,6 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       final page = await ApiService.getPackagesPage(
         search:             _searchQuery,
         packageCategoryId:  _selectedPackageCategoryId,
-        audience:           _selectedAudience == 'General' ? null : _selectedAudience.toLowerCase(),
         offersOnly:         _showOffersOnly,
         limit:              _pageSize,
         offset:             _allTests.length,
@@ -714,6 +711,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
               _addressAutoApplied = false;
               _addressConfirmed   = false;
             });
+            widget.onBack?.call();
           },
         ),
       ),
@@ -766,7 +764,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => _TestDetailSheet(
+      builder: (_) => TestDetailSheet(
         test: test,
         inCart: _inCart(test),
         onToggleCart: () => _toggleCart(test),
@@ -990,9 +988,9 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
           shadowColor: CxColors.border,
           backgroundColor: CxColors.page,
           bottom: PreferredSize(
-            // Exactly the content below: 8 + 48 search + 6 + 30 chips + 5 +
-            // 30 chips + 8 = 135. A larger number left an empty band.
-            preferredSize: const Size.fromHeight(135),
+            // Exactly the content below: 8 + 48 search + 6 + 30 chips + 8 = 100.
+            // A larger number leaves an empty band above the search bar.
+            preferredSize: const Size.fromHeight(100),
             child: Container(
               color: CxColors.page,
               child: Column(
@@ -1070,7 +1068,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  // Group tabs: Offers + General/Men/Women/Kids
+                  // Offers chip + category tabs in one scrollable row
                   SizedBox(
                     height: 30,
                     child: ListView(
@@ -1086,28 +1084,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                             _loadTests();
                           },
                         ),
-                        ...['General', 'Men', 'Women', 'Kids'].map((g) => Padding(
-                          padding: const EdgeInsets.only(left: 8),
-                          child: _CategoryTab(
-                            label: g == 'General' ? 'All' : g,
-                            selected: _selectedAudience == g,
-                            onTap: () {
-                              setState(() => _selectedAudience = g);
-                              _loadTests();
-                            },
-                          ),
-                        )),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(height: 5),
-                  // Category tabs
-                  SizedBox(
-                    height: 30,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
-                      children: [
+                        const SizedBox(width: 8),
                         _CategoryTab(
                           label: 'All',
                           selected: _selectedPackageCategoryId == null,
@@ -1221,12 +1198,17 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                         padding: EdgeInsets.zero,
                         itemCount: _filteredTests.length,
                         separatorBuilder: (_, __) => const Divider(height: 1, color: CxColors.border),
-                        itemBuilder: (_, i) => _TestCard(
-                          test: _filteredTests[i],
-                          inCart: _inCart(_filteredTests[i]),
-                          onAdd: () => _toggleCart(_filteredTests[i]),
-                          onTap: () => _showTestDetail(_filteredTests[i]),
-                        ),
+                        itemBuilder: (_, i) {
+                          final t = _filteredTests[i];
+                          final disabled = _isLabTest ? !t.availableForLab : !t.availableForHome;
+                          return _TestCard(
+                            test: t,
+                            inCart: _inCart(t),
+                            disabled: disabled,
+                            onAdd: disabled ? () {} : () => _toggleCart(t),
+                            onTap: () => _showTestDetail(t),
+                          );
+                        },
                       ),
                     ),
                   ),
@@ -1617,7 +1599,7 @@ class _AddressConfirmSheet extends StatelessWidget {
             ),
           ]),
           const SizedBox(height: 4),
-          const Text('The technician will come to this address.', style: CxText.bodySecondary),
+          const Text('The phlebotomist will come to this address.', style: CxText.bodySecondary),
           const SizedBox(height: 12),
           Container(
             width: double.infinity,
@@ -3098,6 +3080,7 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
 class _TestCard extends StatelessWidget {
   final TestModel test;
   final bool inCart;
+  final bool disabled;
   final VoidCallback onAdd;
   final VoidCallback onTap;
   const _TestCard({
@@ -3105,6 +3088,7 @@ class _TestCard extends StatelessWidget {
     required this.inCart,
     required this.onAdd,
     required this.onTap,
+    this.disabled = false,
   });
 
   @override
@@ -3112,16 +3096,18 @@ class _TestCard extends StatelessWidget {
     // A compact row inside the bordered list. Tapping it adds / removes the
     // test (same as before).
     final meta = [
-      if (test.reportStatus.trim().isNotEmpty) 'Report in ${formatReportTat(test.reportStatus)}',
-      if (test.category.trim().isNotEmpty) test.category,
+      if ((test.paramCount ?? 0) > 0) '${test.paramCount} parameters',
+      if (test.reportStatus.trim().isNotEmpty) 'Report within ${formatReportTat(test.reportStatus)}',
     ].join(' · ');
     return Semantics(
-      button: true,
+      button: !disabled,
       selected: inCart,
+      child: Opacity(
+      opacity: disabled ? 0.45 : 1.0,
       child: Material(
       color: inCart ? CxColors.brandSurface : Colors.white,
       child: InkWell(
-      onTap: onAdd,
+      onTap: disabled ? null : onAdd,
       child: Padding(
         padding: const EdgeInsets.fromLTRB(CxSpace.md, 10, CxSpace.lg, 10),
         child: Row(
@@ -3133,7 +3119,7 @@ class _TestCard extends StatelessWidget {
               height: 24,
               child: Checkbox(
                 value: inCart,
-                onChanged: (_) => onAdd(),
+                onChanged: disabled ? null : (_) => onAdd(),
                 activeColor: CxColors.brand,
                 side: const BorderSide(color: CxColors.textHint, width: 1.5),
                 shape: const CircleBorder(),
@@ -3147,8 +3133,19 @@ class _TestCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(test.name, style: CxText.cardTitle),
-                  if (meta.isNotEmpty || test.docRequired) ...[
+                  Text.rich(TextSpan(children: [
+                    TextSpan(text: test.name, style: CxText.cardTitle),
+                    if (test.testCode != null) ...[
+                      const TextSpan(text: ' '),
+                      TextSpan(
+                        text: '(${test.testCode})',
+                        style: const TextStyle(
+                          fontSize: 12, fontWeight: FontWeight.w400,
+                          color: CxColors.textSecondary),
+                      ),
+                    ],
+                  ])),
+                  if (meta.isNotEmpty || test.docRequired || disabled) ...[
                     const SizedBox(height: 3),
                     Text.rich(
                       TextSpan(children: [
@@ -3157,6 +3154,11 @@ class _TestCard extends StatelessWidget {
                           TextSpan(
                             text: '${meta.isNotEmpty ? ' · ' : ''}⚠ Rx',
                             style: const TextStyle(fontWeight: FontWeight.w700, color: CxColors.warning),
+                          ),
+                        if (disabled)
+                          TextSpan(
+                            text: '${(meta.isNotEmpty || test.docRequired) ? ' · ' : ''}${!test.availableForHome ? 'Lab visit only' : 'Home collection only'}',
+                            style: const TextStyle(fontWeight: FontWeight.w600, color: CxColors.textHint),
                           ),
                       ]),
                       style: CxText.caption,
@@ -3188,8 +3190,18 @@ class _TestCard extends StatelessWidget {
                 ],
               ],
             ),
+            // Info button — opens detail sheet without adding to cart
+            GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: const Padding(
+                padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
+                child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
+              ),
+            ),
           ],
         ),
+      ),
       ),
       ),
       ),
@@ -3231,13 +3243,14 @@ String _inrGroup(int n) {
   return '${neg ? '-' : ''}${parts.join(',')},$last3';
 }
 
-/// "24" (hours) → "1 day", "6" → "6 hours"; anything else as it is.
+/// "24" → "24 hours", "6" → "6 hours"; anything else as-is.
 String formatReportTat(String raw) {
-  final hours = int.tryParse(raw.trim());
-  if (hours == null) return raw.trim();
-  if (hours < 24) return '$hours hour${hours == 1 ? '' : 's'}';
-  final days = hours ~/ 24;
-  return '$days day${days == 1 ? '' : 's'}';
+  final trimmed = raw.trim();
+  // Strip trailing " hrs" suffix if server sends it
+  final numStr = trimmed.replaceAll(RegExp(r'\s*hrs?$', caseSensitive: false), '').trim();
+  final hours = int.tryParse(numStr);
+  if (hours == null) return trimmed;
+  return '$hours hour${hours == 1 ? '' : 's'}';
 }
 
 // ─── Section Header ───────────────────────────────────────────────────────────
@@ -3259,20 +3272,63 @@ class _SectionHeader extends StatelessWidget {
 
 // ─── Test Detail Sheet ────────────────────────────────────────────────────────
 
-class _TestDetailSheet extends StatelessWidget {
+class TestDetailSheet extends StatefulWidget {
   final TestModel test;
   final bool inCart;
   final VoidCallback onToggleCart;
-  const _TestDetailSheet({
+  const TestDetailSheet({
+    super.key,
     required this.test,
     required this.inCart,
     required this.onToggleCart,
   });
 
-  String _formatTat(String raw) => formatReportTat(raw);
+  @override
+  State<TestDetailSheet> createState() => TestDetailSheetState();
+}
+
+class TestDetailSheetState extends State<TestDetailSheet> {
+  bool _loading = false;
+  List<Map<String, dynamic>> _sections = [];
+  List<Map<String, dynamic>> _flatItems = [];
+  int _totalParams = 0;
+  final Set<String> _expandedSections = {};
+
+  @override
+  void initState() {
+    super.initState();
+    final pt = (widget.test.packageType ?? '').toLowerCase();
+    debugPrint('[components] initState  id=${widget.test.id}  testCode=${widget.test.testCode}  packageType=${widget.test.packageType}  pt="$pt"');
+    if (widget.test.testCode != null && pt != 'individual' && pt.isNotEmpty) {
+      _loadComponents();
+    } else {
+      debugPrint('[components] skipping load — testCode=${widget.test.testCode}  pt="$pt"');
+    }
+  }
+
+  Future<void> _loadComponents() async {
+    debugPrint('[components] loading  id=${widget.test.id}  testCode=${widget.test.testCode}  packageType=${widget.test.packageType}');
+    setState(() => _loading = true);
+    final data = await ApiService.getTestComponents(widget.test.id);
+    if (!mounted) return;
+    if (data != null) {
+      debugPrint('[components] response  packageType=${data['packageType']}  sections=${(data['sections'] as List?)?.length ?? 0}  flatItems=${(data['flatItems'] as List?)?.length ?? 0}  totalParams=${data['totalParams']}');
+      setState(() {
+        _sections   = List<Map<String, dynamic>>.from(data['sections'] ?? []);
+        _flatItems  = List<Map<String, dynamic>>.from(data['flatItems'] ?? []);
+        _totalParams = (data['totalParams'] as num?)?.toInt() ?? 0;
+      });
+    } else {
+      debugPrint('[components] API returned null — network error or server error');
+    }
+    setState(() => _loading = false);
+  }
 
   @override
   Widget build(BuildContext context) {
+    final test = widget.test;
+    final hasComponents = _loading || _sections.isNotEmpty || _flatItems.isNotEmpty;
+
     return CustomerThemeScope(
       child: Align(
       alignment: Alignment.bottomCenter,
@@ -3283,7 +3339,7 @@ class _TestDetailSheet extends StatelessWidget {
       ),
       constraints: BoxConstraints(
           maxWidth: CxSize.sheetMaxWidth,
-          maxHeight: MediaQuery.of(context).size.height * 0.80),
+          maxHeight: MediaQuery.of(context).size.height * 0.85),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -3294,62 +3350,87 @@ class _TestDetailSheet extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Wrap(
-                    spacing: CxSpace.sm,
-                    runSpacing: 4,
-                    children: [
-                      CxChip(
-                        label: test.type == 'package' ? 'Package' : 'Test',
-                        icon: test.type == 'package' ? Icons.inventory_2_outlined : Icons.science_outlined,
-                        tone: test.type == 'package' ? CxTone.brand : CxTone.info,
-                      ),
-                      if (test.hasOffer)
-                        CxChip(
-                          label: '${(test.offerPercent ?? 0).toInt()}% OFF',
-                          icon: Icons.local_offer_outlined,
-                          tone: CxTone.offer,
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: CxSpace.md),
-                  Text(test.name, style: CxText.pageTitle),
                   const SizedBox(height: CxSpace.sm),
-                  Text(test.description, style: CxText.body.copyWith(color: CxColors.textSecondary)),
-                  const SizedBox(height: CxSpace.lg),
-                  const Divider(height: 1),
+                  Text(test.name, style: CxText.pageTitle),
                   const SizedBox(height: CxSpace.md),
-                  _InfoRow('Category', test.category),
-                  _InfoRow('Report Status', _formatTat(test.reportStatus)),
-                  _InfoRow('Prescription',
-                      test.docRequired ? 'Required' : 'Not required',
-                      highlight: test.docRequired),
-                  if (test.preInstructions != null) ...[
-                    const SizedBox(height: CxSpace.sm),
-                    CxBanner(
-                      tone: CxTone.success,
-                      icon: Icons.checklist_rounded,
-                      message: 'Preparation: ${test.preInstructions!}',
+
+                  // ── Component accordion (Group / Pack) ──────────────────
+                  if (hasComponents) ...[
+                    // Profile header bar
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(horizontal: CxSpace.md, vertical: 10),
+                      decoration: BoxDecoration(
+                        color: CxColors.surfaceMuted,
+                        borderRadius: CxRadius.mdAll,
+                      ),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(children: [
+                            const Text('Profile', style: CxText.cardTitle),
+                            if ((widget.test.packageType ?? '').isNotEmpty) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: AppColors.brandGreen.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  widget.test.packageType!,
+                                  style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: AppColors.brandGreen),
+                                ),
+                              ),
+                            ],
+                          ]),
+                          if (_totalParams > 0)
+                            Text('$_totalParams parameters', style: CxText.caption),
+                        ],
+                      ),
                     ),
-                    const SizedBox(height: CxSpace.sm),
+
+                    if (_loading)
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: CxSpace.xl),
+                        child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                      )
+                    else ...[
+                      // Accordion sections (Pack groups)
+                      for (final section in _sections)
+                        ComponentSection(
+                          groupName: section['groupName'] as String? ?? '',
+                          items: List<Map<String, dynamic>>.from(section['items'] ?? []),
+                          expanded: _expandedSections.contains(section['groupCode'] as String? ?? ''),
+                          onTap: () {
+                            final code = section['groupCode'] as String? ?? '';
+                            setState(() {
+                              if (_expandedSections.contains(code)) {
+                                _expandedSections.remove(code);
+                              } else {
+                                _expandedSections.add(code);
+                              }
+                            });
+                          },
+                        ),
+
+                      // Flat individual tests (Group type or Pack loose items)
+                      for (int i = 0; i < _flatItems.length; i++) ...[
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 11),
+                          child: Text(
+                            _flatItems[i]['testName'] as String? ?? '',
+                            style: CxText.bodySecondary,
+                          ),
+                        ),
+                        if (i < _flatItems.length - 1)
+                          const Divider(height: 1),
+                      ],
+                    ],
+                    const SizedBox(height: CxSpace.md),
                   ],
-                  if (test.docRequired) ...[
-                    const SizedBox(height: CxSpace.sm),
-                    const CxBanner(
-                      tone: CxTone.warning,
-                      message: 'Full payment is available only after a technician verifies your uploaded prescription.',
-                    ),
-                    const SizedBox(height: CxSpace.xs),
-                  ],
-                  _InfoRow('Original Price', '₹${test.originalPrice.toInt()}'),
-                  if (test.hasOffer) ...[
-                    _InfoRow('Discount',
-                        '${(test.offerPercent ?? 0).toInt()}%'),
-                    _InfoRow('Offer Valid',
-                        '${test.startDate ?? ''} – ${test.endDate ?? ''}'),
-                  ],
-                  _InfoRow('Final Price', '₹${test.finalPrice.toInt()}',
-                      highlight: true),
-                  const SizedBox(height: 20),
+
+                  const SizedBox(height: 8),
                 ],
               ),
             ),
@@ -3375,12 +3456,12 @@ class _TestDetailSheet extends StatelessWidget {
               ),
               const SizedBox(width: CxSpace.lg),
               Expanded(
-                child: inCart
+                child: widget.inCart
                     ? CxButton.destructive(
                         icon: Icons.remove_shopping_cart_outlined,
                         label: 'Remove from cart',
                         onPressed: () {
-                          onToggleCart();
+                          widget.onToggleCart();
                           Navigator.pop(context);
                         },
                       )
@@ -3388,7 +3469,7 @@ class _TestDetailSheet extends StatelessWidget {
                         icon: Icons.add_shopping_cart_rounded,
                         label: 'Add to cart',
                         onPressed: () {
-                          onToggleCart();
+                          widget.onToggleCart();
                           Navigator.pop(context);
                         },
                       ),
@@ -3403,36 +3484,63 @@ class _TestDetailSheet extends StatelessWidget {
   }
 }
 
-class _InfoRow extends StatelessWidget {
-  final String label;
-  final String value;
-  final bool highlight;
-  const _InfoRow(this.label, this.value, {this.highlight = false});
+// Single accordion section: group header + expandable individual tests
+class ComponentSection extends StatelessWidget {
+  final String groupName;
+  final List<Map<String, dynamic>> items;
+  final bool expanded;
+  final VoidCallback onTap;
+  const ComponentSection({
+    super.key,
+    required this.groupName,
+    required this.items,
+    required this.expanded,
+    required this.onTap,
+  });
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 7),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          SizedBox(
-            width: 130,
-            child: Text(label, style: CxText.bodySecondary),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 12),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(groupName, style: CxText.cardTitle),
+                ),
+                Icon(
+                  expanded ? Icons.keyboard_arrow_up_rounded : Icons.keyboard_arrow_down_rounded,
+                  size: 20,
+                  color: CxColors.textSecondary,
+                ),
+              ],
+            ),
           ),
-          Expanded(
-            child: Text(value,
-                style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: highlight
-                        ? FontWeight.w700
-                        : FontWeight.w500,
-                    color: highlight
-                        ? CxColors.brand
-                        : CxColors.textPrimary)),
+        ),
+        if (expanded)
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (int i = 0; i < items.length; i++) ...[
+                Padding(
+                  padding: const EdgeInsets.only(left: CxSpace.sm, bottom: 10, top: 2),
+                  child: Text(
+                    items[i]['testName'] as String? ?? '',
+                    style: CxText.bodySecondary,
+                  ),
+                ),
+                if (i < items.length - 1)
+                  const Divider(height: 1, indent: CxSpace.sm),
+              ],
+              const SizedBox(height: 4),
+            ],
           ),
-        ],
-      ),
+        const Divider(height: 1),
+      ],
     );
   }
 }
@@ -4194,7 +4302,7 @@ class _PrescriptionUploadSheetState extends State<PrescriptionUploadSheet> {
                   const CxBanner(
                     tone: CxTone.brand,
                     icon: Icons.info_outline_rounded,
-                    message: "Upload your doctor's prescription. You can add up to 5 images. Our technician will review and assign the right tests.",
+                    message: "Upload your doctor's prescription. You can add up to 5 images. Our phlebotomist will review and assign the right tests.",
                   ),
 
                   const SizedBox(height: CxSpace.lg),
@@ -4787,10 +4895,10 @@ class _ActiveLabBanner extends StatelessWidget {
     final statusText = lab.collected
         ? 'Sample collected — processing at lab'
         : lab.arrived
-            ? 'Technician has arrived!'
+            ? 'Phlebotomist has arrived!'
             : lab.enRoute
-                ? 'Technician en route to you'
-                : 'Finding technician…';
+                ? 'Phlebotomist en route to you'
+                : 'Finding phlebotomist…';
     final statusColor = lab.collected
         ? const Color(0xFF6A1B9A)
         : lab.arrived
@@ -4843,7 +4951,7 @@ class _ActiveLabBanner extends StatelessWidget {
                       const SizedBox(height: 2),
                       Text(
                         lab.technicianName.isNotEmpty
-                            ? 'Technician: ${lab.technicianName}'
+                            ? 'Phlebotomist: ${lab.technicianName}'
                             : 'Lab Collection',
                         style: const TextStyle(
                           color: Colors.white,

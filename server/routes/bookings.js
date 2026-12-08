@@ -83,8 +83,9 @@ router.put('/:bookingId/lab-status',    adminSecret, bookingController.updateLab
 
 // PUT /api/bookings/:bookingId/admin-status — full admin status override
 // Updates ip_bookings + ip_technician_collection + ip_booking_requests in sync
-// Secured by X-Admin-Secret header (value = ADMIN_WEBHOOK_SECRET in .env)
-router.put('/:bookingId/admin-status',  adminSecret, bookingController.updateAdminStatus);
+// Secured by HMAC-SHA256: sign bookingId (from body) + timestamp with ADMIN_PORTAL_SECRET.
+// Body must include bookingId matching the URL param (used as the signing field).
+router.put('/:bookingId/admin-status',  adminBodyAuth('bookingId'), bookingController.updateAdminStatus);
 
 // POST /api/bookings/admin — create booking from admin portal + auto-dispatch same-day
 // Secured by HMAC-SHA256 shared secret (adminAuth middleware), not JWT
