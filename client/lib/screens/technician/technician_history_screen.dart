@@ -158,6 +158,7 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
 
             return TechnicianBooking(
               id:                 'BK${map['booking_id'] ?? ''}',
+              bookingRef:         map['booking_ref']?.toString(),
               referenceNo:        map['reference_no']       as String?,
               collectionNotes:    map['collection_notes']   as String?,
               customerName:       (map['patient_name']       as String? ?? 'Patient').toUpperCase(),
@@ -592,8 +593,8 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
               Expanded(
                 child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                   const Text('Booking Details', style: TechText.sheetTitle),
-                  if (b.referenceNo != null)
-                    Text(b.referenceNo!, style: TechText.bodySecondary),
+                  if (b.numbersLabel.isNotEmpty)
+                    Text(b.numbersLabel, style: TechText.bodySecondary),
                 ]),
               ),
               TechStatusChip(
@@ -904,7 +905,7 @@ class _HistoryCard extends StatelessWidget {
     final statusColor   = _historyStatusColor(booking.status);
     final totalCollected = booking.serviceChargePaid + booking.testsTotal;
     final movedTo = _movedToLabel(booking, formatDate);
-    final ref = booking.referenceNo?.trim() ?? '';
+    final ref = booking.numbersLabel;   // Booking No. · Ref No.
     final address = [booking.address, booking.city].where((s) => s.isNotEmpty).join(', ');
     final hasTime = booking.timeSlot.isNotEmpty && booking.timeSlot != '—';
     final by = _rescheduledByLabel(booking);
@@ -973,12 +974,16 @@ class _HistoryCard extends StatelessWidget {
                     Row(children: [
                       const Icon(Icons.tag_rounded, size: 13, color: AppColors.textSecondary),
                       const SizedBox(width: 3),
+                      // Both numbers on one line; shrinks rather than cutting the Ref No.
                       Flexible(
-                        child: Text(ref,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(ref,
+                              maxLines: 1,
+                              style: const TextStyle(
+                                  fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
+                        ),
                       ),
                     ]),
                   ],

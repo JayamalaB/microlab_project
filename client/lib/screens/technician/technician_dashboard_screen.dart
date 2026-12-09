@@ -324,6 +324,8 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
             patientLat: booking.patientLat,
             patientLng: booking.patientLng,
             hospital: booking.hospital,
+            bookingRef: booking.bookingRef,
+            referenceNo: booking.referenceNo,
           ),
         );
         _cachedPending = null;
@@ -943,6 +945,8 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
           patientLat: booking.patientLat,
           patientLng: booking.patientLng,
           hospital: booking.hospital,
+          bookingRef: booking.bookingRef,
+          referenceNo: booking.referenceNo,
           startInEnRoute: true, // Skip the redundant internal "Start Journey" button
         ),
       ),
@@ -982,6 +986,8 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
             patientLat: booking.patientLat,
             patientLng: booking.patientLng,
             hospital: booking.hospital,
+            bookingRef: booking.bookingRef,
+            referenceNo: booking.referenceNo,
           );
           _cachedPending = null; // ✅ Invalidate cache
         });
@@ -1003,6 +1009,8 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
           patientLat: booking.patientLat,
           patientLng: booking.patientLng,
           hospital: booking.hospital,
+          bookingRef: booking.bookingRef,
+          referenceNo: booking.referenceNo,
           startInEnRoute: true,
         ),
       ),
@@ -1437,7 +1445,7 @@ class _PendingBookingCard extends StatelessWidget {
                          booking.status == 'Destination Reached' ||
                          booking.status == 'Collection Started';
     final isConfirmed = booking.status == 'Confirmed';
-    final ref = booking.referenceNo?.trim() ?? '';
+    final ref = booking.numbersLabel;   // Booking No. · Ref No.
     final address = [booking.address, booking.city, booking.pincode]
         .where((s) => s.isNotEmpty).join(', ');
 
@@ -1507,12 +1515,16 @@ class _PendingBookingCard extends StatelessWidget {
                     Row(children: [
                       const Icon(Icons.tag_rounded, size: 13, color: AppColors.textSecondary),
                       const SizedBox(width: 3),
+                      // Both numbers on one line; shrinks rather than cutting the Ref No.
                       Flexible(
-                        child: Text(ref,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          alignment: Alignment.centerLeft,
+                          child: Text(ref,
+                              maxLines: 1,
+                              style: const TextStyle(
+                                  fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.textSecondary)),
+                        ),
                       ),
                     ]),
                   ],

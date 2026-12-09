@@ -29,6 +29,9 @@ class TechnicianActiveJobScreen extends StatefulWidget {
   final String hospital;
   // When true the screen opens already in enRoute state (tech started from dashboard)
   final bool startInEnRoute;
+  // Passed on to Manage Booking for its "Booking No. · Ref No." line.
+  final String? bookingRef;
+  final String? referenceNo;
 
   const TechnicianActiveJobScreen({
     super.key,
@@ -40,6 +43,8 @@ class TechnicianActiveJobScreen extends StatefulWidget {
     this.patientLng,
     required this.hospital,
     this.startInEnRoute = false,
+    this.bookingRef,
+    this.referenceNo,
   });
 
   @override
@@ -670,6 +675,8 @@ class _TechnicianActiveJobScreenState extends State<TechnicianActiveJobScreen>
             serviceChargePaid: 0,
             testsTotal: 0,
             assignedAt: DateTime.now(),
+            bookingRef: widget.bookingRef,
+            referenceNo: widget.referenceNo,
           ),
           cameFromActiveJob: true,
         ),

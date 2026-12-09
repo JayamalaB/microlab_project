@@ -67,4 +67,16 @@ class TechnicianBooking {
     this.rescheduledAt,
     this.rescheduledBy,
   });
+
+  /// "Booking No. 10000122 · Ref No. 182154" — Booking No. = booking_ref
+  /// (our number, used by the admin panel), Ref No. = reference_no (the lab
+  /// system's bill number, set once synced). Whichever exist; '' when neither.
+  String get numbersLabel {
+    final no  = bookingRef?.trim() ?? '';
+    final ref = referenceNo?.trim() ?? '';
+    return [
+      if (no.isNotEmpty) 'Booking No. $no',
+      if (ref.isNotEmpty) 'Ref No. $ref',
+    ].join('  ·  ');
+  }
 }

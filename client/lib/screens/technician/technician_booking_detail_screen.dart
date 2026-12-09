@@ -952,8 +952,8 @@ class _TechnicianBookingDetailScreenState
     }
   }
 
-  // Header row 2: "Admin No. 10000122 · Ref No. 182154" across the full width,
-  // under the title. Admin No. = booking_ref (our booking number, used by the
+  // Header row 2: "Booking No. 10000122 · Ref No. 182154" across the full width,
+  // under the title. Booking No. = booking_ref (our booking number, used by the
   // admin panel); Ref No. = reference_no (the lab system's bill number, set
   // once the booking has synced). Shows whichever exist; no row when neither.
   // Labels light, numbers bold. A very large phone font shrinks the line
@@ -977,7 +977,7 @@ class _TechnicianBookingDetailScreenState
             child: Text.rich(
               TextSpan(children: [
                 if (adminNo.isNotEmpty) ...[
-                  TextSpan(text: 'Admin No. ', style: label),
+                  TextSpan(text: 'Booking No. ', style: label),
                   TextSpan(text: adminNo, style: number),
                 ],
                 if (adminNo.isNotEmpty && refNo.isNotEmpty) TextSpan(text: '  ·  ', style: label),
@@ -1397,6 +1397,8 @@ void _handleStatusTransition(String next) {
             patientLat: widget.booking.patientLat,
             patientLng: widget.booking.patientLng,
             hospital: widget.booking.hospital,
+            bookingRef: widget.booking.bookingRef,
+            referenceNo: widget.booking.referenceNo,
             startInEnRoute: true,
           ),
         ),
@@ -1652,6 +1654,8 @@ void _resumeJourney() {
         patientLat: widget.booking.patientLat,
         patientLng: widget.booking.patientLng,
         hospital: widget.booking.hospital,
+        bookingRef: widget.booking.bookingRef,
+        referenceNo: widget.booking.referenceNo,
         startInEnRoute: true,
       ),
     ),
@@ -3805,7 +3809,7 @@ void _resumeJourney() {
           child: Text('Manage Booking',
               style: TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.w700)),
         ),
-        // Row 2: Admin No. · Ref No. across the full width.
+        // Row 2: Booking No. · Ref No. across the full width.
         bottom: _bookingNumbersBar(),
         actions: [
           // Refresh button — fetches live journey status + payment info from DB
