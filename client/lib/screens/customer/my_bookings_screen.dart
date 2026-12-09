@@ -1851,8 +1851,18 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text('Booking Details', style: CxText.sheetTitle),
-                      if (b.referenceNo != null)
-                        Text(b.referenceNo!, style: CxText.bodySecondary),
+                      if (b.bookingRef != null || b.referenceNo != null)
+                        Text.rich(
+                          TextSpan(children: [
+                            if (b.bookingRef != null)
+                              TextSpan(text: 'Booking No: ${b.bookingRef!}'),
+                            if (b.bookingRef != null && b.referenceNo != null)
+                              const TextSpan(text: '  ·  '),
+                            if (b.referenceNo != null)
+                              TextSpan(text: 'Ref No: ${b.referenceNo!}'),
+                          ]),
+                          style: CxText.bodySecondary,
+                        ),
                     ],
                   ),
                 ),
