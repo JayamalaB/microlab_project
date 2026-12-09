@@ -1023,7 +1023,7 @@ class _BookingCard extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (booking.bookingRef != null)
-                          Text('Admin No: ${booking.bookingRef!}',
+                          Text('Booking No: ${booking.bookingRef!}',
                               style: CxText.caption.copyWith(fontWeight: FontWeight.w600)),
                         if (booking.referenceNo != null)
                           Text('Ref No: ${booking.referenceNo!}', style: CxText.caption),

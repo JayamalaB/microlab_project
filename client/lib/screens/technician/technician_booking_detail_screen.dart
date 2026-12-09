@@ -977,7 +977,7 @@ class _TechnicianBookingDetailScreenState
             child: Text.rich(
               TextSpan(children: [
                 if (adminNo.isNotEmpty) ...[
-                  TextSpan(text: 'Admin No. ', style: label),
+                  TextSpan(text: 'Booking No. ', style: label),
                   TextSpan(text: adminNo, style: number),
                 ],
                 if (adminNo.isNotEmpty && refNo.isNotEmpty) TextSpan(text: '  ·  ', style: label),
