@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:microlab/services/socket_service.dart';
+import 'package:microlab/services/api_service.dart';
+import 'package:microlab/services/app_update_service.dart';
 import 'onboarding_screen.dart';
 import '../customer/customer_home_screen.dart';
 import '../technician/technician_dashboard_screen.dart';
@@ -79,6 +81,17 @@ class _SplashScreenState extends State<SplashScreen>
   Future<void> _navigateAfterSplash() async {
     if (!mounted) return;
 
+    // Update check first (services/app_update_service.dart). A required
+    // update stops here; an optional one is offered once the app is open.
+    final update = await AppUpdateService.check();
+    if (!mounted) return;
+    if (update.need == UpdateNeed.required) {
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => UpdateRequiredScreen(check: update)),
+      );
+      return;
+    }
+
     final prefs  = await SharedPreferences.getInstance();
     final token  = prefs.getString('auth_token') ?? '';
     final role   = prefs.getString('user_role')  ?? '';
@@ -117,6 +130,14 @@ class _SplashScreenState extends State<SplashScreen>
         transitionDuration: const Duration(milliseconds: 400),
       ),
     );
+
+    if (update.need == UpdateNeed.optional) {
+      // After the next screen has faded in.
+      Future.delayed(const Duration(milliseconds: 700), () {
+        final ctx = ApiService.navigatorKey.currentContext;
+        if (ctx != null) AppUpdateService.showOptionalDialog(ctx, update);
+      });
+    }
   }
 
   @override
