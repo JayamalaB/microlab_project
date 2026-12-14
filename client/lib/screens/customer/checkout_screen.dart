@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -1380,88 +1381,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               message: 'Location not pinned on map — phlebotomist tracking will use address only.',
             ),
           ],
-          // Preferred technician picker — shown after a slot is selected
-          if (_selectedSlot != null && _preferredTechnicians.isNotEmpty) ...[
-            const SizedBox(height: CxSpace.md),
-            Row(children: [
-              const Text('Preferred Technician', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: CxColors.page,
-                  borderRadius: CxRadius.pill,
-                  border: Border.all(color: CxColors.border),
-                ),
-                child: const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
-              ),
-            ]),
-            const SizedBox(height: 4),
-            const Text('Choose a technician or let us assign one for you.',
-                style: TextStyle(fontSize: 12, color: CxColors.textSecondary)),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 100,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: _preferredTechnicians.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 10),
-                itemBuilder: (_, i) {
-                  final tech = _preferredTechnicians[i];
-                  final techId = tech['technician_id'] as int?;
-                  final name   = (tech['name'] as String? ?? 'Technician').split(' ').first;
-                  final photo  = tech['photo'] as String?;
-                  final selected = _chosenPreferredTechnicianId == techId;
-                  return GestureDetector(
-                    onTap: () => setState(() => _chosenPreferredTechnicianId = techId),
-                    child: Container(
-                      width: 80,
-                      decoration: BoxDecoration(
-                        color: selected ? AppColors.brandGreenSurface : CxColors.page,
-                        borderRadius: CxRadius.mdAll,
-                        border: Border.all(
-                          color: selected ? AppColors.brandGreen : CxColors.border,
-                          width: selected ? 2 : 1,
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          CircleAvatar(
-                            radius: 22,
-                            backgroundColor: AppColors.brandGreenSurface,
-                            backgroundImage: photo != null && photo.isNotEmpty
-                                ? NetworkImage(photo)
-                                : null,
-                            child: photo == null || photo.isEmpty
-                                ? Text(name[0].toUpperCase(),
-                                    style: const TextStyle(
-                                        color: AppColors.brandGreen,
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 16))
-                                : null,
-                          ),
-                          const SizedBox(height: 6),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Text(name,
-                                textAlign: TextAlign.center,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: selected ? AppColors.brandGreen : CxColors.textPrimary,
-                                )),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
         ],
         if (widget.mode == 'Lab Test' && widget.branch != null) ...[
           _InfoLine(Icons.local_hospital_outlined, widget.branch!.name),
@@ -2010,6 +1929,98 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               collapsedSummary: paymentCollapsed,
               body: _buildPaymentBody(),
             ),
+
+            // Preferred technician picker — below payment, home collection only
+            if (widget.mode == 'Home Collection' &&
+                _selectedSlot != null &&
+                _preferredTechnicians.isNotEmpty) ...[
+              const SizedBox(height: CxSpace.sm),
+              _buildSection(
+                index: 7,
+                icon: Icons.person_pin_circle_outlined,
+                title: 'Preferred Technician',
+                isComplete: false,
+                collapsedSummary: _chosenPreferredTechnicianId != null
+                    ? (_preferredTechnicians
+                            .firstWhere(
+                              (t) => t['technician_id'] == _chosenPreferredTechnicianId,
+                              orElse: () => {},
+                            )['name'] as String? ?? '')
+                        .split(' ')
+                        .first
+                    : 'No preference',
+                body: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Choose a technician or let us assign one for you.',
+                        style: TextStyle(fontSize: 12, color: CxColors.textSecondary)),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 100,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _preferredTechnicians.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 10),
+                        itemBuilder: (_, i) {
+                          final tech   = _preferredTechnicians[i];
+                          final techId = tech['technician_id'] as int?;
+                          final name   = (tech['name'] as String? ?? 'Technician').split(' ').first;
+                          final photo  = tech['photo'] as String?;
+                          final selected = _chosenPreferredTechnicianId == techId;
+                          return GestureDetector(
+                            onTap: () => setState(() =>
+                                _chosenPreferredTechnicianId = selected ? null : techId),
+                            child: Container(
+                              width: 80,
+                              decoration: BoxDecoration(
+                                color: selected ? AppColors.brandGreenSurface : CxColors.page,
+                                borderRadius: CxRadius.mdAll,
+                                border: Border.all(
+                                  color: selected ? AppColors.brandGreen : CxColors.border,
+                                  width: selected ? 2 : 1,
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  CircleAvatar(
+                                    radius: 22,
+                                    backgroundColor: AppColors.brandGreenSurface,
+                                    backgroundImage: photo != null && photo.isNotEmpty
+                                        ? NetworkImage(photo)
+                                        : null,
+                                    child: photo == null || photo.isEmpty
+                                        ? Text(name[0].toUpperCase(),
+                                            style: const TextStyle(
+                                                color: AppColors.brandGreen,
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 16))
+                                        : null,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                                    child: Text(name,
+                                        textAlign: TextAlign.center,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: selected ? AppColors.brandGreen : CxColors.textPrimary,
+                                        )),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
         ),
@@ -3277,6 +3288,16 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
   final PackagePager _pager = PackagePager();
   final TextEditingController _testSearchCtrl = TextEditingController();
 
+  // Category filter chips
+  List<({int id, String name})> _categories = [];
+  int? _selectedCategoryId;
+  bool _showOffersOnly = false;
+
+  // Voice search
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _speechAvailable = false;
+  bool _isListening = false;
+
   final List<Uint8List> _prescriptionBytes = [];
   bool _isPicking = false;
   final ImagePicker _picker = ImagePicker();
@@ -3288,6 +3309,42 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     _pager.addListener(_onPagerChanged);
     _pager.refresh();
     _testSearchCtrl.addListener(() => _pager.setSearch(_testSearchCtrl.text));
+    _initVoice();
+    _loadCategories();
+  }
+
+  Future<void> _initVoice() async {
+    final available = await _speech.initialize();
+    if (mounted) setState(() => _speechAvailable = available);
+  }
+
+  Future<void> _loadCategories() async {
+    try {
+      final cats = await ApiService.getPackageCategories();
+      if (mounted) setState(() => _categories = cats);
+    } catch (_) {}
+  }
+
+  void _toggleVoiceSearch() {
+    if (_isListening) {
+      _speech.stop();
+      setState(() => _isListening = false);
+      return;
+    }
+    setState(() => _isListening = true);
+    _speech.listen(
+      onResult: (result) {
+        final words = result.recognizedWords;
+        _testSearchCtrl.text = words;
+        _testSearchCtrl.selection = TextSelection.fromPosition(TextPosition(offset: words.length));
+        _pager.setSearch(words);
+      },
+      listenOptions: stt.SpeechListenOptions(
+        listenFor: const Duration(seconds: 10),
+        pauseFor: const Duration(seconds: 3),
+        listenMode: stt.ListenMode.search,
+      ),
+    );
   }
 
   void _onPagerChanged() {
@@ -3833,21 +3890,89 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     }
 
     return Column(children: [
+      // Search bar + voice
       Padding(
-        padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 10, CxSpace.gutter, 2),
-        child: TextField(
-          controller: _testSearchCtrl,
-          textInputAction: TextInputAction.search,
-          style: CxText.body,
-          decoration: const InputDecoration(
-            hintText: 'Search tests & packages…',
-            prefixIcon: Icon(Icons.search_rounded, size: 20, color: CxColors.textHint),
-            prefixIconConstraints: BoxConstraints(minWidth: 40, minHeight: 40),
-            isDense: true,
-            contentPadding: EdgeInsets.symmetric(vertical: 12),
+        padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 10, CxSpace.gutter, 4),
+        child: Container(
+          height: 44,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: CxRadius.mdAll,
+            border: Border.all(color: CxColors.border),
+          ),
+          child: TextField(
+            controller: _testSearchCtrl,
+            textInputAction: TextInputAction.search,
+            style: CxText.body,
+            decoration: InputDecoration(
+              hintText: _isListening ? 'Listening…' : 'Search tests & packages…',
+              hintStyle: TextStyle(
+                fontSize: 14,
+                color: _isListening ? CxColors.brand : CxColors.textHint,
+                fontStyle: _isListening ? FontStyle.italic : FontStyle.normal,
+              ),
+              prefixIcon: const Icon(Icons.search_rounded, size: 20, color: CxColors.textHint),
+              suffixIcon: _speechAvailable
+                  ? IconButton(
+                      icon: Icon(
+                        _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                        size: 20,
+                        color: _isListening ? CxColors.brand : CxColors.textHint,
+                      ),
+                      tooltip: _isListening ? 'Stop listening' : 'Search by voice',
+                      onPressed: _toggleVoiceSearch,
+                    )
+                  : null,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(vertical: 11),
+            ),
           ),
         ),
       ),
+      // Category filter chips
+      if (_categories.isNotEmpty)
+        SizedBox(
+          height: 32,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+            children: [
+              _CxCategoryChip(
+                label: '🏷 Offers',
+                selected: _showOffersOnly,
+                onTap: () {
+                  setState(() => _showOffersOnly = !_showOffersOnly);
+                  _pager.setOffers(_showOffersOnly);
+                },
+              ),
+              const SizedBox(width: 6),
+              _CxCategoryChip(
+                label: 'All',
+                selected: _selectedCategoryId == null && !_showOffersOnly,
+                onTap: () {
+                  setState(() { _selectedCategoryId = null; _showOffersOnly = false; });
+                  _pager.setOffers(false);
+                  _pager.setCategory(null);
+                },
+              ),
+              ..._categories.map((cat) => Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: _CxCategoryChip(
+                  label: cat.name,
+                  selected: _selectedCategoryId == cat.id,
+                  onTap: () {
+                    setState(() { _selectedCategoryId = cat.id; _showOffersOnly = false; });
+                    _pager.setOffers(false);
+                    _pager.setCategory(cat.id);
+                  },
+                ),
+              )),
+            ],
+          ),
+        ),
+      const SizedBox(height: 4),
       if (_selectedTests.isNotEmpty)
         Padding(
           padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.sm, CxSpace.gutter, 0),
@@ -3914,19 +4039,34 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(0, 4, 4, 4),
               child: Row(children: [
-                SizedBox(
-                  width: 40,
-                  child: Checkbox(
-                    value: checked,
-                    onChanged: disabled ? null : (_) => toggle(),
-                    activeColor: AppColors.brandGreen,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+                Icon(
+                  checked ? Icons.check_circle_rounded : Icons.circle_outlined,
+                  size: 22,
+                  color: checked ? AppColors.brandGreen : CxColors.textHint,
                 ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600, height: 1.3)),
+                    Text.rich(TextSpan(children: [
+                      TextSpan(text: t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600, height: 1.3)),
+                      if (t.testCode != null) ...[
+                        const TextSpan(text: ' '),
+                        TextSpan(
+                          text: '(${t.testCode})',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: CxColors.textSecondary),
+                        ),
+                      ],
+                    ])),
+                    Row(children: [
+                      if (t.paramCount != null && t.paramCount! > 0) ...[
+                        Text('${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
+                            style: CxText.caption),
+                        if (t.reportStatus.isNotEmpty)
+                          const Text(' · ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                      ],
+                      if (t.reportStatus.isNotEmpty)
+                        Text('Report within ${t.reportStatus}', style: CxText.caption),
+                    ]),
                     if (t.type == 'package')
                       const Text('Package',
                           style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
@@ -4239,4 +4379,35 @@ class _BytesViewerPageState extends State<_BytesViewerPage> {
       ),
     );
   }
+}
+
+// ─── Category chip for test catalog sheets ────────────────────────────────────
+
+class _CxCategoryChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _CxCategoryChip({required this.label, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.brandGreen : Colors.white,
+            borderRadius: CxRadius.pill,
+            border: Border.all(color: selected ? AppColors.brandGreen : CxColors.border),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected ? Colors.white : CxColors.textSecondary,
+            ),
+          ),
+        ),
+      );
 }

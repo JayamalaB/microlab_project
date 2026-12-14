@@ -975,16 +975,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
       );
     }
 
-    // test_items: "id:::name:::price:::type:::instructions|||…"
-    final names = (b['test_items'] as String? ?? '')
-        .split('|||')
-        .map((t) => t.split(':::'))
-        .where((p) => p.length > 1 && p[1].trim().isNotEmpty)
-        .map((p) => p[1].trim())
-        .toList();
-    final title = names.isEmpty
-        ? 'Blood Test'
-        : names.length == 1 ? names.first : '${names.first} +${names.length - 1} more';
     final date  = DateTime.tryParse(b['collection_date']?.toString() ?? '');
     final time  = b['slot_time_formatted'] as String?;
     final place = b['booking_type'] == 'home_collection'
@@ -1011,7 +1001,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
               Expanded(
-                child: Text(title,
+                child: Text(
+                    (patient ?? '').isNotEmpty ? patient! : 'Self',
                     style: CxText.cardTitle,
                     overflow: TextOverflow.ellipsis),
               ),
@@ -1030,15 +1021,14 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
               ].join('  •  '),
               style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
             ),
-            if ((place ?? '').isNotEmpty || (patient ?? '').isNotEmpty) ...[
+            if ((place ?? '').isNotEmpty) ...[
               const SizedBox(height: 4),
               Row(children: [
                 const Icon(Icons.location_on_outlined, size: 13, color: AppColors.textHint),
                 const SizedBox(width: 3),
                 Expanded(
                   child: Text(
-                    [if ((place ?? '').isNotEmpty) place!, if ((patient ?? '').isNotEmpty) 'For ${_firstName(patient)}']
-                        .join('  •  '),
+                    place!,
                     style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
                     overflow: TextOverflow.ellipsis,
                   ),
