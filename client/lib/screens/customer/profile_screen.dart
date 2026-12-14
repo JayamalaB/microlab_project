@@ -114,6 +114,7 @@ class ProfileScreen extends StatelessWidget {
       children: [
         // ── Profile card ──────────────────────────────────────────────────────
         Container(
+          padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
           decoration: BoxDecoration(
             color: Colors.white,
             borderRadius: CxRadius.lgAll,
@@ -123,66 +124,57 @@ class ProfileScreen extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
-                child: Row(
-                  children: [
-                    _Avatar(member: self, size: 52),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(self?.name ?? accountName ?? mobile,
-                              style: CxText.pageTitle.copyWith(fontSize: 17)),
-                          if (self != null) ...[
-                            const SizedBox(height: 2),
-                            Text(
-                              [
-                                if (self.relation != null) self.relation,
-                                if (self.location.isNotEmpty) self.location,
-                              ].join(' · '),
-                              style: CxText.bodySecondary,
-                            ),
-                          ],
+              Row(
+                children: [
+                  _Avatar(member: self, size: 48),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(self?.name ?? accountName ?? mobile,
+                            style: CxText.pageTitle.copyWith(fontSize: 17)),
+                        if (self != null) ...[
+                          const SizedBox(height: 2),
+                          Text(
+                            [
+                              if (self.relation != null) self.relation,
+                              if (self.location.isNotEmpty) self.location,
+                            ].join(' · '),
+                            style: CxText.bodySecondary,
+                          ),
                         ],
-                      ),
+                      ],
                     ),
-                    if (self != null)
-                      OutlinedButton.icon(
-                        onPressed: () => onEditMember(self),
-                        icon: const Icon(Icons.edit_outlined, size: 15),
-                        label: const Text('Edit Profile', style: TextStyle(fontSize: 13)),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: CxColors.brand,
-                          side: const BorderSide(color: CxColors.brand),
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                        ),
-                      ),
-                  ],
-                ),
+                  ),
+                  if (self != null)
+                    IconButton(
+                      onPressed: () => onEditMember(self),
+                      tooltip: 'Edit profile',
+                      icon: const Icon(Icons.edit_outlined, size: 20, color: CxColors.brand),
+                    ),
+                ],
               ),
-              const Divider(height: 1, thickness: 1, color: CxColors.border),
-              // Horizontal info strip
-              IntrinsicHeight(
-                child: Row(
-                  children: [
-                    Expanded(child: _InfoCell(icon: Icons.phone_outlined, label: 'Mobile', value: '+91 $mobile')),
-                    const _VDivider(),
-                    Expanded(child: _InfoCell(icon: Icons.wc_outlined, label: 'Gender',
-                        value: (self?.gender.isNotEmpty == true) ? self!.gender : '—')),
-                    const _VDivider(),
-                    Expanded(child: _InfoCell(icon: Icons.cake_outlined, label: 'Date of Birth',
-                        value: self?.dob != null ? _formatDob(self!.dob!, self!.age) : '—')),
-                    const _VDivider(),
-                    Expanded(child: _InfoCell(icon: Icons.location_on_outlined, label: 'Address',
-                        value: (self?.address.isNotEmpty == true) ? self!.address : '—')),
-                  ],
-                ),
-              ),
+              const Divider(height: 18, thickness: 1, color: CxColors.border),
+              _InfoRow(icon: Icons.phone_outlined, label: 'Mobile', value: '+91 $mobile'),
+              if (self != null) ...[
+                if (self.email != null && self.email!.isNotEmpty) ...[
+                  const Divider(height: 18, thickness: 1, color: CxColors.border),
+                  _InfoRow(icon: Icons.email_outlined, label: 'Email', value: self.email!),
+                ],
+                if (self.gender.isNotEmpty) ...[
+                  const Divider(height: 18, thickness: 1, color: CxColors.border),
+                  _InfoRow(icon: Icons.person_outline_rounded, label: 'Gender', value: self.gender),
+                ],
+                if (self.dob != null) ...[
+                  const Divider(height: 18, thickness: 1, color: CxColors.border),
+                  _InfoRow(icon: Icons.cake_outlined, label: 'Date of Birth', value: _formatDob(self.dob!, self.age)),
+                ],
+                if (self.address.isNotEmpty) ...[
+                  const Divider(height: 18, thickness: 1, color: CxColors.border),
+                  _InfoRow(icon: Icons.location_on_outlined, label: 'Address', value: self.address),
+                ],
+              ],
             ],
           ),
         ),
@@ -451,40 +443,27 @@ class _ActionTile extends StatelessWidget {
 
 // ─── Horizontal info cell ─────────────────────────────────────────────────────
 
-class _InfoCell extends StatelessWidget {
+// ─── Info row ─────────────────────────────────────────────────────────────────
+
+class _InfoRow extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
-  const _InfoCell({required this.icon, required this.label, required this.value});
+  const _InfoRow({required this.icon, required this.label, required this.value});
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(children: [
-              Icon(icon, size: 13, color: CxColors.textSecondary),
-              const SizedBox(width: 4),
-              Text(label, style: const TextStyle(fontSize: 11, color: CxColors.textSecondary)),
-            ]),
-            const SizedBox(height: 3),
-            Text(value,
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: CxColors.textPrimary),
-                overflow: TextOverflow.ellipsis),
-          ],
-        ),
+  Widget build(BuildContext context) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: CxColors.textHint),
+          const SizedBox(width: 12),
+          SizedBox(width: 100, child: Text(label, style: CxText.bodySecondary)),
+          Expanded(
+            child: Text(value,
+                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: CxColors.textPrimary)),
+          ),
+        ],
       );
-}
-
-// ─── Vertical divider for info strip ─────────────────────────────────────────
-
-class _VDivider extends StatelessWidget {
-  const _VDivider();
-
-  @override
-  Widget build(BuildContext context) =>
-      const VerticalDivider(width: 1, thickness: 1, color: CxColors.border);
 }
 
 // ─── Avatar ───────────────────────────────────────────────────────────────────
