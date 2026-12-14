@@ -391,7 +391,18 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
               onTap: _showImageSourceSheet,
             ),
 
-            const SizedBox(height: 16),
+            const SizedBox(height: 10),
+            const Align(
+              alignment: Alignment.centerRight,
+              child: Text.rich(
+                TextSpan(children: [
+                  TextSpan(text: '* ', style: TextStyle(color: CxColors.error, fontWeight: FontWeight.w700, fontSize: 12)),
+                  TextSpan(text: 'indicates required field', style: TextStyle(color: CxColors.textSecondary, fontSize: 12)),
+                ]),
+              ),
+            ),
+
+            const SizedBox(height: 8),
 
             // ── Section 1: Personal Details ───────────────
             _SectionCard(
