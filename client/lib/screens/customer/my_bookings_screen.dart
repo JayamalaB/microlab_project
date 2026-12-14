@@ -1287,7 +1287,7 @@ class _TrackPill extends StatelessWidget {
       );
 }
 
-// Compact inline pill for Reschedule / Cancel on the action row.
+// Compact icon-only circle button for Reschedule / Cancel on the action row.
 class _ActionPill extends StatelessWidget {
   final IconData icon;
   final String label;
@@ -1296,20 +1296,20 @@ class _ActionPill extends StatelessWidget {
   const _ActionPill({required this.icon, required this.label, required this.color, required this.onTap});
 
   @override
-  Widget build(BuildContext context) => GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-          decoration: BoxDecoration(
-            color: color.withValues(alpha: 0.10),
-            borderRadius: CxRadius.pill,
-            border: Border.all(color: color.withValues(alpha: 0.35)),
+  Widget build(BuildContext context) => Tooltip(
+        message: label,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            width: 30,
+            height: 30,
+            decoration: BoxDecoration(
+              color: color.withValues(alpha: 0.10),
+              shape: BoxShape.circle,
+              border: Border.all(color: color.withValues(alpha: 0.40)),
+            ),
+            child: Icon(icon, size: 15, color: color),
           ),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, size: 13, color: color),
-            const SizedBox(width: 3),
-            Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
-          ]),
         ),
       );
 }
