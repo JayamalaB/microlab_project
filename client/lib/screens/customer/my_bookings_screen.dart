@@ -482,7 +482,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
   }
 
   Widget _buildFilters() {
-    const statusTabs = ['All', 'Upcoming', 'Completed', 'Cancelled'];
+    const statusTabs = ['📋 All', '📅 Upcoming', '✅ Completed', '❌ Cancelled'];
+    const statusTabKeys = ['All', 'Upcoming', 'Completed', 'Cancelled'];
     final patients = _patientGroups.map((g) => g.member).toList();
     return Container(
       color: Colors.white,
@@ -506,13 +507,13 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
                   underline: const SizedBox.shrink(),
                   icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: CxColors.textSecondary),
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: CxColors.textPrimary),
-                  hint: const Text('All Patients',
+                  hint: const Text('👥 All Patients',
                       style: TextStyle(fontSize: 13, color: CxColors.textSecondary)),
                   onChanged: (v) => setState(() => _selectedPatientId = v),
                   items: [
                     const DropdownMenuItem<String?>(
                       value: null,
-                      child: Text('All Patients',
+                      child: Text('👥 All Patients',
                           style: TextStyle(fontSize: 13, color: CxColors.textSecondary)),
                     ),
                     ...patients.map((m) => DropdownMenuItem<String?>(
@@ -541,12 +542,14 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 0, CxSpace.gutter, 8),
             child: Row(
-              children: statusTabs.map((t) {
-                final sel = _bookingsFilter == t;
+              children: List.generate(statusTabs.length, (idx) {
+                final key = statusTabKeys[idx];
+                final label = statusTabs[idx];
+                final sel = _bookingsFilter == key;
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: GestureDetector(
-                    onTap: () => setState(() => _bookingsFilter = t),
+                    onTap: () => setState(() => _bookingsFilter = key),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 180),
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -555,13 +558,13 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(color: sel ? CxColors.brand : CxColors.border),
                       ),
-                      child: Text(t,
+                      child: Text(label,
                           style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
                               color: sel ? Colors.white : CxColors.textSecondary)),
                     ),
                   ),
                 );
-              }).toList(),
+              }),
             ),
           ),
           SingleChildScrollView(
@@ -1115,46 +1118,64 @@ class _BookingCard extends StatelessWidget {
                     const Divider(height: 1),
                     const SizedBox(height: 8),
 
-                    // Amount · Track · View details on one row
+                    // Paid · Reschedule · Cancel · Track · View — all one row
                     Row(
                       children: [
                         Expanded(
                           child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Paid: ₹${booking.paidAmount.toInt()}',
-                                style: const TextStyle(
-                                    fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.brandGreen)),
-                            if (booking.paymentType == 'service_charge')
-                              Text('Due at collection: ₹${(booking.grandTotal - booking.paidAmount).toInt()}',
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: CxColors.warning)),
-                            if ((booking.refundAmount ?? 0) > 0 || (booking.actualRefundAmount ?? 0) > 0)
-                              Builder(builder: (context) {
-                                final displayRefund = (booking.actualRefundAmount != null && booking.actualRefundAmount! > 0)
-                                    ? booking.actualRefundAmount!
-                                    : booking.refundAmount!;
-                                return Text(
-                                booking.refundStatus == 'processed'
-                                    ? 'Refund of ₹${displayRefund.toInt()} credited'
-                                    : booking.refundStatus == 'initiated'
-                                        ? 'Refund of ₹${displayRefund.toInt()} initiated · 5–7 days'
-                                        : 'Refund of ₹${displayRefund.toInt()} pending',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: booking.refundStatus == 'processed'
-                                      ? AppColors.brandGreen
-                                      : booking.refundStatus == 'initiated'
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Paid: ₹${booking.paidAmount.toInt()}',
+                                  style: const TextStyle(
+                                      fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.brandGreen)),
+                              if (booking.paymentType == 'service_charge')
+                                Text('Due: ₹${(booking.grandTotal - booking.paidAmount).toInt()}',
+                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: CxColors.warning)),
+                              if ((booking.refundAmount ?? 0) > 0 || (booking.actualRefundAmount ?? 0) > 0)
+                                Builder(builder: (context) {
+                                  final displayRefund = (booking.actualRefundAmount != null && booking.actualRefundAmount! > 0)
+                                      ? booking.actualRefundAmount!
+                                      : booking.refundAmount!;
+                                  return Text(
+                                    booking.refundStatus == 'processed'
+                                        ? 'Refund ₹${displayRefund.toInt()} credited'
+                                        : booking.refundStatus == 'initiated'
+                                            ? 'Refund ₹${displayRefund.toInt()} initiated'
+                                            : 'Refund ₹${displayRefund.toInt()} pending',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: booking.refundStatus == 'processed' || booking.refundStatus == 'initiated'
                                           ? AppColors.brandGreen
                                           : CxColors.warning,
-                                ),
-                              );
-                              }),
-                          ],
+                                    ),
+                                  );
+                                }),
+                            ],
                           ),
                         ),
-                        // Track pill — home collection, not cancelled
+                        // Reschedule
+                        if (canReschedule) ...[
+                          const SizedBox(width: 6),
+                          _ActionPill(
+                            icon: Icons.edit_calendar_outlined,
+                            label: 'Reschedule',
+                            color: CxColors.info,
+                            onTap: () => _showRescheduleSheet(context, booking, onCancelled),
+                          ),
+                        ],
+                        // Cancel
+                        if (canCancel) ...[
+                          const SizedBox(width: 6),
+                          _ActionPill(
+                            icon: Icons.cancel_outlined,
+                            label: 'Cancel',
+                            color: CxColors.error,
+                            onTap: () => _showCancelSheet(context, booking, chargeApplies, onCancelled),
+                          ),
+                        ],
+                        // Track
                         if (showTrack) ...[
-                          const SizedBox(width: 8),
+                          const SizedBox(width: 6),
                           _TrackPill(
                             onTap: () => showModalBottomSheet(
                               context: context,
@@ -1170,21 +1191,20 @@ class _BookingCard extends StatelessWidget {
                             ),
                           ),
                         ],
-                        const SizedBox(width: 10),
+                        // View
+                        const SizedBox(width: 6),
                         const Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text('View',
-                                style: TextStyle(
-                                    fontSize: 13, color: AppColors.brandGreen, fontWeight: FontWeight.w600)),
-                            Icon(Icons.chevron_right_rounded,
-                                size: 18, color: AppColors.brandGreen),
+                                style: TextStyle(fontSize: 13, color: AppColors.brandGreen, fontWeight: FontWeight.w600)),
+                            Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.brandGreen),
                           ],
                         ),
                       ],
                     ),
 
-                    // Rate (done, not yet rated) — compact 38px action
+                    // Rate (done, not yet rated)
                     if (isDone && booking.rating == null) ...[
                       const SizedBox(height: 8),
                       _CardAction(
@@ -1208,47 +1228,19 @@ class _BookingCard extends StatelessWidget {
                           label: 'You rated ${booking.rating ?? 0} out of 5',
                           excludeSemantics: true,
                           child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            ...List.generate(5, (i) => Icon(
-                              i < (booking.rating ?? 0) ? Icons.star_rounded : Icons.star_border_rounded,
-                              size: 18,
-                              color: i < (booking.rating ?? 0) ? const Color(0xFFFFB300) : AppColors.divider,
-                            )),
-                            const SizedBox(width: 8),
-                            const Text('Thank you!',
-                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
-                          ],
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              ...List.generate(5, (i) => Icon(
+                                i < (booking.rating ?? 0) ? Icons.star_rounded : Icons.star_border_rounded,
+                                size: 18,
+                                color: i < (booking.rating ?? 0) ? const Color(0xFFFFB300) : AppColors.divider,
+                              )),
+                              const SizedBox(width: 8),
+                              const Text('Thank you!',
+                                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
+                            ],
                           ),
                         ),
-                      ),
-                    ],
-
-                    // Reschedule + Cancel side by side (each only when allowed)
-                    if (canReschedule || canCancel) ...[
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          if (canReschedule)
-                            Expanded(
-                              child: _CardAction(
-                                icon: Icons.edit_calendar_outlined,
-                                label: 'Reschedule',
-                                tone: CxTone.info,
-                                onTap: () => _showRescheduleSheet(context, booking, onCancelled),
-                              ),
-                            ),
-                          if (canReschedule && canCancel) const SizedBox(width: 8),
-                          if (canCancel)
-                            Expanded(
-                              child: _CardAction(
-                                icon: Icons.cancel_outlined,
-                                label: 'Cancel',
-                                tone: CxTone.error,
-                                onTap: () => _showCancelSheet(context, booking, chargeApplies, onCancelled),
-                              ),
-                            ),
-                        ],
                       ),
                     ],
 
@@ -1291,6 +1283,33 @@ class _TrackPill extends StatelessWidget {
               ]),
             ),
           ),
+        ),
+      );
+}
+
+// Compact inline pill for Reschedule / Cancel on the action row.
+class _ActionPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+  const _ActionPill({required this.icon, required this.label, required this.color, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.10),
+            borderRadius: CxRadius.pill,
+            border: Border.all(color: color.withValues(alpha: 0.35)),
+          ),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(icon, size: 13, color: color),
+            const SizedBox(width: 3),
+            Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+          ]),
         ),
       );
 }
