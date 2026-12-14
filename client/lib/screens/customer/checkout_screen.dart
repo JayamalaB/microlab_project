@@ -1380,88 +1380,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               message: 'Location not pinned on map — phlebotomist tracking will use address only.',
             ),
           ],
-          // Preferred technician picker — shown after a slot is selected
-          if (_selectedSlot != null && _preferredTechnicians.isNotEmpty) ...[
-            const SizedBox(height: CxSpace.md),
-            Row(children: [
-              const Text('Preferred Technician', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: CxColors.page,
-                  borderRadius: CxRadius.pill,
-                  border: Border.all(color: CxColors.border),
-                ),
-                child: const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
-              ),
-            ]),
-            const SizedBox(height: 4),
-            const Text('Choose a technician or let us assign one for you.',
-                style: TextStyle(fontSize: 12, color: CxColors.textSecondary)),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 100,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: _preferredTechnicians.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 10),
-                itemBuilder: (_, i) {
-                  final tech = _preferredTechnicians[i];
-                  final techId = tech['technician_id'] as int?;
-                  final name   = (tech['name'] as String? ?? 'Technician').split(' ').first;
-                  final photo  = tech['photo'] as String?;
-                  final selected = _chosenPreferredTechnicianId == techId;
-                  return GestureDetector(
-                    onTap: () => setState(() => _chosenPreferredTechnicianId = techId),
-                    child: Container(
-                      width: 80,
-                      decoration: BoxDecoration(
-                        color: selected ? AppColors.brandGreenSurface : CxColors.page,
-                        borderRadius: CxRadius.mdAll,
-                        border: Border.all(
-                          color: selected ? AppColors.brandGreen : CxColors.border,
-                          width: selected ? 2 : 1,
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          CircleAvatar(
-                            radius: 22,
-                            backgroundColor: AppColors.brandGreenSurface,
-                            backgroundImage: photo != null && photo.isNotEmpty
-                                ? NetworkImage(photo)
-                                : null,
-                            child: photo == null || photo.isEmpty
-                                ? Text(name[0].toUpperCase(),
-                                    style: const TextStyle(
-                                        color: AppColors.brandGreen,
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 16))
-                                : null,
-                          ),
-                          const SizedBox(height: 6),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Text(name,
-                                textAlign: TextAlign.center,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: selected ? AppColors.brandGreen : CxColors.textPrimary,
-                                )),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
-            ),
-          ],
         ],
         if (widget.mode == 'Lab Test' && widget.branch != null) ...[
           _InfoLine(Icons.local_hospital_outlined, widget.branch!.name),
@@ -2010,6 +1928,96 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               collapsedSummary: paymentCollapsed,
               body: _buildPaymentBody(),
             ),
+
+            // Preferred technician picker — below payment, home collection only
+            if (widget.mode == 'Home Collection' &&
+                _selectedSlot != null &&
+                _preferredTechnicians.isNotEmpty) ...[
+              const SizedBox(height: CxSpace.sm),
+              _SectionCard(
+                icon: Icons.person_pin_circle_outlined,
+                title: 'Preferred Technician',
+                trailing: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: CxColors.page,
+                    borderRadius: CxRadius.pill,
+                    border: Border.all(color: CxColors.border),
+                  ),
+                  child: const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Choose a technician or let us assign one for you.',
+                        style: TextStyle(fontSize: 12, color: CxColors.textSecondary)),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      height: 100,
+                      child: ListView.separated(
+                        scrollDirection: Axis.horizontal,
+                        itemCount: _preferredTechnicians.length,
+                        separatorBuilder: (_, __) => const SizedBox(width: 10),
+                        itemBuilder: (_, i) {
+                          final tech   = _preferredTechnicians[i];
+                          final techId = tech['technician_id'] as int?;
+                          final name   = (tech['name'] as String? ?? 'Technician').split(' ').first;
+                          final photo  = tech['photo'] as String?;
+                          final selected = _chosenPreferredTechnicianId == techId;
+                          return GestureDetector(
+                            onTap: () => setState(() =>
+                                _chosenPreferredTechnicianId = selected ? null : techId),
+                            child: Container(
+                              width: 80,
+                              decoration: BoxDecoration(
+                                color: selected ? AppColors.brandGreenSurface : CxColors.page,
+                                borderRadius: CxRadius.mdAll,
+                                border: Border.all(
+                                  color: selected ? AppColors.brandGreen : CxColors.border,
+                                  width: selected ? 2 : 1,
+                                ),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  CircleAvatar(
+                                    radius: 22,
+                                    backgroundColor: AppColors.brandGreenSurface,
+                                    backgroundImage: photo != null && photo.isNotEmpty
+                                        ? NetworkImage(photo)
+                                        : null,
+                                    child: photo == null || photo.isEmpty
+                                        ? Text(name[0].toUpperCase(),
+                                            style: const TextStyle(
+                                                color: AppColors.brandGreen,
+                                                fontWeight: FontWeight.w700,
+                                                fontSize: 16))
+                                        : null,
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                                    child: Text(name,
+                                        textAlign: TextAlign.center,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: selected ? AppColors.brandGreen : CxColors.textPrimary,
+                                        )),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ],
         ),
         ),
