@@ -1118,7 +1118,7 @@ class _BookingCard extends StatelessWidget {
                     const Divider(height: 1),
                     const SizedBox(height: 8),
 
-                    // Paid · Reschedule · Cancel · Track · View — all one row
+                    // Row 1: Paid · Track · View
                     Row(
                       children: [
                         Expanded(
@@ -1153,29 +1153,8 @@ class _BookingCard extends StatelessWidget {
                             ],
                           ),
                         ),
-                        // Reschedule
-                        if (canReschedule) ...[
-                          const SizedBox(width: 6),
-                          _ActionPill(
-                            icon: Icons.edit_calendar_outlined,
-                            label: 'Reschedule',
-                            color: CxColors.info,
-                            onTap: () => _showRescheduleSheet(context, booking, onCancelled),
-                          ),
-                        ],
-                        // Cancel
-                        if (canCancel) ...[
-                          const SizedBox(width: 6),
-                          _ActionPill(
-                            icon: Icons.cancel_outlined,
-                            label: 'Cancel',
-                            color: CxColors.error,
-                            onTap: () => _showCancelSheet(context, booking, chargeApplies, onCancelled),
-                          ),
-                        ],
-                        // Track
                         if (showTrack) ...[
-                          const SizedBox(width: 6),
+                          const SizedBox(width: 8),
                           _TrackPill(
                             onTap: () => showModalBottomSheet(
                               context: context,
@@ -1191,8 +1170,7 @@ class _BookingCard extends StatelessWidget {
                             ),
                           ),
                         ],
-                        // View
-                        const SizedBox(width: 6),
+                        const SizedBox(width: 8),
                         const Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
@@ -1203,6 +1181,34 @@ class _BookingCard extends StatelessWidget {
                         ),
                       ],
                     ),
+
+                    // Row 2: Reschedule · Cancel (with text, only when allowed)
+                    if (canReschedule || canCancel) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          if (canReschedule)
+                            Expanded(
+                              child: _ActionPill(
+                                icon: Icons.edit_calendar_outlined,
+                                label: 'Reschedule',
+                                color: CxColors.info,
+                                onTap: () => _showRescheduleSheet(context, booking, onCancelled),
+                              ),
+                            ),
+                          if (canReschedule && canCancel) const SizedBox(width: 8),
+                          if (canCancel)
+                            Expanded(
+                              child: _ActionPill(
+                                icon: Icons.cancel_outlined,
+                                label: 'Cancel',
+                                color: CxColors.error,
+                                onTap: () => _showCancelSheet(context, booking, chargeApplies, onCancelled),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
 
                     // Rate (done, not yet rated)
                     if (isDone && booking.rating == null) ...[
@@ -1296,19 +1302,23 @@ class _ActionPill extends StatelessWidget {
   const _ActionPill({required this.icon, required this.label, required this.color, required this.onTap});
 
   @override
-  Widget build(BuildContext context) => Tooltip(
-        message: label,
-        child: GestureDetector(
-          onTap: onTap,
-          child: Container(
-            width: 30,
-            height: 30,
-            decoration: BoxDecoration(
-              color: color.withValues(alpha: 0.10),
-              shape: BoxShape.circle,
-              border: Border.all(color: color.withValues(alpha: 0.40)),
-            ),
-            child: Icon(icon, size: 15, color: color),
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: color.withValues(alpha: 0.35)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: color),
+              const SizedBox(width: 4),
+              Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+            ],
           ),
         ),
       );
