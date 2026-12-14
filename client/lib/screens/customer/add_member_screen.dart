@@ -407,31 +407,40 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                   validator: (v) => (v == null || v.trim().isEmpty) ? 'Name is required' : null,
                 ),
 
-                const SizedBox(height: 12),
-                _FieldLabel(label: 'Mobile Number', required: true),
-                _AppTextField(
-                  controller: _mobileController,
-                  hint: '10-digit mobile number',
-                  icon: Icons.phone_outlined,
-                  enabled: !_isSelf,
-                  keyboardType: TextInputType.phone,
-                  maxLength: 10,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  prefix: '+91 ',
-                  validator: (v) {
-                    if (v == null || v.trim().isEmpty) return 'Mobile is required';
-                    if (!RegExp(r'^[6-9]\d{9}$').hasMatch(v.trim())) {
-                      return 'Enter a valid 10-digit mobile number';
-                    }
-                    return null;
-                  },
-                ),
-
+                // Mobile + Gender — same row
                 const SizedBox(height: 12),
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Expanded(
+                      flex: 3,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _FieldLabel(label: 'Mobile Number', required: true),
+                          _AppTextField(
+                            controller: _mobileController,
+                            hint: '10-digit number',
+                            icon: Icons.phone_outlined,
+                            enabled: !_isSelf,
+                            keyboardType: TextInputType.phone,
+                            maxLength: 10,
+                            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                            prefix: '+91 ',
+                            validator: (v) {
+                              if (v == null || v.trim().isEmpty) return 'Mobile is required';
+                              if (!RegExp(r'^[6-9]\d{9}$').hasMatch(v.trim())) {
+                                return 'Enter a valid 10-digit mobile number';
+                              }
+                              return null;
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      flex: 2,
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -460,6 +469,59 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                         ],
                       ),
                     ),
+                  ],
+                ),
+
+                // DOB + Age — same row
+                const SizedBox(height: 12),
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Expanded(
+                      flex: 3,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _FieldLabel(label: 'Date of Birth', required: true),
+                          Semantics(
+                            button: true,
+                            label: 'Date of birth',
+                            value: _dobController.text,
+                            child: Material(
+                              color: AppColors.white,
+                              shape: const RoundedRectangleBorder(
+                                borderRadius: CxRadius.mdAll,
+                                side: BorderSide(color: CxColors.border),
+                              ),
+                              clipBehavior: Clip.antiAlias,
+                              child: InkWell(
+                                onTap: _pickDate,
+                                child: Container(
+                                  height: 44,
+                                  padding: const EdgeInsets.symmetric(horizontal: 12),
+                                  child: Row(
+                                    children: [
+                                      const Icon(Icons.cake_outlined, size: 18, color: AppColors.textHint),
+                                      const SizedBox(width: 8),
+                                      Expanded(
+                                        child: Text(
+                                          _dobController.text.isEmpty ? 'DD/MM/YYYY' : _dobController.text,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            color: _dobController.text.isEmpty ? AppColors.textHint : AppColors.textPrimary,
+                                          ),
+                                        ),
+                                      ),
+                                      const Icon(Icons.calendar_month_outlined, size: 18, color: CxColors.brand),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
                     const SizedBox(width: 10),
                     Expanded(
                       flex: 2,
@@ -479,45 +541,6 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                       ),
                     ),
                   ],
-                ),
-
-                const SizedBox(height: 12),
-                _FieldLabel(label: 'Date of Birth', required: true),
-                Semantics(
-                  button: true,
-                  label: 'Date of birth',
-                  value: _dobController.text,
-                  child: Material(
-                    color: AppColors.white,
-                    shape: const RoundedRectangleBorder(
-                      borderRadius: CxRadius.mdAll,
-                      side: BorderSide(color: CxColors.border),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: _pickDate,
-                      child: Container(
-                        height: 44,
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.cake_outlined, size: 18, color: AppColors.textHint),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Text(
-                                _dobController.text.isEmpty ? 'DD/MM/YYYY' : _dobController.text,
-                                style: TextStyle(
-                                  fontSize: 13,
-                                  color: _dobController.text.isEmpty ? AppColors.textHint : AppColors.textPrimary,
-                                ),
-                              ),
-                            ),
-                            const Icon(Icons.calendar_month_outlined, size: 18, color: CxColors.brand),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
                 ),
               ],
             ),
