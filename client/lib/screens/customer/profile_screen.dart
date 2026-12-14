@@ -217,7 +217,7 @@ class ProfileScreen extends StatelessWidget {
           Expanded(child: _GridMenuCard(
             icon: Icons.folder_outlined,
             label: 'Health Records',
-            subtitle: 'Reports, prescriptions\n& test results',
+            subtitle: 'Reports &\ntest results',
             iconColor: const Color(0xFF6A1B9A),
             iconBg: const Color(0xFFF3E5F5),
             onTap: onHealthRecords,
