@@ -1263,7 +1263,7 @@ class _BookingCard extends StatelessWidget {
   }
 }
 
-// Small "◎ Track" pill on the booking card's amount row.
+// Small "◎ Journey" pill on the booking card's amount row.
 class _TrackPill extends StatelessWidget {
   final VoidCallback onTap;
   const _TrackPill({required this.onTap});
@@ -1277,14 +1277,14 @@ class _TrackPill extends StatelessWidget {
           onTap: onTap,
           child: Semantics(
             button: true,
-            label: 'Track order',
+            label: 'Journey',
             excludeSemantics: true,
             child: const Padding(
               padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
                 Icon(Icons.radar_rounded, size: 16, color: AppColors.brandGreen),
                 SizedBox(width: 5),
-                Text('Track',
+                Text('Journey',
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.brandGreen)),
               ]),
             ),
