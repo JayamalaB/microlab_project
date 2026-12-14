@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
+import 'package:microlab/widgets/tech/tech_summary_cards.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/screens/shared/onboarding_screen.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -53,6 +54,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
   bool _isOnline = false;
   bool _isTogglingOnline = false;
   bool _isRefreshing = false;
+  int _summaryTick = 0;
   String _photoUrl = ''; // tech_photo saved at login, shown in the header avatar
   StreamSubscription<Position>? _locationSub;
   Timer? _refreshTimer;
@@ -518,7 +520,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     if (_isRefreshing) return;
     setState(() => _isRefreshing = true);
     await _loadActiveBookings();
-    if (mounted) setState(() => _isRefreshing = false);
+    if (mounted) setState(() { _isRefreshing = false; _summaryTick++; });
   }
 
   // Same photo source as the Profile tab (tech_photo, saved at login).
@@ -1197,14 +1199,28 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                           if (!_isOnline) _offlineBanner(),
                           Expanded(
                             child: _pending.isEmpty
-                                ? _pullToRefresh(_emptyState('No pending bookings', Icons.calendar_today_outlined))
+                                ? Column(children: [
+                                    Padding(
+                                      padding: const EdgeInsets.fromLTRB(TechSpace.lg, TechSpace.lg, TechSpace.lg, 0),
+                                      child: TechSummaryCards(refreshTick: _summaryTick),
+                                    ),
+                                    Expanded(child: _pullToRefresh(_emptyState('No pending bookings', Icons.calendar_today_outlined))),
+                                  ])
                                 : RefreshIndicator(
                                     onRefresh: _manualRefresh,
                                     color: AppColors.brandGreen,
                                     child: ListView.builder(
                                       padding: const EdgeInsets.fromLTRB(TechSpace.lg, TechSpace.lg, TechSpace.lg, 100),
-                                      itemCount: _pending.length,
-                                      itemBuilder: (_, i) => _PendingBookingCard(
+                                      itemCount: _pending.length + 1,
+                                      itemBuilder: (_, idx) {
+                                        if (idx == 0) {
+                                          return Padding(
+                                            padding: const EdgeInsets.only(bottom: TechSpace.lg),
+                                            child: TechSummaryCards(refreshTick: _summaryTick),
+                                          );
+                                        }
+                                        final i = idx - 1;
+                                        return _PendingBookingCard(
                                         booking: _pending[i],
                                         onCall: () => _callCustomer(_pending[i].customerPhone),
                                         onStartCollection: () => _startJourney(_pending[i]),
@@ -1237,7 +1253,8 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                                             }
                                           });
                                         },
-                                      ),
+                                      );
+                                      },
                                     ),
                                   ),
                           ),

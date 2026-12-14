@@ -1230,6 +1230,8 @@ class _TechnicianBookingDetailScreenState
       backgroundColor: Colors.transparent,
       builder: (_) => _AddVisitMemberSheet(
         parentBookingId: parentBookingId,
+        customerName: widget.booking.customerName,
+        customerMobile: widget.booking.customerPhone,
         catalogueItems: _catalogueItems,
         categories: _techCategories,
         parentTestIds: _originalItemIds,
@@ -1966,10 +1968,15 @@ void _resumeJourney() {
       AppMessages.error(context, 'Tests cannot be changed after OTP verification.');
       return;
     }
+    // A booking must always keep at least one test or package.
+    if (_selectedTests.length <= 1) {
+      AppMessages.error(context, 'At least one test or package must remain in the booking.');
+      return;
+    }
     final test          = _selectedTests.firstWhere((t) => t['id'] == id, orElse: () => {});
     final bookingItemId = int.tryParse(test['bookingItemId'] ?? '');
     final price         = double.tryParse(test['price'] ?? '0') ?? 0;
-    final wasOriginal   = _originalItemIds.contains(id);
+    final wasOriginal  = _originalItemIds.contains(id);
     // Remove from UI immediately (optimistic).
     // If the removed test was in the original booking, also subtract its price
     // from _totalAmount — otherwise _serviceCharge = _totalAmount - _originalItemsTotal
@@ -2016,6 +2023,10 @@ void _resumeJourney() {
     if (_isFinalized) return;
     final items = _familyItems[familyBookingId];
     if (items == null) return;
+    if (items.length <= 1) {
+      AppMessages.error(context, 'At least one test or package must remain. Remove the member instead.');
+      return;
+    }
     final test          = items.firstWhere((t) => t['id'] == testId, orElse: () => {});
     final bookingItemId = int.tryParse(test['bookingItemId'] ?? '');
     final price         = double.tryParse(test['price'] ?? '0') ?? 0;
@@ -6272,8 +6283,15 @@ class _AddVisitMemberSheet extends StatefulWidget {
   // so the technician cannot add the same person twice.
   final Set<int> linkedPatientIds;
 
+  // The customer this visit belongs to. New members are always added under
+  // this customer and share their mobile number (no mobile is typed in).
+  final String customerName;
+  final String customerMobile;
+
   const _AddVisitMemberSheet({
     required this.parentBookingId,
+    required this.customerName,
+    required this.customerMobile,
     required this.catalogueItems,
     required this.categories,
     required this.parentTestIds,
@@ -6299,10 +6317,6 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   Map<String, dynamic>? _selectedFamilyMember;
 
   // ── New patient form ─────────────────────────────────────────────────────
-  final _mobileCtrl = TextEditingController();
-  bool _isSearching = false;
-  Map<String, dynamic>? _foundPatient;
-  bool _searchedWithNoResult = false;
   final _nameCtrl           = TextEditingController();
   final _dobCtrl            = TextEditingController();
   final _ageCtrl            = TextEditingController();
@@ -6319,6 +6333,11 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   final ImagePicker _presPicker = ImagePicker();
   bool _presPicking = false;
   static const int _maxPresPerMember = 5;
+  // Set when "Next" finds this person already under the customer. Shown under
+  // the name field until the name or date of birth changes.
+  String? _dupError;
+  String? _dupErrorKey;
+  String get _formKey => '${_nameCtrl.text.trim().toLowerCase()}|$_dob';
   DateTime? _dob;
   int? _age;
   String? _gender;
@@ -6348,7 +6367,6 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   void initState() {
     super.initState();
     _nameCtrl.addListener(_onFormChanged);
-    _mobileCtrl.addListener(_onFormChanged);
     _testSpeech.initialize().then((ok) { if (mounted) setState(() => _testSpeechAvailable = ok); });
     _loadFamilyMembers();
   }
@@ -6407,7 +6425,6 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   @override
   void dispose() {
     _testSearchCtrl.dispose();
-    _mobileCtrl.dispose();
     _nameCtrl.dispose();
     _dobCtrl.dispose();
     _ageCtrl.dispose();
@@ -6452,33 +6469,8 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   void _selectFamilyMember(Map<String, dynamic> m) {
     setState(() {
       _selectedFamilyMember = m;
-      _foundPatient = m;
       _nameCtrl.text   = (m['patient_name']   as String?) ?? '';
-      _mobileCtrl.text = (m['patient_mobile'] as String?) ?? '';
     });
-  }
-
-  Future<void> _searchPatient() async {
-    final mobile = _mobileCtrl.text.trim();
-    if (mobile.length != 10) return;
-    setState(() { _isSearching = true; _foundPatient = null; _searchedWithNoResult = false; });
-    try {
-      final result = await ApiService.lookupPatientByMobile(
-        mobile: mobile,
-        bookingId: widget.parentBookingId,
-      );
-      if (!mounted) return;
-      setState(() {
-        _foundPatient = result;
-        _isSearching = false;
-        _searchedWithNoResult = result == null;
-        if (result != null && _nameCtrl.text.trim().isEmpty) {
-          _nameCtrl.text = result['patient_name'] as String? ?? '';
-        }
-      });
-    } catch (_) {
-      if (mounted) setState(() { _isSearching = false; _searchedWithNoResult = true; });
-    }
   }
 
   Future<void> _pickDob() async {
@@ -6530,7 +6522,31 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
     if (_mode == 'select') {
       if (_selectedFamilyMember == null) return;
     } else {
-      if (_nameCtrl.text.trim().isEmpty || _mobileCtrl.text.trim().length != 10) return;
+      if (_nameCtrl.text.trim().isEmpty) return;
+      if (_dob == null) {
+        AppMessages.error(context, 'Please enter a date of birth or age');
+        return;
+      }
+      // Same person already under this customer or already queued?
+      final newName = _nameCtrl.text.trim().toLowerCase();
+      String dobKey(Object? v) => (v ?? '').toString().split('T').first;
+      final newDob = '${_dob!.year}-${_dob!.month.toString().padLeft(2, '0')}-${_dob!.day.toString().padLeft(2, '0')}';
+      bool same(Map<String, dynamic> m, String nameKey, String dobField) {
+        if ((m[nameKey] as String? ?? '').trim().toLowerCase() != newName) return false;
+        final d = dobKey(m[dobField]);
+        return d.isEmpty || d == newDob;
+      }
+      final dup = _familyMembers.any((m) => same(m, 'patient_name', 'patient_dob')) ||
+          _queuedMembers.any((m) => same(m, 'name', 'dob'));
+      if (dup) {
+        setState(() {
+          _dupError = _availableMembers.isNotEmpty
+              ? 'This member already exists under this customer. Pick them from the list instead.'
+              : 'This member already exists under this customer.';
+          _dupErrorKey = _formKey;
+        });
+        return;
+      }
     }
     setState(() => _step = 1);
   }
@@ -6561,8 +6577,8 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
       relation  = _selectedFamilyMember?['patient_relation'] as String?;
     } else {
       name      = _nameCtrl.text.trim().toUpperCase();
-      mobile    = _mobileCtrl.text.trim();
-      patientId = (_foundPatient?['patient_id'] as num?)?.toInt();
+      mobile    = widget.customerMobile.trim(); // shared with the customer
+      patientId = null;                         // always a new patient
       age       = _age;
       gender    = _gender;
       relation  = _relation;
@@ -6612,9 +6628,6 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
       _step = 0;
       _mode = _availableMembers.isEmpty ? 'newPatient' : 'select';
       _selectedFamilyMember = null;
-      _foundPatient = null;
-      _searchedWithNoResult = false;
-      _mobileCtrl.clear();
       _nameCtrl.clear();
       _dobCtrl.clear();
       _ageCtrl.clear();
@@ -6729,9 +6742,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
     if (_step == 2) return _queuedMembers.isNotEmpty;
     if (_step == 1) return _selectedTestIds.isNotEmpty;
     if (_mode == 'select') return _selectedFamilyMember != null;
-    return _nameCtrl.text.trim().isNotEmpty
-        && _mobileCtrl.text.trim().length == 10
-        && _dob != null;
+    return _nameCtrl.text.trim().isNotEmpty && _dob != null;
   }
 
   String get _headerTitle {
@@ -6742,7 +6753,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
           : _nameCtrl.text.trim();
       return 'Select Tests for $n';
     }
-    if (_mode == 'newPatient' && _availableMembers.isNotEmpty) return 'Add New Customer';
+    if (_mode == 'newPatient' && _availableMembers.isNotEmpty) return 'Add New Member';
     return 'Add Family Member';
   }
 
@@ -6769,8 +6780,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
     } else if (_step == 1) {
       setState(() { _step = 0; _selectedTestIds.clear(); _testSearch = ''; });
     } else if (_step == 0) {
-      setState(() { _mode = 'select'; _mobileCtrl.clear(); _nameCtrl.clear();
-                    _foundPatient = null; _searchedWithNoResult = false; });
+      setState(() { _mode = 'select'; _nameCtrl.clear(); });
     }
   }
 
@@ -7024,63 +7034,25 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
       controller: scroll,
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        // Mobile + search
-        Row(children: [
-          Expanded(
-            child: TextField(
-              controller: _mobileCtrl,
-              keyboardType: TextInputType.phone,
-              maxLength: 10,
-              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-              autofocus: true,
-              style: const TextStyle(fontSize: 14),
-              decoration: _compactField('Mobile number', Icons.phone_outlined,
-                  required: true, hint: '10-digit mobile number'),
-            ),
+        // Customer this member will be added under (read-only — no mobile entry).
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: TechColors.brandSurface,
+            borderRadius: BorderRadius.circular(10),
           ),
-          const SizedBox(width: 8),
-          SizedBox(
-            height: 44,
-            width: 48,
-            child: ElevatedButton(
-              onPressed: _isSearching ? null : _searchPatient,
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.brandGreen,
-                disabledBackgroundColor: AppColors.brandGreen.withValues(alpha: 0.5),
-                elevation: 0,
-                padding: EdgeInsets.zero,
-                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+          child: Row(children: [
+            const Icon(Icons.family_restroom_rounded, size: 18, color: TechColors.brand),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Will be added under ${widget.customerName}'
+                '${widget.customerMobile.isNotEmpty ? ' · ${widget.customerMobile}' : ''}',
+                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: TechColors.brand),
               ),
-              child: _isSearching
-                  ? const SizedBox(width: 16, height: 16,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : const Icon(Icons.search_rounded, size: 20, color: Colors.white),
             ),
-          ),
-        ]),
-
-        if (_foundPatient != null) ...[
-          const SizedBox(height: 6),
-          Row(children: [
-            const Icon(Icons.check_circle_rounded, size: 15, color: AppColors.brandGreen),
-            const SizedBox(width: 6),
-            Flexible(child: Text(
-              _foundPatient!['patient_name'] as String? ?? '',
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.brandGreen),
-            )),
-            const Text(' · Existing patient',
-                style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
           ]),
-        ] else if (_searchedWithNoResult) ...[
-          const SizedBox(height: 6),
-          const Row(children: [
-            Icon(Icons.person_add_outlined, size: 14, color: AppColors.textSecondary),
-            SizedBox(width: 6),
-            Text('New patient — fill details below',
-                style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-          ]),
-        ],
+        ),
         gap,
 
         // Full name
@@ -7090,7 +7062,10 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
           inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[a-zA-Z ]'))],
           textCapitalization: TextCapitalization.words,
           style: const TextStyle(fontSize: 13.5),
-          decoration: _compactField('Full name', Icons.person_outline, required: true),
+          decoration: _compactField('Full name', Icons.person_outline, required: true).copyWith(
+            errorText: (_dupError != null && _dupErrorKey == _formKey) ? _dupError : null,
+            errorMaxLines: 2,
+          ),
         ),
         gap,
 

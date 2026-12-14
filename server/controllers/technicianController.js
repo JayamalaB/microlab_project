@@ -2391,8 +2391,8 @@ exports.addVisitMember = async (req, res) => {
     return res.status(400).json({ success: false, message: 'Maximum 4 members per visit' });
   }
   for (const m of members) {
-    if (!m.patientId && (!m.name || !m.mobile)) {
-      return res.status(400).json({ success: false, message: 'Each member needs patientId or (name + mobile)' });
+    if (!m.patientId && !m.name) {
+      return res.status(400).json({ success: false, message: 'Each member needs patientId or a name' });
     }
   }
 
@@ -2404,7 +2404,7 @@ exports.addVisitMember = async (req, res) => {
     const [[parent]] = await conn.execute(
       `SELECT b.client_id, b.branch_id, b.booking_date, b.collection_address, b.postal_code,
               b.city, b.collection_latitude, b.collection_longitude,
-              b.available_slot_id, b.visit_group_id, tc.slot_id
+              b.available_slot_id, b.visit_group_id, b.patient_id AS parent_patient_id, tc.slot_id
        FROM ip_bookings b
        INNER JOIN ip_technician_collection tc ON tc.booking_id = b.booking_id
        WHERE b.booking_id = ? AND tc.technician_id = ? AND b.deleted_at IS NULL LIMIT 1`,
@@ -2413,6 +2413,16 @@ exports.addVisitMember = async (req, res) => {
     if (!parent) {
       await conn.rollback();
       return res.status(404).json({ success: false, message: 'Parent booking not found or not assigned to you' });
+    }
+
+    // The customer's own mobile. New members are created under this customer
+    // and share it — the app never sends a mobile for a new member.
+    let customerMobile = null;
+    if (parent.parent_patient_id) {
+      const [[pp]] = await conn.execute(
+        `SELECT patient_mobile FROM ip_patients WHERE patient_id = ? LIMIT 1`, [parent.parent_patient_id]
+      );
+      customerMobile = pp?.patient_mobile || null;
     }
 
     // Fetch technician display name for snapshot storage
@@ -2454,36 +2464,32 @@ exports.addVisitMember = async (req, res) => {
         tests = [],
       } = member;
 
-      // Find or create patient
+      // Existing family member (patientId given) is reused. Otherwise always
+      // create a NEW patient under the booking's customer with the customer's
+      // mobile — never look up by mobile, which would match (and overwrite)
+      // an existing person who shares it.
       let patientId = existingPatientId || null;
-      if (!patientId) {
-        const [[existing]] = await conn.execute(
+      if (patientId) {
+        const [[own]] = await conn.execute(
           `SELECT patient_id FROM ip_patients
-           WHERE patient_mobile = ? AND client_id = ? AND deleted_at IS NULL LIMIT 1`,
-          [mobile, parent.client_id]
+           WHERE patient_id = ? AND client_id = ? AND deleted_at IS NULL LIMIT 1`,
+          [patientId, parent.client_id]
         );
-        if (existing) {
-          patientId = existing.patient_id;
-          await conn.execute(
-            `UPDATE ip_patients
-             SET patient_name=?, patient_email=?, patient_dob=?, patient_age=?,
-                 patient_gender=?, patient_relation=?, health_conditions=?, updated_at=NOW()
-             WHERE patient_id=?`,
-            [name, email || null, dob || null, age || null,
-             gender || null, relation || null, healthNotes || null, patientId]
-          );
-        } else {
-          const [pRes] = await conn.execute(
-            `INSERT INTO ip_patients
-               (client_id, patient_name, patient_mobile, patient_email, patient_dob,
-                patient_age, patient_gender, patient_relation, health_conditions, created_by)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            [parent.client_id, name, mobile, email || null, dob || null,
-             age || null, gender || null, relation || null, healthNotes || null,
-             `technician_${technicianId}`]
-          );
-          patientId = pRes.insertId;
+        if (!own) {
+          await conn.rollback();
+          return res.status(400).json({ success: false, message: 'Patient does not belong to this customer' });
         }
+      } else {
+        const [pRes] = await conn.execute(
+          `INSERT INTO ip_patients
+             (client_id, patient_name, patient_mobile, patient_email, patient_dob,
+              patient_age, patient_gender, patient_relation, health_conditions, created_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [parent.client_id, name, customerMobile || mobile || null, email || null, dob || null,
+           age || null, gender || null, relation || null, healthNotes || null,
+           `technician_${technicianId}`]
+        );
+        patientId = pRes.insertId;
       }
 
       // Fetch patient_id_ref for linking records correctly

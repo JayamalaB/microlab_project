@@ -52,8 +52,8 @@ describe('POST /api/technicians/add-visit-member', () => {
     expect(res.body.message).toMatch(/maximum 4/i);
   });
 
-  test('rejects a member with neither patientId nor (name + mobile)', async () => {
-    const res = await post({ parentBookingId: 900, members: [{ name: 'Asha' }] }); // mobile missing
+  test('rejects a member with neither patientId nor a name', async () => {
+    const res = await post({ parentBookingId: 900, members: [{ mobile: '9876500001' }] });
     expect(res.status).toBe(400);
   });
 
@@ -81,14 +81,14 @@ describe('POST /api/technicians/add-visit-member', () => {
         client_id: 10, branch_id: 3, booking_date: '2026-09-01',
         collection_address: '12 MG Road', postal_code: '600001', city: 'Chennai',
         collection_latitude: 13.05, collection_longitude: 80.25,
-        available_slot_id: null, visit_group_id: null, slot_id: null,
+        available_slot_id: null, visit_group_id: null, slot_id: null, parent_patient_id: 55,
       }]])
+      .mockResolvedValueOnce([[{ patient_mobile: '9000000001' }]])   // 1b. the customer's own mobile
       .mockResolvedValueOnce([[{ user_name: 'Tech Suresh' }]])       // 2. technician name
       .mockResolvedValueOnce([{}])                                   // 3. backfill technician on parent
       .mockResolvedValueOnce([{}])                                   // 4. backfill visit_group_id on parent
       // member loop:
-      .mockResolvedValueOnce([[]])                                   // 5. existing-patient-by-mobile — none
-      .mockResolvedValueOnce([{ insertId: 601 }])                    // 6. INSERT ip_patients
+      .mockResolvedValueOnce([{ insertId: 601 }])                    // 6. INSERT ip_patients (always new — no mobile lookup)
       .mockResolvedValueOnce([[{ patient_id_ref: null }]])           // 7. patient_id_ref lookup
       .mockResolvedValueOnce([[{ product_id: 7, product_name: 'CBC', product_price: '500.00', offer: 'no', discount_percent: 0 }]]) // 8. product lookup
       .mockResolvedValueOnce([{ insertId: 950 }])                    // 9. INSERT ip_bookings (new member booking)
@@ -101,7 +101,7 @@ describe('POST /api/technicians/add-visit-member', () => {
 
     const res = await post({
       parentBookingId: 900,
-      members: [{ name: 'Asha Kumar', mobile: '9876500001', relation: 'Daughter', tests: [{ productId: 7 }] }],
+      members: [{ name: 'Asha Kumar', relation: 'Daughter', tests: [{ productId: 7 }] }], // no mobile sent
     });
 
     expect(res.status).toBe(201);
@@ -115,6 +115,11 @@ describe('POST /api/technicians/add-visit-member', () => {
     expect(conn.commit).toHaveBeenCalled();
     expect(conn.rollback).not.toHaveBeenCalled();
     expect(conn.execute).toHaveBeenCalledTimes(15);
+
+    // The new patient is inserted under the booking's customer and takes the
+    // customer's mobile (call 5 = INSERT ip_patients).
+    expect(conn.execute.mock.calls[5][0]).toMatch(/INSERT INTO ip_patients/);
+    expect(conn.execute.mock.calls[5][1]).toEqual(expect.arrayContaining([10, 'Asha Kumar', '9000000001']));
 
     // New booking is created already 'confirmed' (direct on-site add).
     expect(conn.execute.mock.calls[8][0]).toMatch(/'confirmed'/);
@@ -131,9 +136,9 @@ describe('POST /api/technicians/add-visit-member', () => {
     expect(conn.execute.mock.calls[13][0]).toMatch(/'arrived'/);
   });
 
-  // TC-FAM-02 — an existing patient found by mobile is updated in place
-  // (not re-created), and a member with no tests contributes ₹0 to the total.
-  test('reuses an existing patient found by mobile, with no tests selected', async () => {
+  // TC-FAM-02 — an existing family member (patientId) is reused as-is, not
+  // updated or re-created, and a member with no tests contributes ₹0.
+  test('reuses an existing family member by patientId, with no tests selected', async () => {
     const conn = createMockConnection();
     db.getConnection.mockResolvedValue(conn);
     conn.execute
@@ -141,33 +146,52 @@ describe('POST /api/technicians/add-visit-member', () => {
         client_id: 10, branch_id: 3, booking_date: '2026-09-01',
         collection_address: '12 MG Road', postal_code: '600001', city: 'Chennai',
         collection_latitude: 13.05, collection_longitude: 80.25,
-        available_slot_id: null, visit_group_id: 'VG_EXISTING', slot_id: null, // already has a group — no backfill call
+        available_slot_id: null, visit_group_id: 'VG_EXISTING', slot_id: null,
       }]])
       .mockResolvedValueOnce([[{ user_name: 'Tech Suresh' }]])
       .mockResolvedValueOnce([{}])                                   // backfill technician
-      // no visit_group_id backfill call this time — parent already has one
-      .mockResolvedValueOnce([[{ patient_id: 602 }]])                // existing-patient-by-mobile — found
-      .mockResolvedValueOnce([{}])                                   // UPDATE ip_patients (refresh details)
+      .mockResolvedValueOnce([[{ patient_id: 602 }]])                // patient belongs to this customer
       .mockResolvedValueOnce([[{ patient_id_ref: null }]])           // patient_id_ref lookup
-      // no product lookups — tests: []
       .mockResolvedValueOnce([{ insertId: 951 }])                    // INSERT ip_bookings
-      .mockResolvedValueOnce([{}])                                   // UPDATE booking_ref (derived from insertId)
+      .mockResolvedValueOnce([{}])                                   // UPDATE booking_ref
       .mockResolvedValueOnce([{}])                                   // INSERT ip_patient_bookings
-      // no booking_items insert — no resolved products
       .mockResolvedValueOnce([{}])                                   // INSERT ip_payment_transactions
       .mockResolvedValueOnce([{}])                                   // INSERT ip_technician_collection
-      .mockResolvedValueOnce([{}]);                                  // UPDATE ip_patient_bookings collection_status='arrived'
+      .mockResolvedValueOnce([{}]);                                  // UPDATE ip_patient_bookings
 
     const res = await post({
       parentBookingId: 900,
-      members: [{ name: 'Ravi Kumar', mobile: '9876500002', relation: 'Son' }],
+      members: [{ patientId: 602, name: 'Ravi Kumar', relation: 'Son' }],
     });
 
     expect(res.status).toBe(201);
     expect(res.body.totalVisitAmount).toBe(0);
     expect(res.body.members[0].patientId).toBe(602);
-    expect(conn.execute).toHaveBeenCalledTimes(12);
+    expect(conn.execute).toHaveBeenCalledTimes(11);
     expect(conn.execute.mock.calls[3][0]).toMatch(/SELECT patient_id FROM ip_patients/);
-    expect(conn.execute.mock.calls[4][0]).toMatch(/UPDATE ip_patients/);
+    const sqls = conn.execute.mock.calls.map(c => c[0]);
+    expect(sqls.some(q => /UPDATE ip_patients/.test(q))).toBe(false);
+    expect(sqls.some(q => /INSERT INTO ip_patients/.test(q))).toBe(false);
+  });
+
+  test('rejects a patientId that belongs to a different customer', async () => {
+    const conn = createMockConnection();
+    db.getConnection.mockResolvedValue(conn);
+    conn.execute
+      .mockResolvedValueOnce([[{
+        client_id: 10, branch_id: 3, booking_date: '2026-09-01',
+        collection_address: 'x', postal_code: '1', city: 'c',
+        collection_latitude: 1, collection_longitude: 1,
+        available_slot_id: null, visit_group_id: 'VG_EXISTING', slot_id: null,
+      }]])
+      .mockResolvedValueOnce([[{ user_name: 'Tech Suresh' }]])
+      .mockResolvedValueOnce([{}])
+      .mockResolvedValueOnce([[]]);                                  // not this customer's patient
+
+    const res = await post({ parentBookingId: 900, members: [{ patientId: 999, name: 'Other' }] });
+
+    expect(res.status).toBe(400);
+    expect(conn.rollback).toHaveBeenCalled();
+    expect(conn.commit).not.toHaveBeenCalled();
   });
 });
