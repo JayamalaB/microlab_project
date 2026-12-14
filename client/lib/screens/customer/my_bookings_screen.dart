@@ -27,6 +27,7 @@ import 'booking_widgets.dart';
 import 'package:microlab/models.dart';
 import 'tracking_map_screen.dart';
 import 'order_details_screen.dart';
+import 'customer_dashboard_screen.dart' show TestDetailSheet;
 
 class MyBookingsScreen extends StatefulWidget {
   final BookingModel? initialBooking;
@@ -2860,6 +2861,28 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
     );
   }
 
+  void _showTestDetail(TestModel t, bool selected) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => TestDetailSheet(
+        test: t,
+        inCart: selected,
+        onToggleCart: () {
+          setState(() {
+            if (_selectedTests.containsKey(t.id)) {
+              _selectedTests.remove(t.id);
+            } else {
+              _selectedTests[t.id] = t;
+            }
+          });
+          Navigator.pop(context);
+        },
+      ),
+    );
+  }
+
   void _onPagerChanged() {
     if (mounted) setState(() {});
   }
@@ -3446,15 +3469,17 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
                           }
                           final t = _filtered[i];
                           final selected = _selectedTests.containsKey(t.id);
+                          final isHome = widget.booking.mode == 'Home Collection';
+                          final disabled = isHome ? !t.availableForHome : !t.availableForLab;
                           return Padding(
                             padding: const EdgeInsets.only(bottom: CxSpace.sm),
                             child: Semantics(
                             button: true,
                             selected: selected,
                             child: Material(
-                              color: selected
-                                  ? CxColors.brandSurface
-                                  : Colors.white,
+                              color: disabled
+                                  ? const Color(0xFFF5F5F5)
+                                  : selected ? CxColors.brandSurface : Colors.white,
                               shape: RoundedRectangleBorder(
                                 borderRadius: CxRadius.lgAll,
                                 side: BorderSide(
@@ -3464,7 +3489,7 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
                               ),
                               clipBehavior: Clip.antiAlias,
                               child: InkWell(
-                            onTap: () => setState(() {
+                            onTap: disabled ? null : () => setState(() {
                               if (selected) {
                                 _selectedTests.remove(t.id);
                               } else {
@@ -3475,34 +3500,62 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
                             child: Padding(
                               padding: const EdgeInsets.all(CxSpace.md),
                               child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Icon(
-                                    t.type == 'package'
-                                        ? Icons.inventory_2_outlined
-                                        : Icons.science_outlined,
-                                    size: 18,
-                                    color: selected ? AppColors.brandGreen : AppColors.textHint,
+                                    selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                                    size: 22,
+                                    color: disabled
+                                        ? CxColors.textHint.withValues(alpha: 0.4)
+                                        : selected ? AppColors.brandGreen : CxColors.textHint,
                                   ),
-                                  const SizedBox(width: 12),
+                                  const SizedBox(width: 10),
                                   Expanded(
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Text(t.name, style: CxText.cardTitle),
-                                        if (t.category.isNotEmpty)
-                                          Text(t.category, style: CxText.caption),
+                                        Text.rich(TextSpan(children: [
+                                          TextSpan(text: t.name, style: CxText.cardTitle),
+                                          if (t.testCode != null) ...[
+                                            const TextSpan(text: ' '),
+                                            TextSpan(
+                                              text: '(${t.testCode})',
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w400,
+                                                color: CxColors.textSecondary,
+                                              ),
+                                            ),
+                                          ],
+                                        ])),
+                                        const SizedBox(height: 2),
+                                        Row(children: [
+                                          if (t.paramCount != null && t.paramCount! > 0) ...[
+                                            Text('${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
+                                                style: CxText.caption),
+                                            if (t.reportStatus.isNotEmpty)
+                                              const Text(' · ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                                          ],
+                                          if (t.reportStatus.isNotEmpty)
+                                            Text('Report within ${t.reportStatus}', style: CxText.caption),
+                                        ]),
+                                        if (disabled)
+                                          Text(
+                                            !t.availableForHome ? 'Lab visit only' : 'Home collection only',
+                                            style: const TextStyle(fontSize: 11, color: CxColors.textHint, fontWeight: FontWeight.w500),
+                                          ),
                                       ],
                                     ),
                                   ),
                                   Text('₹${t.finalPrice.toInt()}',
                                       style: CxText.price.copyWith(fontSize: 15)),
-                                  const SizedBox(width: 10),
-                                  Icon(
-                                    selected
-                                        ? Icons.check_circle_rounded
-                                        : Icons.circle_outlined,
-                                    size: 22,
-                                    color: selected ? AppColors.brandGreen : CxColors.textHint,
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => _showTestDetail(t, selected),
+                                    child: const Padding(
+                                      padding: EdgeInsets.fromLTRB(8, 0, 0, 0),
+                                      child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
+                                    ),
                                   ),
                                 ],
                               ),

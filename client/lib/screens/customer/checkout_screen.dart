@@ -4039,19 +4039,34 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(0, 4, 4, 4),
               child: Row(children: [
-                SizedBox(
-                  width: 40,
-                  child: Checkbox(
-                    value: checked,
-                    onChanged: disabled ? null : (_) => toggle(),
-                    activeColor: AppColors.brandGreen,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+                Icon(
+                  checked ? Icons.check_circle_rounded : Icons.circle_outlined,
+                  size: 22,
+                  color: checked ? AppColors.brandGreen : CxColors.textHint,
                 ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600, height: 1.3)),
+                    Text.rich(TextSpan(children: [
+                      TextSpan(text: t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600, height: 1.3)),
+                      if (t.testCode != null) ...[
+                        const TextSpan(text: ' '),
+                        TextSpan(
+                          text: '(${t.testCode})',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: CxColors.textSecondary),
+                        ),
+                      ],
+                    ])),
+                    Row(children: [
+                      if (t.paramCount != null && t.paramCount! > 0) ...[
+                        Text('${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
+                            style: CxText.caption),
+                        if (t.reportStatus.isNotEmpty)
+                          const Text(' · ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                      ],
+                      if (t.reportStatus.isNotEmpty)
+                        Text('Report within ${t.reportStatus}', style: CxText.caption),
+                    ]),
                     if (t.type == 'package')
                       const Text('Package',
                           style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/services/razorpay_service.dart';
@@ -183,12 +184,16 @@ class _TechnicianBookingDetailScreenState
   Set<String> _originalItemIds = {};
   bool _itemsLoading = true;
   List<Map<String, String>> _catalogueItems = [];
+  List<({int id, String name})> _techCategories = [];
   bool _showAddTest = false;
   String _searchQuery = '';
-  // "Add Test / Package" multi-select: ticked catalogue ids, added together
-  // by _addSelectedTests.
+  int? _selectedCategoryId;
   final Set<String> _pendingTestIds = {};
   bool _addingTests = false;
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _speechAvailable = false;
+  bool _isListening = false;
+  final TextEditingController _addTestSearchCtrl = TextEditingController();
 
   // Hand Over to Lab — branch list for the "received branch/lab" picker,
   // fetched lazily (only when that dialog is actually about to open, not on
@@ -435,6 +440,7 @@ class _TechnicianBookingDetailScreenState
     // The admin portal can verify the collection OTP for the technician —
     // move this screen on (and close the OTP dialog) when that happens.
     _otpVerifiedSub = SocketService.instance.onOtpVerified.listen(_onOtpVerifiedElsewhere);
+    _speech.initialize().then((ok) { if (mounted) setState(() => _speechAvailable = ok); });
     _loadItems();
     _loadDocs();
     _loadCollectionProof();
@@ -1119,14 +1125,16 @@ class _TechnicianBookingDetailScreenState
       return;
     }
     try {
-      // Both calls run in parallel
+      // All calls run in parallel
       final results = await Future.wait([
         ApiService.getBookingItems(bookingId),
         ApiService.getTechTestCatalogue(),
+        ApiService.getPackageCategories(),
       ]);
       if (!mounted) return;
-      final items     = results[0] as List<Map<String, dynamic>>;
-      final catalogue = results[1] as List<Map<String, String>>;
+      final items      = results[0] as List<Map<String, dynamic>>;
+      final catalogue  = results[1] as List<Map<String, String>>;
+      final categories = results[2] as List<({int id, String name})>;
       setState(() {
         _selectedTests = items.map((i) => {
           'bookingItemId': i['booking_item_id']?.toString() ?? '',
@@ -1142,6 +1150,7 @@ class _TechnicianBookingDetailScreenState
         }).toList();
         _originalItemIds = items.map((i) => i['product_id']?.toString() ?? '').toSet();
         _catalogueItems  = catalogue;
+        _techCategories  = categories;
         _itemsLoading    = false;
         // Recalculate from actual items — covers tests added/removed during
         // the visit. Scoped to this booking's own items only; family
@@ -1222,6 +1231,7 @@ class _TechnicianBookingDetailScreenState
       builder: (_) => _AddVisitMemberSheet(
         parentBookingId: parentBookingId,
         catalogueItems: _catalogueItems,
+        categories: _techCategories,
         parentTestIds: _originalItemIds,
         linkedPatientIds: _linkedPatients
             .map((p) => (p['patient_id'] as num?)?.toInt() ?? 0)
@@ -2149,11 +2159,17 @@ void _resumeJourney() {
                               final t = filtered[i];
                               final id = t['id'] ?? '';
                               final checked = pendingIds.contains(id);
+                              final labOnly = t['available_for_home'] == 'no';
                               return _PickTestRow(
                                 name: t['name'] ?? '',
                                 price: t['price'] ?? '0',
                                 isPackage: t['category'] == 'Package',
                                 selected: checked,
+                                testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
+                                reportStatus: t['report_status'] ?? '',
+                                paramCount: int.tryParse(t['param_count'] ?? ''),
+                                disabled: labOnly,
+                                disabledReason: labOnly ? 'Lab visit only' : null,
                                 onTap: adding
                                     ? null
                                     : () => setSheet(() {
@@ -2169,7 +2185,8 @@ void _resumeJourney() {
                                   originalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
                                   finalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
                                   docRequired: t['docRequired'] == 'yes',
-                                  reportStatus: '',
+                                  reportStatus: t['report_status'] ?? '',
+                                  paramCount: int.tryParse(t['param_count'] ?? ''),
                                   packageType: (t['package_type'] ?? '').isEmpty ? null : t['package_type'],
                                   testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
                                 ),
@@ -2277,11 +2294,39 @@ void _resumeJourney() {
     });
   }
 
-  void _closeAddTest() => setState(() {
-        _showAddTest = false;
-        _searchQuery = '';
-        _pendingTestIds.clear();
-      });
+  void _closeAddTest() {
+    if (_isListening) _speech.stop();
+    _addTestSearchCtrl.clear();
+    setState(() {
+      _showAddTest = false;
+      _searchQuery = '';
+      _selectedCategoryId = null;
+      _isListening = false;
+      _pendingTestIds.clear();
+    });
+  }
+
+  void _toggleAddTestVoice() async {
+    if (_isListening) {
+      _speech.stop();
+      setState(() => _isListening = false);
+      return;
+    }
+    setState(() => _isListening = true);
+    _speech.listen(
+      onResult: (result) {
+        final words = result.recognizedWords;
+        _addTestSearchCtrl.text = words;
+        _addTestSearchCtrl.selection = TextSelection.fromPosition(TextPosition(offset: words.length));
+        setState(() => _searchQuery = words);
+      },
+      listenOptions: stt.SpeechListenOptions(
+        listenFor: const Duration(seconds: 10),
+        pauseFor: const Duration(seconds: 3),
+        listenMode: stt.ListenMode.search,
+      ),
+    );
+  }
 
   // Collection checklist toggle — purely a per-item tracking flag, does not
   // touch _currentStatus, collection_status, or the sample_collected flow.
@@ -2329,6 +2374,12 @@ void _resumeJourney() {
       return (t['name']?.toLowerCase().contains(_searchQuery.toLowerCase()) ?? false) ||
           (t['category']?.toLowerCase().contains(_searchQuery.toLowerCase()) ?? false);
     }).toList();
+  }
+
+  Future<void> _setCategoryFilter(int? categoryId) async {
+    setState(() { _selectedCategoryId = categoryId; _pendingTestIds.clear(); });
+    final catalogue = await ApiService.getTechTestCatalogue(categoryId: categoryId);
+    if (mounted) setState(() => _catalogueItems = catalogue);
   }
 
   // ── Sample-collection proof photo (optional) ─────────────────
@@ -4219,24 +4270,75 @@ void _resumeJourney() {
 
                 if (_showAddTest) ...[
                   const SizedBox(height: TechSpace.sm),
-                  TextField(
-                    autofocus: true,
-                    onChanged: (v) => setState(() => _searchQuery = v),
-                    style: const TextStyle(fontSize: 14),
-                    decoration: InputDecoration(
-                      isDense: true,
-                      contentPadding: const EdgeInsets.symmetric(vertical: 10),
-                      hintText: 'Search test…',
-                      prefixIcon: const Icon(Icons.search_rounded, size: 20, color: TechColors.textHint),
-                      prefixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-                      suffixIcon: IconButton(
-                        onPressed: _addingTests ? null : _closeAddTest,
-                        tooltip: 'Close search',
-                        icon: const Icon(Icons.close_rounded, size: 20, color: TechColors.textHint),
-                      ),
-                      suffixIconConstraints: const BoxConstraints(minWidth: 44, minHeight: 40),
+                  // Search bar + voice
+                  Container(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: TechColors.border),
                     ),
+                    child: Row(children: [
+                      const SizedBox(width: 10),
+                      const Icon(Icons.search_rounded, size: 18, color: TechColors.textHint),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: TextField(
+                          controller: _addTestSearchCtrl,
+                          autofocus: true,
+                          onChanged: (v) => setState(() => _searchQuery = v),
+                          style: const TextStyle(fontSize: 13),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            border: InputBorder.none,
+                            hintText: 'Search tests & packages…',
+                            contentPadding: EdgeInsets.symmetric(vertical: 10),
+                          ),
+                        ),
+                      ),
+                      if (_speechAvailable)
+                        GestureDetector(
+                          onTap: _addingTests ? null : _toggleAddTestVoice,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: Icon(
+                              _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                              size: 20,
+                              color: _isListening ? TechColors.brand : TechColors.textHint,
+                            ),
+                          ),
+                        ),
+                      IconButton(
+                        onPressed: _addingTests ? null : _closeAddTest,
+                        icon: const Icon(Icons.close_rounded, size: 18, color: TechColors.textHint),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                    ]),
                   ),
+                  const SizedBox(height: 8),
+                  // Category chips
+                  if (_techCategories.isNotEmpty)
+                    SizedBox(
+                      height: 36,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          _TechCategoryChip(
+                            label: 'All',
+                            selected: _selectedCategoryId == null,
+                            onTap: () => _setCategoryFilter(null),
+                          ),
+                          ..._techCategories.map((cat) => Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: _TechCategoryChip(
+                              label: cat.name,
+                              selected: _selectedCategoryId == cat.id,
+                              onTap: () => _setCategoryFilter(
+                                  _selectedCategoryId == cat.id ? null : cat.id),
+                            ),
+                          )),
+                        ],
+                      ),
+                    ),
                   const SizedBox(height: TechSpace.sm),
                   // Multi-select: tick any number of tests/packages, then
                   // "Add N selected" adds them all. Ticks survive changing
@@ -4269,11 +4371,17 @@ void _resumeJourney() {
                                 itemBuilder: (_, i) {
                                   final t = results[i];
                                   final id = t['id'] ?? '';
+                                  final labOnly = t['available_for_home'] == 'no';
                                   return _PickTestRow(
                                     name: t['name'] ?? '',
                                     price: t['price'] ?? '0',
                                     isPackage: t['category'] == 'Package',
                                     selected: _pendingTestIds.contains(id),
+                                    testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
+                                    reportStatus: t['report_status'] ?? '',
+                                    paramCount: int.tryParse(t['param_count'] ?? ''),
+                                    disabled: labOnly,
+                                    disabledReason: labOnly ? 'Lab visit only' : null,
                                     onTap: _addingTests
                                         ? null
                                         : () => setState(() {
@@ -4289,7 +4397,8 @@ void _resumeJourney() {
                                       originalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
                                       finalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
                                       docRequired: t['docRequired'] == 'yes',
-                                      reportStatus: '',
+                                      reportStatus: t['report_status'] ?? '',
+                                      paramCount: int.tryParse(t['param_count'] ?? ''),
                                       packageType: (t['package_type'] ?? '').isEmpty ? null : t['package_type'],
                                       testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
                                     ),
@@ -5156,16 +5265,50 @@ class _CompactTestRow extends StatelessWidget {
   }
 }
 
-// Compact pick row for the Add Test search results (checkbox, name, price).
-// Replaces CheckboxListTile (~64px) with a ~44px row; no "General" line.
+// Category filter chip for the technician Add Test panels.
+class _TechCategoryChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _TechCategoryChip({required this.label, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: selected ? TechColors.brand : Colors.white,
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: selected ? TechColors.brand : TechColors.border),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected ? Colors.white : TechColors.textSecondary,
+            ),
+          ),
+        ),
+      );
+}
+
+// Compact pick row for the Add Test search results (round icon, name, price).
 class _PickTestRow extends StatelessWidget {
   final String name;
   final String price;
   final bool isPackage;
   final bool selected;
   final VoidCallback? onTap;
-  final bool needsDoc; // short orange "Prescription needed" tag
-  final TestModel? infoTest; // when set, shows ⓘ button that opens parameter detail sheet
+  final bool needsDoc;
+  final TestModel? infoTest;
+  final String? testCode;
+  final String reportStatus;
+  final int? paramCount;
+  final bool disabled;
+  final String? disabledReason;
 
   const _PickTestRow({
     required this.name,
@@ -5175,68 +5318,94 @@ class _PickTestRow extends StatelessWidget {
     required this.onTap,
     this.needsDoc = false,
     this.infoTest,
+    this.testCode,
+    this.reportStatus = '',
+    this.paramCount,
+    this.disabled = false,
+    this.disabledReason,
   });
 
   @override
   Widget build(BuildContext context) => Material(
-        color: selected ? TechColors.brandSurface : Colors.white,
+        color: disabled ? const Color(0xFFF5F5F5) : selected ? TechColors.brandSurface : Colors.white,
         child: InkWell(
-          onTap: onTap,
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 44),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(4, 4, 12, 4),
-              child: Row(children: [
-                SizedBox(
-                  width: 36,
-                  child: Checkbox(
-                    value: selected,
-                    onChanged: onTap == null ? null : (_) => onTap!(),
-                    activeColor: TechColors.brand,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+          onTap: disabled ? null : onTap,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Icon(
+                  selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                  size: 22,
+                  color: disabled
+                      ? TechColors.textHint.withValues(alpha: 0.4)
+                      : selected ? TechColors.brand : TechColors.textHint,
                 ),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(name,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text.rich(TextSpan(children: [
+                    TextSpan(text: name,
                         style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
                             color: TechColors.textPrimary, height: 1.3)),
-                    if (isPackage)
-                      const Text('Package',
-                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: TechColors.brand)),
-                    if (needsDoc)
-                      const Padding(
-                        padding: EdgeInsets.only(top: 1),
-                        child: Text('⚠ Prescription needed',
-                            style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFFE65100))),
+                    if (testCode != null && testCode!.isNotEmpty) ...[
+                      const TextSpan(text: ' '),
+                      TextSpan(
+                        text: '($testCode)',
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w400,
+                            color: TechColors.textSecondary),
                       ),
+                    ],
+                  ])),
+                  const SizedBox(height: 2),
+                  Row(children: [
+                    if (paramCount != null && paramCount! > 0) ...[
+                      Flexible(child: Text('$paramCount parameter${paramCount! > 1 ? "s" : ""}',
+                          style: const TextStyle(fontSize: 11, color: TechColors.textSecondary),
+                          overflow: TextOverflow.ellipsis)),
+                      if (reportStatus.isNotEmpty)
+                        const Text(' · ', style: TextStyle(fontSize: 11, color: TechColors.textSecondary)),
+                    ],
+                    if (reportStatus.isNotEmpty)
+                      Flexible(child: Text('Report within $reportStatus',
+                          style: const TextStyle(fontSize: 11, color: TechColors.textSecondary),
+                          overflow: TextOverflow.ellipsis)),
                   ]),
-                ),
-                const SizedBox(width: 8),
-                Text('₹$price',
-                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: TechColors.textPrimary)),
-                if (infoTest != null)
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => showModalBottomSheet(
-                      context: context,
-                      isScrollControlled: true,
-                      backgroundColor: Colors.transparent,
-                      builder: (_) => TestDetailSheet(
-                        test: infoTest!,
-                        inCart: selected,
-                        onToggleCart: onTap ?? () {},
-                      ),
-                    ),
-                    child: const Padding(
-                      padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
-                      child: Icon(Icons.info_outline_rounded, size: 18, color: TechColors.textSecondary),
+                  if (isPackage)
+                    const Text('Package',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: TechColors.brand)),
+                  if (needsDoc)
+                    const Text('⚠ Prescription needed',
+                        style: TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: Color(0xFFE65100))),
+                  if (disabled && disabledReason != null)
+                    Text(disabledReason!,
+                        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: TechColors.textHint)),
+                ]),
+              ),
+              const SizedBox(width: 8),
+              Text('₹$price',
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: TechColors.textPrimary)),
+              if (infoTest != null)
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => showModalBottomSheet(
+                    context: context,
+                    isScrollControlled: true,
+                    backgroundColor: Colors.transparent,
+                    builder: (_) => TestDetailSheet(
+                      test: infoTest!,
+                      inCart: selected,
+                      onToggleCart: onTap ?? () {},
                     ),
                   ),
-              ]),
-            ),
+                  child: const Padding(
+                    padding: EdgeInsets.fromLTRB(8, 0, 0, 0),
+                    child: Icon(Icons.info_outline_rounded, size: 18, color: TechColors.textSecondary),
+                  ),
+                ),
+            ]),
           ),
         ),
       );
@@ -6097,6 +6266,7 @@ class _DocImageViewerPageState extends State<_DocImageViewerPage> {
 class _AddVisitMemberSheet extends StatefulWidget {
   final int parentBookingId;
   final List<Map<String, String>> catalogueItems;
+  final List<({int id, String name})> categories;
   final Set<String> parentTestIds;
   // Patient IDs already linked to this visit — excluded from the picker
   // so the technician cannot add the same person twice.
@@ -6105,6 +6275,7 @@ class _AddVisitMemberSheet extends StatefulWidget {
   const _AddVisitMemberSheet({
     required this.parentBookingId,
     required this.catalogueItems,
+    required this.categories,
     required this.parentTestIds,
     required this.linkedPatientIds,
   });
@@ -6156,6 +6327,11 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   // ── Test selection ───────────────────────────────────────────────────────
   final Set<String> _selectedTestIds = {};
   String _testSearch = '';
+  int? _testCategoryId;
+  final TextEditingController _testSearchCtrl = TextEditingController();
+  final stt.SpeechToText _testSpeech = stt.SpeechToText();
+  bool _testSpeechAvailable = false;
+  bool _testListening = false;
   bool _isSaving = false;
 
   static const _relations = [
@@ -6173,10 +6349,33 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
     super.initState();
     _nameCtrl.addListener(_onFormChanged);
     _mobileCtrl.addListener(_onFormChanged);
+    _testSpeech.initialize().then((ok) { if (mounted) setState(() => _testSpeechAvailable = ok); });
     _loadFamilyMembers();
   }
 
   void _onFormChanged() { if (mounted) setState(() {}); }
+
+  void _toggleTestVoice() async {
+    if (_testListening) {
+      _testSpeech.stop();
+      setState(() => _testListening = false);
+      return;
+    }
+    setState(() => _testListening = true);
+    _testSpeech.listen(
+      onResult: (result) {
+        final words = result.recognizedWords;
+        _testSearchCtrl.text = words;
+        _testSearchCtrl.selection = TextSelection.fromPosition(TextPosition(offset: words.length));
+        setState(() => _testSearch = words);
+      },
+      listenOptions: stt.SpeechListenOptions(
+        listenFor: const Duration(seconds: 10),
+        pauseFor: const Duration(seconds: 3),
+        listenMode: stt.ListenMode.search,
+      ),
+    );
+  }
 
   // Family members minus anyone already on this visit or already queued this session.
   List<Map<String, dynamic>> get _availableMembers {
@@ -6207,6 +6406,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
 
   @override
   void dispose() {
+    _testSearchCtrl.dispose();
     _mobileCtrl.dispose();
     _nameCtrl.dispose();
     _dobCtrl.dispose();
@@ -6228,15 +6428,25 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   double get _queuedTotal => _queuedMembers
       .fold(0.0, (s, m) => s + ((m['total'] as num?)?.toDouble() ?? 0.0));
 
+  // Local catalogue copy — starts as widget.catalogueItems, reloaded on category change.
+  late List<Map<String, String>> _localCatalogue = widget.catalogueItems;
+
   List<Map<String, String>> get _filteredTests {
-    final available = widget.catalogueItems
+    final available = _localCatalogue
         .where((t) => !widget.parentTestIds.contains(t['id']))
         .toList();
-    if (_testSearch.isEmpty) return available;
-    final q = _testSearch.toLowerCase();
-    return available.where((t) =>
-        (t['name']?.toLowerCase().contains(q) ?? false) ||
-        (t['category']?.toLowerCase().contains(q) ?? false)).toList();
+    return available.where((t) {
+      if (_testSearch.isEmpty) return true;
+      final q = _testSearch.toLowerCase();
+      return (t['name']?.toLowerCase().contains(q) ?? false) ||
+          (t['category']?.toLowerCase().contains(q) ?? false);
+    }).toList();
+  }
+
+  Future<void> _setTestCategory(int? categoryId) async {
+    setState(() { _testCategoryId = categoryId; _selectedTestIds.clear(); });
+    final catalogue = await ApiService.getTechTestCatalogue(categoryId: categoryId);
+    if (mounted) setState(() => _localCatalogue = catalogue);
   }
 
   void _selectFamilyMember(Map<String, dynamic> m) {
@@ -7017,25 +7227,71 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
     return Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-        child: TextField(
-          onChanged: (v) => setState(() => _testSearch = v),
-          style: const TextStyle(fontSize: 13),
-          decoration: InputDecoration(
-            isDense: true,
-            hintText: 'Search test or package…',
-            hintStyle: const TextStyle(color: AppColors.textHint, fontSize: 13),
-            prefixIcon: const Icon(Icons.search_rounded, size: 18, color: AppColors.textHint),
-            prefixIconConstraints: const BoxConstraints(minWidth: 40, minHeight: 40),
-            filled: true, fillColor: AppColors.background,
-            border: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                borderSide: const BorderSide(color: AppColors.divider)),
-            enabledBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                borderSide: const BorderSide(color: AppColors.divider)),
-            focusedBorder: OutlineInputBorder(borderRadius: BorderRadius.circular(10),
-                borderSide: const BorderSide(color: AppColors.brandGreen, width: 1.5)),
-            contentPadding: const EdgeInsets.symmetric(vertical: 10),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Container(
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: TechColors.border),
+            ),
+            child: Row(children: [
+              const SizedBox(width: 10),
+              const Icon(Icons.search_rounded, size: 18, color: TechColors.textHint),
+              const SizedBox(width: 6),
+              Expanded(
+                child: TextField(
+                  controller: _testSearchCtrl,
+                  onChanged: (v) => setState(() => _testSearch = v),
+                  style: const TextStyle(fontSize: 13),
+                  decoration: const InputDecoration(
+                    isDense: true,
+                    border: InputBorder.none,
+                    hintText: 'Search tests & packages…',
+                    hintStyle: TextStyle(color: TechColors.textHint, fontSize: 13),
+                    contentPadding: EdgeInsets.symmetric(vertical: 10),
+                  ),
+                ),
+              ),
+              if (_testSpeechAvailable)
+                GestureDetector(
+                  onTap: _toggleTestVoice,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Icon(
+                      _testListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                      size: 20,
+                      color: _testListening ? TechColors.brand : TechColors.textHint,
+                    ),
+                  ),
+                ),
+            ]),
           ),
-        ),
+          if (widget.categories.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              height: 36,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  _TechCategoryChip(
+                    label: 'All',
+                    selected: _testCategoryId == null,
+                    onTap: () => _setTestCategory(null),
+                  ),
+                  ...widget.categories.map((cat) => Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: _TechCategoryChip(
+                      label: cat.name,
+                      selected: _testCategoryId == cat.id,
+                      onTap: () => _setTestCategory(
+                          _testCategoryId == cat.id ? null : cat.id),
+                    ),
+                  )),
+                ],
+              ),
+            ),
+          ],
+        ]),
       ),
       Expanded(
         child: ListView.separated(
@@ -7050,12 +7306,18 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
             // Same compact row as the main Add Test list. A test that needs a
             // prescription gets a short tag; it's uploaded on the Review step
             // or later from the Prescription section.
+            final labOnly = t['available_for_home'] == 'no';
             return _PickTestRow(
               name: t['name'] ?? '',
               price: t['price'] ?? '0',
               isPackage: t['category'] == 'Package',
               needsDoc: needsDoc,
               selected: checked,
+              testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
+              reportStatus: t['report_status'] ?? '',
+              paramCount: int.tryParse(t['param_count'] ?? ''),
+              disabled: labOnly,
+              disabledReason: labOnly ? 'Lab visit only' : null,
               onTap: () => setState(() {
                 final id = t['id'];
                 if (id == null) return;
@@ -7071,7 +7333,8 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
                 originalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
                 finalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
                 docRequired: t['docRequired'] == 'yes',
-                reportStatus: '',
+                reportStatus: t['report_status'] ?? '',
+                paramCount: int.tryParse(t['param_count'] ?? ''),
                 packageType: (t['package_type'] ?? '').isEmpty ? null : t['package_type'],
                 testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
               ),
