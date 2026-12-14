@@ -1934,19 +1934,21 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                 _selectedSlot != null &&
                 _preferredTechnicians.isNotEmpty) ...[
               const SizedBox(height: CxSpace.sm),
-              _SectionCard(
+              _buildSection(
+                index: 7,
                 icon: Icons.person_pin_circle_outlined,
                 title: 'Preferred Technician',
-                trailing: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: CxColors.page,
-                    borderRadius: CxRadius.pill,
-                    border: Border.all(color: CxColors.border),
-                  ),
-                  child: const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
-                ),
-                child: Column(
+                isComplete: false,
+                collapsedSummary: _chosenPreferredTechnicianId != null
+                    ? (_preferredTechnicians
+                            .firstWhere(
+                              (t) => t['technician_id'] == _chosenPreferredTechnicianId,
+                              orElse: () => {},
+                            )['name'] as String? ?? '')
+                        .split(' ')
+                        .first
+                    : 'No preference',
+                body: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     const Text('Choose a technician or let us assign one for you.',
