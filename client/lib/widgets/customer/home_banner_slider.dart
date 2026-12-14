@@ -121,6 +121,7 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
             children: [
               PageView.builder(
                 controller: _controller,
+                physics: const NeverScrollableScrollPhysics(),
                 itemCount: many ? null : 1,
                 onPageChanged: (i) => setState(() => _page = i),
                 itemBuilder: (_, i) {
