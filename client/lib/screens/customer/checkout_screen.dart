@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -3287,6 +3288,16 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
   final PackagePager _pager = PackagePager();
   final TextEditingController _testSearchCtrl = TextEditingController();
 
+  // Category filter chips
+  List<({int id, String name})> _categories = [];
+  int? _selectedCategoryId;
+  bool _showOffersOnly = false;
+
+  // Voice search
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _speechAvailable = false;
+  bool _isListening = false;
+
   final List<Uint8List> _prescriptionBytes = [];
   bool _isPicking = false;
   final ImagePicker _picker = ImagePicker();
@@ -3298,6 +3309,42 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     _pager.addListener(_onPagerChanged);
     _pager.refresh();
     _testSearchCtrl.addListener(() => _pager.setSearch(_testSearchCtrl.text));
+    _initVoice();
+    _loadCategories();
+  }
+
+  Future<void> _initVoice() async {
+    final available = await _speech.initialize();
+    if (mounted) setState(() => _speechAvailable = available);
+  }
+
+  Future<void> _loadCategories() async {
+    try {
+      final cats = await ApiService.getPackageCategories();
+      if (mounted) setState(() => _categories = cats);
+    } catch (_) {}
+  }
+
+  void _toggleVoiceSearch() {
+    if (_isListening) {
+      _speech.stop();
+      setState(() => _isListening = false);
+      return;
+    }
+    setState(() => _isListening = true);
+    _speech.listen(
+      onResult: (result) {
+        final words = result.recognizedWords;
+        _testSearchCtrl.text = words;
+        _testSearchCtrl.selection = TextSelection.fromPosition(TextPosition(offset: words.length));
+        _pager.setSearch(words);
+      },
+      listenOptions: stt.SpeechListenOptions(
+        listenFor: const Duration(seconds: 10),
+        pauseFor: const Duration(seconds: 3),
+        listenMode: stt.ListenMode.search,
+      ),
+    );
   }
 
   void _onPagerChanged() {
@@ -3843,21 +3890,89 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     }
 
     return Column(children: [
+      // Search bar + voice
       Padding(
-        padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 10, CxSpace.gutter, 2),
-        child: TextField(
-          controller: _testSearchCtrl,
-          textInputAction: TextInputAction.search,
-          style: CxText.body,
-          decoration: const InputDecoration(
-            hintText: 'Search tests & packages…',
-            prefixIcon: Icon(Icons.search_rounded, size: 20, color: CxColors.textHint),
-            prefixIconConstraints: BoxConstraints(minWidth: 40, minHeight: 40),
-            isDense: true,
-            contentPadding: EdgeInsets.symmetric(vertical: 12),
+        padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 10, CxSpace.gutter, 4),
+        child: Container(
+          height: 44,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: CxRadius.mdAll,
+            border: Border.all(color: CxColors.border),
+          ),
+          child: TextField(
+            controller: _testSearchCtrl,
+            textInputAction: TextInputAction.search,
+            style: CxText.body,
+            decoration: InputDecoration(
+              hintText: _isListening ? 'Listening…' : 'Search tests & packages…',
+              hintStyle: TextStyle(
+                fontSize: 14,
+                color: _isListening ? CxColors.brand : CxColors.textHint,
+                fontStyle: _isListening ? FontStyle.italic : FontStyle.normal,
+              ),
+              prefixIcon: const Icon(Icons.search_rounded, size: 20, color: CxColors.textHint),
+              suffixIcon: _speechAvailable
+                  ? IconButton(
+                      icon: Icon(
+                        _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                        size: 20,
+                        color: _isListening ? CxColors.brand : CxColors.textHint,
+                      ),
+                      tooltip: _isListening ? 'Stop listening' : 'Search by voice',
+                      onPressed: _toggleVoiceSearch,
+                    )
+                  : null,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(vertical: 11),
+            ),
           ),
         ),
       ),
+      // Category filter chips
+      if (_categories.isNotEmpty)
+        SizedBox(
+          height: 32,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+            children: [
+              _CxCategoryChip(
+                label: '🏷 Offers',
+                selected: _showOffersOnly,
+                onTap: () {
+                  setState(() => _showOffersOnly = !_showOffersOnly);
+                  _pager.setOffers(_showOffersOnly);
+                },
+              ),
+              const SizedBox(width: 6),
+              _CxCategoryChip(
+                label: 'All',
+                selected: _selectedCategoryId == null && !_showOffersOnly,
+                onTap: () {
+                  setState(() { _selectedCategoryId = null; _showOffersOnly = false; });
+                  _pager.setOffers(false);
+                  _pager.setCategory(null);
+                },
+              ),
+              ..._categories.map((cat) => Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: _CxCategoryChip(
+                  label: cat.name,
+                  selected: _selectedCategoryId == cat.id,
+                  onTap: () {
+                    setState(() { _selectedCategoryId = cat.id; _showOffersOnly = false; });
+                    _pager.setOffers(false);
+                    _pager.setCategory(cat.id);
+                  },
+                ),
+              )),
+            ],
+          ),
+        ),
+      const SizedBox(height: 4),
       if (_selectedTests.isNotEmpty)
         Padding(
           padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.sm, CxSpace.gutter, 0),
@@ -4249,4 +4364,35 @@ class _BytesViewerPageState extends State<_BytesViewerPage> {
       ),
     );
   }
+}
+
+// ─── Category chip for test catalog sheets ────────────────────────────────────
+
+class _CxCategoryChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _CxCategoryChip({required this.label, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.brandGreen : Colors.white,
+            borderRadius: CxRadius.pill,
+            border: Border.all(color: selected ? AppColors.brandGreen : CxColors.border),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected ? Colors.white : CxColors.textSecondary,
+            ),
+          ),
+        ),
+      );
 }

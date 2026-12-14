@@ -25,6 +25,8 @@ class PackagePager extends ChangeNotifier {
   bool loadingMore = false;
   bool failed = false;
   String search = '';
+  int? categoryId;
+  bool offersOnly = false;
 
   // Bumped on every new search, so a slow reply for an older search can't
   // overwrite the results of the current one.
@@ -40,6 +42,18 @@ class PackagePager extends ChangeNotifier {
     _debounce = Timer(const Duration(milliseconds: 400), refresh);
   }
 
+  void setCategory(int? id) {
+    if (categoryId == id) return;
+    categoryId = id;
+    refresh();
+  }
+
+  void setOffers(bool on) {
+    if (offersOnly == on) return;
+    offersOnly = on;
+    refresh();
+  }
+
   // First page for the current search.
   Future<void> refresh() async {
     _debounce?.cancel();
@@ -49,7 +63,12 @@ class PackagePager extends ChangeNotifier {
     failed = false;
     _notify();
     try {
-      final page = await ApiService.getPackagesPage(search: search, limit: pageSize);
+      final page = await ApiService.getPackagesPage(
+        search: search,
+        packageCategoryId: categoryId,
+        offersOnly: offersOnly,
+        limit: pageSize,
+      );
       if (_disposed || requestId != _requestId) return;
       items   = page.items;
       total   = page.total;
@@ -71,7 +90,11 @@ class PackagePager extends ChangeNotifier {
     _notify();
     try {
       final page = await ApiService.getPackagesPage(
-        search: search, limit: pageSize, offset: items.length,
+        search: search,
+        packageCategoryId: categoryId,
+        offersOnly: offersOnly,
+        limit: pageSize,
+        offset: items.length,
       );
       if (_disposed || requestId != _requestId) return;
       final have = items.map((t) => t.id).toSet();
