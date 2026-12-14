@@ -1,23 +1,16 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:smooth_page_indicator/smooth_page_indicator.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/services/api_service.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
 
-/// Customer Home banner — auto-sliding images from the admin panel
-/// (ip_app_sliders, placement = home), the same way as the login slides.
+/// Customer Home banner — manually-navigated images from the admin panel
+/// (ip_app_sliders, placement = home).
 ///
-/// - Peek carousel: the centre banner takes 86% of the width and the
-///   previous / next ones show a little at the sides, slightly smaller,
-///   growing as they slide into the centre. Place it WITHOUT the page's side
-///   padding so the side banners reach the screen edges.
-/// - Shown only when the admin has home banners; otherwise (none, no
-///   internet) nothing at all — the section is hidden.
-/// - Shape follows the images' own size (1080×540 → 2:1), so they aren't cut.
-/// - Every 3.5 s to the next one, endless forward loop, paused while touched.
-/// - Dots inside the banner, bottom centre. Title / subtitle over the image
-///   when set. No tap action (like login).
+/// - Peek carousel: centre banner 86% wide, side banners peek slightly smaller.
+/// - Arrows (‹ ›) over the left/right edges for manual navigation.
+/// - Dots inside the banner, bottom centre.
+/// - Height capped at 160 px regardless of the image's own ratio.
 /// - Reloads when [reloadTick] changes (Home's pull-to-refresh).
 class HomeBannerSlider extends StatefulWidget {
   final int reloadTick;
@@ -29,15 +22,15 @@ class HomeBannerSlider extends StatefulWidget {
 
 class _HomeBannerSliderState extends State<HomeBannerSlider> {
   static const int _loopStart = 10000;
-  static const double _viewport = 0.86;   // centre banner's share of the width
-  static const double _gap = 8;           // space between banners
-  static const double _sideScale = 0.92;  // size of the peeking banners
+  static const double _viewport = 0.86;
+  static const double _gap = 8;
+  static const double _sideScale = 0.92;
+  static const double _maxHeight = 160;
 
   final PageController _controller = PageController(initialPage: _loopStart, viewportFraction: _viewport);
   int _page = _loopStart;
-  Timer? _timer;
   List<Map<String, dynamic>> _slides = const [];
-  final Set<int> _broken = {};   // slider_ids whose image failed — skipped
+  final Set<int> _broken = {};
 
   List<Map<String, dynamic>> get _visible =>
       _slides.where((s) => !_broken.contains(s['slider_id'])).toList();
@@ -61,26 +54,22 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
       _slides = rows;
       _broken.clear();
     });
-    _startTimer();
-  }
-
-  void _startTimer() {
-    _timer?.cancel();
-    if (_visible.length < 2) return;
-    _timer = Timer.periodic(const Duration(milliseconds: 3500), (_) {
-      if (!mounted || !_controller.hasClients) return;
-      _controller.nextPage(duration: const Duration(milliseconds: 450), curve: Curves.easeInOut);
-    });
   }
 
   void _markBroken(int id) {
     if (_broken.contains(id)) return;
-    // After the frame — an image error is reported while building.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       setState(() => _broken.add(id));
-      _startTimer();
     });
+  }
+
+  void _prev() {
+    _controller.previousPage(duration: const Duration(milliseconds: 350), curve: Curves.easeInOut);
+  }
+
+  void _next() {
+    _controller.nextPage(duration: const Duration(milliseconds: 350), curve: Curves.easeInOut);
   }
 
   static BoxFit _fitFor(String? mode) => switch ((mode ?? '').toLowerCase()) {
@@ -97,7 +86,6 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
         _ => Alignment.center,
       };
 
-  // 1.0 for the banner in the centre, down to _sideScale for the side ones.
   double _scaleFor(int i) {
     final page = _controller.hasClients && _controller.position.haveDimensions
         ? (_controller.page ?? _page.toDouble())
@@ -107,7 +95,6 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
 
   @override
   void dispose() {
-    _timer?.cancel();
     _controller.dispose();
     super.dispose();
   }
@@ -115,9 +102,8 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
   @override
   Widget build(BuildContext context) {
     final slides = _visible;
-    if (slides.isEmpty) return const SizedBox.shrink();   // nothing to show → hidden
+    if (slides.isEmpty) return const SizedBox.shrink();
 
-    // The banners' own shape (default 2:1).
     final w = (slides.first['width'] as num?)?.toDouble() ?? 1080;
     final h = (slides.first['height'] as num?)?.toDouble() ?? 540;
     final ratio = (w > 0 && h > 0) ? w / h : 2.0;
@@ -127,69 +113,112 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
     return Padding(
       padding: const EdgeInsets.only(top: 14),
       child: LayoutBuilder(builder: (_, box) {
-        // Height of one banner = its width (86% minus the gap) / its ratio.
-        final height = (box.maxWidth * _viewport - _gap) / ratio;
+        final rawHeight = (box.maxWidth * _viewport - _gap) / ratio;
+        final height = rawHeight.clamp(0.0, _maxHeight);
         return SizedBox(
           height: height,
-          child: Listener(
-            onPointerDown: (_) => _timer?.cancel(),
-            onPointerUp: (_) => _startTimer(),
-            onPointerCancel: (_) => _startTimer(),
-            child: PageView.builder(
-              controller: _controller,
-              itemCount: many ? null : 1,
-              onPageChanged: (i) => setState(() => _page = i),
-              itemBuilder: (_, i) {
-                final slide = slides[i % slides.length];
-                return AnimatedBuilder(
-                  animation: _controller,
-                  builder: (_, child) => Transform.scale(scale: _scaleFor(i), child: child),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: _gap / 2),
-                    child: ClipRRect(
-                      borderRadius: CxRadius.lgAll,
-                      child: Stack(fit: StackFit.expand, children: [
-                        _BannerPage(
-                          slide: slide,
-                          fit: _fitFor(slide['fit_mode'] as String?),
-                          alignment: _alignmentFor(slide['crop_position'] as String?),
-                          onBroken: _markBroken,
-                          textBottom: many ? 26 : 12,
-                        ),
-                        // Dots inside the banner, bottom centre.
-                        if (many)
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: 8,
-                            child: Center(
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.22),
-                                  borderRadius: CxRadius.pill,
-                                ),
-                                child: AnimatedSmoothIndicator(
-                                  activeIndex: index,
-                                  count: slides.length,
-                                  effect: const ExpandingDotsEffect(
-                                    dotHeight: 6,
-                                    dotWidth: 6,
-                                    expansionFactor: 3,
-                                    spacing: 5,
-                                    activeDotColor: Colors.white,
-                                    dotColor: Color(0x88FFFFFF),
+          child: Stack(
+            children: [
+              PageView.builder(
+                controller: _controller,
+                itemCount: many ? null : 1,
+                onPageChanged: (i) => setState(() => _page = i),
+                itemBuilder: (_, i) {
+                  final slide = slides[i % slides.length];
+                  return AnimatedBuilder(
+                    animation: _controller,
+                    builder: (_, child) => Transform.scale(scale: _scaleFor(i), child: child),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: _gap / 2),
+                      child: ClipRRect(
+                        borderRadius: CxRadius.lgAll,
+                        child: Stack(fit: StackFit.expand, children: [
+                          _BannerPage(
+                            slide: slide,
+                            fit: _fitFor(slide['fit_mode'] as String?),
+                            alignment: _alignmentFor(slide['crop_position'] as String?),
+                            onBroken: _markBroken,
+                            textBottom: many ? 26 : 12,
+                          ),
+                          // Dots inside the banner, bottom centre.
+                          if (many)
+                            Positioned(
+                              left: 0,
+                              right: 0,
+                              bottom: 8,
+                              child: Center(
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.22),
+                                    borderRadius: CxRadius.pill,
+                                  ),
+                                  child: AnimatedSmoothIndicator(
+                                    activeIndex: index,
+                                    count: slides.length,
+                                    effect: const ExpandingDotsEffect(
+                                      dotHeight: 6,
+                                      dotWidth: 6,
+                                      expansionFactor: 3,
+                                      spacing: 5,
+                                      activeDotColor: Colors.white,
+                                      dotColor: Color(0x88FFFFFF),
+                                    ),
                                   ),
                                 ),
                               ),
                             ),
-                          ),
-                      ]),
+                        ]),
+                      ),
+                    ),
+                  );
+                },
+              ),
+
+              // Left arrow
+              if (many)
+                Positioned(
+                  left: 4,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: GestureDetector(
+                      onTap: _prev,
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.30),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.chevron_left_rounded, color: Colors.white, size: 20),
+                      ),
                     ),
                   ),
-                );
-              },
-            ),
+                ),
+
+              // Right arrow
+              if (many)
+                Positioned(
+                  right: 4,
+                  top: 0,
+                  bottom: 0,
+                  child: Center(
+                    child: GestureDetector(
+                      onTap: _next,
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.30),
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(Icons.chevron_right_rounded, color: Colors.white, size: 20),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
           ),
         );
       }),
@@ -202,7 +231,7 @@ class _BannerPage extends StatelessWidget {
   final BoxFit fit;
   final Alignment alignment;
   final void Function(int id) onBroken;
-  final double textBottom;   // above the dots when there are several banners
+  final double textBottom;
   const _BannerPage({
     required this.slide,
     required this.fit,
