@@ -1568,7 +1568,24 @@ exports.getBooking = async (req, res) => {
     if (!rows.length) {
       return res.status(404).json({ success: false, message: 'Booking not found' });
     }
-    res.json({ success: true, booking: rows[0] });
+    const b = rows[0];
+    // [PHLEBO-DEBUG] log whenever tech_name is missing but a technician appears assigned
+    if (!b.tech_name) {
+      console.warn(
+        `[PHLEBO] bookingId=${bookingId} status="${b.status}" tech_name=NULL` +
+        ` | tc.technician_id=${b.technician_id ?? 'NULL'}` +
+        ` | tc.collection_status="${b.collection_status ?? 'NULL'}"` +
+        ` | tc row exists=${b.collection_id != null}` +
+        ` | tech.user_id via JOIN=${b.technician_id != null ? 'has technician_id but no user_name' : 'no tc row'}`
+      );
+    } else {
+      console.log(
+        `[PHLEBO] bookingId=${bookingId} status="${b.status}"` +
+        ` tech_name="${b.tech_name}" technician_id=${b.technician_id}` +
+        ` collection_status="${b.collection_status}"`
+      );
+    }
+    res.json({ success: true, booking: b });
   } catch (err) {
     console.error('❌ getBooking FAILED:', err.message);
     res.status(500).json({ success: false, message: 'Server error' });

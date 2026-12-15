@@ -23,6 +23,7 @@ import 'package:microlab/widgets/customer/cx_widgets.dart';
 import 'package:microlab/services/customer_refresh_notifier.dart';
 import 'package:microlab/services/razorpay_service.dart';
 import 'package:microlab/services/socket_service.dart';
+import 'package:microlab/utils/phlebo_logger.dart';
 import 'booking_widgets.dart';
 import 'package:microlab/models.dart';
 import 'tracking_map_screen.dart';
@@ -1691,6 +1692,9 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
     _technicianMobile  = widget.booking.technicianMobile;
     _technicianPhoto   = widget.booking.technicianPhoto;
     _technicianId      = widget.booking.technicianId;
+    PhleboLogger.log('initState seed — bookingId=${widget.booking.bookingIdNum}'
+        '  status="${widget.booking.status}"  collectionStatus="$_collectionStatus"'
+        '  technicianName="$_technicianName"  technicianId=$_technicianId');
     _patientLat        = widget.booking.patientLat;
     _patientLng        = widget.booking.patientLng;
     WidgetsBinding.instance.addObserver(this);
@@ -1716,12 +1720,24 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
   Future<void> _refreshTechStatus() async {
     if (_isTechRefreshing || widget.booking.bookingIdNum == null) return;
     setState(() => _isTechRefreshing = true);
+    await PhleboLogger.log('_refreshTechStatus — bookingId=${widget.booking.bookingIdNum}');
     try {
       final data = await ApiService.fetchBookingStatus(widget.booking.bookingIdNum!);
-      if (!mounted || data == null) return;
+      await PhleboLogger.log('API response: $data');
+      if (!mounted || data == null) {
+        await PhleboLogger.log('data is null or unmounted — skipping update');
+        return;
+      }
+      final rawName   = data['tech_name'];
+      final rawStatus = data['collection_status'];
+      await PhleboLogger.log('tech_name="$rawName"  collection_status="$rawStatus"'
+          '  booking.status="${widget.booking.status}"');
+      if (rawName == null || (rawName as String).isEmpty) {
+        await PhleboLogger.log('⚠ tech_name missing/empty — will show "Finding Phlebotomist"');
+      }
       setState(() {
-        _collectionStatus = data['collection_status'] as String? ?? _collectionStatus;
-        _technicianName   = data['tech_name']         as String? ?? _technicianName;
+        _collectionStatus = rawStatus as String? ?? _collectionStatus;
+        _technicianName   = rawName   as String? ?? _technicianName;
         _technicianMobile = data['tech_mobile']        as String? ?? _technicianMobile;
         _technicianPhoto  = data['tech_photo']         as String? ?? _technicianPhoto;
         if (data['technician_id'] != null) {
@@ -1734,6 +1750,10 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
           _patientLng = double.tryParse(data['collection_longitude'].toString());
         }
       });
+      await PhleboLogger.log('after update: _technicianName="$_technicianName"'
+          '  _collectionStatus="$_collectionStatus"');
+    } catch (e, st) {
+      await PhleboLogger.log('❌ error: $e\n$st');
     } finally {
       if (mounted) setState(() => _isTechRefreshing = false);
     }
