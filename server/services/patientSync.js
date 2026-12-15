@@ -408,6 +408,9 @@ async function pendingPatientIds(clientId) {
 
 module.exports = {
   sendBeforeSave, sendPatientUpdate, retryPendingPatientUpdates, pendingPatientIds, markEdited,
+  // ASMX request/reply handling, shared with services/technicianSync.js
+  postForm: _post, parseReply, isSignatureError: _isSignatureError,
+  failureMessage: _failureMessage, responseJson: _responseJson,
   // exported for tests
-  buildPatientDetails, buildPayload, formatDob, parseReply,
+  buildPatientDetails, buildPayload, formatDob,
 };

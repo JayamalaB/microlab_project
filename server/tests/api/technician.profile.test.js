@@ -1,4 +1,4 @@
-// Technician Profile: edit name/email, own photo, and Today's Summary counts.
+// Technician Profile: Today's Summary counts. Editing: technician.profileUpdate.test.js.
 jest.mock('../../config/db');
 jest.mock('../../socket/bookingSocket', () => ({
   forceTechnicianOffline: jest.fn(), unassignAndRedispatch: jest.fn(),
@@ -11,73 +11,10 @@ const db = require('../../config/db');
 const technicianController = require('../../controllers/technicianController');
 
 const mockRes = () => ({ json: jest.fn(), status: jest.fn().mockReturnThis() });
-const techReq = (body = {}, extra = {}) => ({ body, user: { id: 7, mobile: '9000000002' }, ...extra });
 
 beforeEach(() => {
   jest.clearAllMocks();
   db.execute.mockReset().mockResolvedValue([[], {}]);
-});
-
-describe('updateProfile', () => {
-  test('saves name and email to ip_users for this technician', async () => {
-    db.execute.mockResolvedValueOnce([{ affectedRows: 1 }]);
-    const res = mockRes();
-    await technicianController.updateProfile(techReq({ name: '  Nirosh   Kumar ', email: 'nk@example.com' }), res);
-
-    const [sql, params] = db.execute.mock.calls[0];
-    expect(sql).toMatch(/UPDATE ip_users u\s+JOIN ip_technicians t/);
-    expect(params).toEqual(['Nirosh Kumar', 'nk@example.com', 7]);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
-  });
-
-  test('an empty email is saved as NULL', async () => {
-    db.execute.mockResolvedValueOnce([{ affectedRows: 1 }]);
-    await technicianController.updateProfile(techReq({ name: 'Nirosh', email: '' }), mockRes());
-    expect(db.execute.mock.calls[0][1]).toEqual(['Nirosh', null, 7]);
-  });
-
-  test.each([
-    ['', 'x@y.com'],
-    ['N', 'x@y.com'],
-    ['Nirosh123', 'x@y.com'],
-    ['Nirosh', 'not-an-email'],
-  ])('rejects name=%p email=%p', async (name, email) => {
-    const res = mockRes();
-    await technicianController.updateProfile(techReq({ name, email }), res);
-    expect(res.status).toHaveBeenCalledWith(400);
-    expect(db.execute).not.toHaveBeenCalled();
-  });
-});
-
-describe('profile photo', () => {
-  test('upload saves the full URL on ip_technicians', async () => {
-    db.execute
-      .mockResolvedValueOnce([[{ tech_photo: null }]])
-      .mockResolvedValueOnce([{ affectedRows: 1 }]);
-    const res = mockRes();
-    await technicianController.uploadProfilePhoto(
-      techReq({}, { file: { filename: 'technician_7_1700000000000_abc123.jpg' } }), res);
-
-    const [sql, params] = db.execute.mock.calls[1];
-    expect(sql).toMatch(/UPDATE ip_technicians SET tech_photo = \?/);
-    expect(params[0]).toMatch(/\/uploads\/technician_7_1700000000000_abc123\.jpg$/);
-    expect(params[1]).toBe(7);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
-  });
-
-  test('upload without a file is refused', async () => {
-    const res = mockRes();
-    await technicianController.uploadProfilePhoto(techReq(), res);
-    expect(res.status).toHaveBeenCalledWith(422);
-  });
-
-  test('remove clears the photo', async () => {
-    db.execute.mockResolvedValueOnce([[{ tech_photo: 'https://x/registry.jpg' }]]);
-    const res = mockRes();
-    await technicianController.removeProfilePhoto(techReq(), res);
-    expect(db.execute.mock.calls[1][0]).toMatch(/SET tech_photo = NULL/);
-    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true, tech_photo: null }));
-  });
 });
 
 describe("getProfile Today's Summary", () => {

@@ -330,7 +330,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       );
       if (ok != true || !mounted) return;
       setState(() => _photoBusy = true);
-      final res = await ApiService.removeTechnicianPhoto();
+      final res = await ApiService.updateTechnicianProfile(removePhoto: true);
       await _applyPhotoResult(res, removed: true);
       return;
     }
@@ -353,14 +353,14 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     setState(() => _photoBusy = true);
     final bytes = await file.readAsBytes();
     final name  = file.name.toLowerCase().endsWith('.png') ? 'profile.png' : 'profile.jpg';
-    final res   = await ApiService.uploadTechnicianPhoto(bytes, name);
+    final res   = await ApiService.updateTechnicianProfile(photoBytes: bytes, photoFilename: name);
     await _applyPhotoResult(res);
   }
 
   Future<void> _applyPhotoResult(Map<String, dynamic> res, {bool removed = false}) async {
     if (!mounted) return;
     if (res['success'] == true) {
-      final url = removed ? '' : (res['tech_photo'] as String? ?? '');
+      final url = removed ? '' : ((res['profile'] as Map?)?['tech_photo'] as String? ?? '');
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('tech_photo', url);
       if (!mounted) return;

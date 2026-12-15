@@ -14,6 +14,7 @@ const sms  = require('../utils/sms');
 const { forceTechnicianOffline, unassignAndRedispatch } = require('../socket/bookingSocket');
 const dbLogger = require('../utils/dbLogger');
 const sessions = require('../services/userSessions');
+const technicianSync = require('../services/technicianSync');
 const { getTechnicianBranches } = require('../services/technicianBranches');
 const serviceChargeSvc = require('../services/serviceCharge');
 const { verifyRazorpayPayment } = require('../services/razorpayVerify');
@@ -468,85 +469,144 @@ exports.cancelAssignedBooking = async (req, res) => {
 const PROFILE_NAME_RE  = /^[A-Za-z][A-Za-z .'-]{1,99}$/;
 const PROFILE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-// PUT /api/technicians/profile { name, email }
-exports.updateProfile = async (req, res) => {
-  const technicianId = req.user.id;
-  const name  = String(req.body?.name ?? '').trim().replace(/\s+/g, ' ');
-  const email = String(req.body?.email ?? '').trim();
-
-  if (!PROFILE_NAME_RE.test(name)) {
-    return res.status(400).json({ success: false, message: 'Enter your full name (letters only, 2–100 characters)' });
-  }
-  if (email && (email.length > 150 || !PROFILE_EMAIL_RE.test(email))) {
-    return res.status(400).json({ success: false, message: 'Enter a valid email address' });
-  }
-
+// Saves a profile change for the three endpoints below. `change` holds only what
+// changes: name, email (null = cleared), tech_photo (null = removed). Anything
+// left out keeps its current value.
+// A technician linked to ASMX (technician_id_ref) is sent there FIRST, with all
+// three details; nothing is saved here unless ASMX answers "success". Without a
+// link, or before ASMX_TECHNICIAN_UPDATE_URL is set, it is saved here only.
+// `newPhotoUrl` is this request's uploaded file, deleted again if not saved.
+async function _saveProfile(technicianId, change, newPhotoUrl = null) {
+  const discardUpload = () => { if (newPhotoUrl) _deleteOwnPhotoFile(newPhotoUrl, technicianId); };
+  let asmxSync = 'local';
   try {
-    const [result] = await db.execute(
+    const [[current]] = await db.execute(
+      `SELECT u.user_name, u.user_email, u.user_mobile_no, t.technician_id_ref, t.tech_photo
+       FROM ip_technicians t JOIN ip_users u ON u.user_id = t.user_id
+       WHERE t.technician_id = ? LIMIT 1`,
+      [technicianId]
+    );
+    if (!current) {
+      discardUpload();
+      return { status: 404, body: { success: false, message: 'Phlebotomist not found' } };
+    }
+    const next = {
+      name:       current.user_name,
+      email:      current.user_email,
+      tech_photo: current.tech_photo,
+      ...change,
+    };
+
+    if (current.technician_id_ref && technicianSync.isConfigured()) {
+      const asmx = await technicianSync.sendBeforeSave({
+        technician_id_ref: current.technician_id_ref, mobile: current.user_mobile_no, ...next,
+      });
+      if (!asmx.ok) {
+        discardUpload();
+        tlog(`[saveProfile] technician_id=${technicianId} NOT saved — ASMX ${asmx.kind}: ${asmx.message}`);
+        return asmx.kind === 'refused'
+          ? { status: 422, body: { success: false, message: `Could not update: ${asmx.message}`, asmxSync: 'failed' } }
+          : { status: 502, body: { success: false, message: 'Could not update the details right now. Please try again.', asmxSync: 'failed' } };
+      }
+      asmxSync = 'synced';
+    }
+
+    // One statement, so name, email and photo are saved together or not at all.
+    const columns = { name: 'u.user_name', email: 'u.user_email', tech_photo: 't.tech_photo' };
+    const fields  = Object.keys(change);
+    await db.execute(
       `UPDATE ip_users u
        JOIN ip_technicians t ON t.user_id = u.user_id
-       SET u.user_name = ?, u.user_email = ?, u.user_date_modified = NOW()
+       SET ${fields.map((f) => `${columns[f]} = ?`).join(', ')}, u.user_date_modified = NOW()
        WHERE t.technician_id = ?`,
-      [name, email || null, technicianId]
+      [...fields.map((f) => change[f]), technicianId]
     );
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ success: false, message: 'Phlebotomist not found' });
-    }
-    tlog(`[updateProfile] technician_id=${technicianId} name/email updated`);
-    res.json({ success: true, message: 'Profile updated', profile: { user_name: name, user_email: email || null } });
+    if ('tech_photo' in change) _deleteOwnPhotoFile(current.tech_photo, technicianId);
+
+    tlog(`[saveProfile] technician_id=${technicianId} saved ${fields.join(', ')} — asmx=${asmxSync}`);
+    return {
+      status: 200,
+      body: {
+        success: true,
+        message: 'Profile updated',
+        profile: {
+          technician_id: Number(technicianId),
+          user_name:     next.name,
+          user_email:    next.email || null,
+          tech_photo:    next.tech_photo || null,
+        },
+        asmxSync,
+      },
+    };
   } catch (e) {
-    tlog(`[updateProfile] ERROR technician_id=${technicianId} — ${e.message}`);
-    res.status(500).json({ success: false, message: 'Server error' });
+    // Once ASMX has the new photo's URL the file must stay, or the link breaks.
+    if (asmxSync !== 'synced') discardUpload();
+    tlog(`[saveProfile] ERROR technician_id=${technicianId} asmx=${asmxSync} — ${e.message}`);
+    return { status: 500, body: { success: false, message: 'Server error' } };
   }
+}
+
+// Saved as a full URL — the customer app shows tech_photo as-is. Files are named
+// technician_<id>_… so login can tell an uploaded photo from a registry one and
+// keep it.
+function _uploadedPhotoUrl(file) {
+  const baseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 3000}`;
+  return `${baseUrl}/uploads/${file.filename}`;
+}
+
+// PUT /api/technicians/profile — name, email and photo in one call.
+// multipart/form-data: name, email, photo (file), remove_photo ("true").
+// JSON { name, email } also works (app versions before the single endpoint).
+// name is required unless the call only changes the photo.
+exports.updateProfile = async (req, res) => {
+  const technicianId = req.user.id;
+  const body         = req.body ?? {};
+  const newPhotoUrl  = req.file ? _uploadedPhotoUrl(req.file) : null;
+  const removePhoto  = String(body.remove_photo ?? '').toLowerCase() === 'true';
+  const refuse = (message) => {
+    if (newPhotoUrl) _deleteOwnPhotoFile(newPhotoUrl, technicianId);
+    return res.status(400).json({ success: false, message });
+  };
+
+  if (newPhotoUrl && removePhoto) return refuse('Send either a new photo or remove_photo, not both');
+
+  const change = {};
+  if (body.name !== undefined || !(newPhotoUrl || removePhoto)) {
+    change.name = String(body.name ?? '').trim().replace(/\s+/g, ' ');
+    if (!PROFILE_NAME_RE.test(change.name)) {
+      return refuse('Enter your full name (letters only, 2–100 characters)');
+    }
+  }
+  if (body.email !== undefined) {
+    const email = String(body.email ?? '').trim();
+    if (email && (email.length > 150 || !PROFILE_EMAIL_RE.test(email))) {
+      return refuse('Enter a valid email address');
+    }
+    change.email = email || null;
+  }
+  if (newPhotoUrl || removePhoto) change.tech_photo = newPhotoUrl;
+
+  const r = await _saveProfile(technicianId, change, newPhotoUrl);
+  res.status(r.status).json(r.body);
 };
 
+// The two photo endpoints below are kept for app versions already installed;
+// new versions use PUT /api/technicians/profile.
+
 // POST /api/technicians/profile/photo (multipart "photo", see routes/technicians.js)
-// Saved as a full URL in ip_technicians.tech_photo — the customer app shows
-// that value as-is. Files are named technician_<id>_… so login can tell an
-// uploaded photo from a registry one and keep it.
 exports.uploadProfilePhoto = async (req, res) => {
-  const technicianId = req.user.id;
   if (!req.file) {
     return res.status(422).json({ success: false, message: 'No photo uploaded' });
   }
-  const baseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 3000}`;
-  const url = `${baseUrl}/uploads/${req.file.filename}`;
-  try {
-    const [[old]] = await db.execute(
-      'SELECT tech_photo FROM ip_technicians WHERE technician_id = ? LIMIT 1',
-      [technicianId]
-    );
-    await db.execute(
-      'UPDATE ip_technicians SET tech_photo = ? WHERE technician_id = ?',
-      [url, technicianId]
-    );
-    _deleteOwnPhotoFile(old?.tech_photo, technicianId);
-    tlog(`[uploadProfilePhoto] technician_id=${technicianId} file=${req.file.filename}`);
-    res.json({ success: true, message: 'Photo updated', tech_photo: url });
-  } catch (e) {
-    _deleteOwnPhotoFile(url, technicianId); // don't leave an orphan file
-    tlog(`[uploadProfilePhoto] ERROR technician_id=${technicianId} — ${e.message}`);
-    res.status(500).json({ success: false, message: 'Server error' });
-  }
+  const url = _uploadedPhotoUrl(req.file);
+  const r   = await _saveProfile(req.user.id, { tech_photo: url }, url);
+  res.status(r.status).json(r.status === 200 ? { ...r.body, message: 'Photo updated', tech_photo: url } : r.body);
 };
 
-// DELETE /api/technicians/profile/photo — remove the uploaded photo. The
-// registry photo (if any) comes back at the next login.
+// DELETE /api/technicians/profile/photo
 exports.removeProfilePhoto = async (req, res) => {
-  const technicianId = req.user.id;
-  try {
-    const [[old]] = await db.execute(
-      'SELECT tech_photo FROM ip_technicians WHERE technician_id = ? LIMIT 1',
-      [technicianId]
-    );
-    await db.execute('UPDATE ip_technicians SET tech_photo = NULL WHERE technician_id = ?', [technicianId]);
-    _deleteOwnPhotoFile(old?.tech_photo, technicianId);
-    tlog(`[removeProfilePhoto] technician_id=${technicianId}`);
-    res.json({ success: true, message: 'Photo removed', tech_photo: null });
-  } catch (e) {
-    tlog(`[removeProfilePhoto] ERROR technician_id=${technicianId} — ${e.message}`);
-    res.status(500).json({ success: false, message: 'Server error' });
-  }
+  const r = await _saveProfile(req.user.id, { tech_photo: null });
+  res.status(r.status).json(r.status === 200 ? { ...r.body, message: 'Photo removed', tech_photo: null } : r.body);
 };
 
 // Deletes a photo file this technician uploaded earlier (never a registry

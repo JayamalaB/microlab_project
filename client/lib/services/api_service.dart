@@ -990,55 +990,34 @@ class ApiService {
     }
   }
 
-  /// Technician profile: saves name + email (PUT /api/technicians/profile).
+  /// Technician profile: name, email and photo in one call
+  /// (PUT /api/technicians/profile). Only what is passed changes.
+  /// Returns {success, message, profile: {user_name, user_email, tech_photo}}.
   static Future<Map<String, dynamic>> updateTechnicianProfile({
-    required String name,
-    required String email,
+    String? name,
+    String? email,
+    Uint8List? photoBytes,
+    String photoFilename = 'profile.jpg',
+    bool removePhoto = false,
   }) async {
     final token = await getToken();
     if (token == null) return {'success': false, 'message': 'Not logged in'};
     try {
-      final res = await _client.put(
-        Uri.parse('$baseUrl/api/technicians/profile'),
-        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
-        body: jsonEncode({'name': name, 'email': email}),
-      ).timeout(const Duration(seconds: 15));
-      return jsonDecode(res.body) as Map<String, dynamic>;
-    } catch (e) {
-      debugPrint('[updateTechnicianProfile] ERROR: $e');
-      return {'success': false, 'message': 'Network error'};
-    }
-  }
-
-  /// Technician's own profile photo. Returns {success, tech_photo (URL)}.
-  static Future<Map<String, dynamic>> uploadTechnicianPhoto(Uint8List bytes, String filename) async {
-    final token = await getToken();
-    if (token == null) return {'success': false, 'message': 'Not logged in'};
-    try {
-      final req = http.MultipartRequest('POST', Uri.parse('$baseUrl/api/technicians/profile/photo'))
-        ..headers['Authorization'] = 'Bearer $token'
-        ..files.add(http.MultipartFile.fromBytes('photo', bytes,
-            filename: filename, contentType: MediaType('image', 'jpeg')));
+      final req = http.MultipartRequest('PUT', Uri.parse('$baseUrl/api/technicians/profile'))
+        ..headers['Authorization'] = 'Bearer $token';
+      if (name != null) req.fields['name'] = name;
+      if (email != null) req.fields['email'] = email;
+      if (removePhoto) req.fields['remove_photo'] = 'true';
+      if (photoBytes != null) {
+        req.files.add(http.MultipartFile.fromBytes('photo', photoBytes,
+            filename: photoFilename,
+            contentType: MediaType('image', photoFilename.endsWith('.png') ? 'png' : 'jpeg')));
+      }
       final streamed = await _client.send(req).timeout(const Duration(seconds: 30));
       final res = await http.Response.fromStream(streamed).timeout(const Duration(seconds: 15));
       return jsonDecode(res.body) as Map<String, dynamic>;
     } catch (e) {
-      debugPrint('[uploadTechnicianPhoto] ERROR: $e');
-      return {'success': false, 'message': 'Network error'};
-    }
-  }
-
-  static Future<Map<String, dynamic>> removeTechnicianPhoto() async {
-    final token = await getToken();
-    if (token == null) return {'success': false, 'message': 'Not logged in'};
-    try {
-      final res = await _client.delete(
-        Uri.parse('$baseUrl/api/technicians/profile/photo'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 15));
-      return jsonDecode(res.body) as Map<String, dynamic>;
-    } catch (e) {
-      debugPrint('[removeTechnicianPhoto] ERROR: $e');
+      debugPrint('[updateTechnicianProfile] ERROR: $e');
       return {'success': false, 'message': 'Network error'};
     }
   }

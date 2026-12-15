@@ -9,6 +9,7 @@ Start with the [project README](../README.md), then read in this order:
 | 3 | `onboarding.md`: first-week checklist | ⏳ To write |
 | 4 | `runbooks/deploy-vps.md`, `runbooks/run-migration.md`, `runbooks/troubleshoot-dispatch.md` | ⏳ To write |
 | 5 | `api/openapi.yaml` (REST) and `api/socket-events.md` | ⏳ To write |
+| 5a | [Technician profile update](api/technician-profile-update.md): endpoint, ASMX `technician_update`, deployment, remaining work | ✅ Written |
 | 6 | `integrations/asmx.md`, `razorpay.md`, `google-maps.md`, `sms.md` | ⏳ To write |
 | 7 | `decisions/`: one ADR per decision (see the overview, §10) | ⏳ To write |
 | 8 | `glossary.md` (the overview's §4 is the start of it) | ⏳ To write |

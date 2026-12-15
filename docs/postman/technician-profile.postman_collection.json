@@ -1,0 +1,642 @@
+{
+  "info": {
+    "name": "Technician profile update",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "https://chat.neuralarc.com"
+    },
+    {
+      "key": "simulator_url",
+      "value": "https://jayamala.neuralarc.com/micro_technician_update.php"
+    },
+    {
+      "key": "asmx_secret",
+      "value": ""
+    },
+    {
+      "key": "mobile",
+      "value": ""
+    },
+    {
+      "key": "otp",
+      "value": ""
+    },
+    {
+      "key": "token",
+      "value": ""
+    }
+  ],
+  "item": [
+    {
+      "name": "A. Simulator",
+      "item": [
+        {
+          "name": "A1 Valid update",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const c = Object.assign({ ageSecs: 0, badSignature: false, change: {} }, {});",
+                  "const timestamp = String(Math.floor(Date.now() / 1000) - c.ageSecs);",
+                  "const mobile = '9888888888', type = 'technician';",
+                  "const body = Object.assign({",
+                  "  mobile_no: mobile, user_type: type, timestamp: timestamp,",
+                  "  secure_id: c.badSignature ? 'wrong' : CryptoJS.HmacSHA256(mobile + '|' + type + '|' + timestamp, pm.variables.get('asmx_secret') || '').toString(CryptoJS.enc.Hex),",
+                  "  action: 'technician_update', technician_id: 'TEST1',",
+                  "  technician_details: { name: 'Ravi Kumar', email: 'ravi.kumar@email.com', tech_photo: 'https://example.com/photo.jpg' }",
+                  "}, c.change);",
+                  "pm.variables.set('technicianJson', JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('reply: technician_details_updated', () => pm.expect(pm.response.text()).to.include('technician_details_updated'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "technicianJson",
+                  "value": "{{technicianJson}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{simulator_url}}"
+          }
+        },
+        {
+          "name": "A2 Wrong signature",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const c = Object.assign({ ageSecs: 0, badSignature: false, change: {} }, {\"badSignature\":true});",
+                  "const timestamp = String(Math.floor(Date.now() / 1000) - c.ageSecs);",
+                  "const mobile = '9888888888', type = 'technician';",
+                  "const body = Object.assign({",
+                  "  mobile_no: mobile, user_type: type, timestamp: timestamp,",
+                  "  secure_id: c.badSignature ? 'wrong' : CryptoJS.HmacSHA256(mobile + '|' + type + '|' + timestamp, pm.variables.get('asmx_secret') || '').toString(CryptoJS.enc.Hex),",
+                  "  action: 'technician_update', technician_id: 'TEST1',",
+                  "  technician_details: { name: 'Ravi Kumar', email: 'ravi.kumar@email.com', tech_photo: 'https://example.com/photo.jpg' }",
+                  "}, c.change);",
+                  "pm.variables.set('technicianJson', JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('reply: Invalid secure_id', () => pm.expect(pm.response.text()).to.include('Invalid secure_id'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "technicianJson",
+                  "value": "{{technicianJson}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{simulator_url}}"
+          }
+        },
+        {
+          "name": "A3 Old timestamp",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const c = Object.assign({ ageSecs: 0, badSignature: false, change: {} }, {\"ageSecs\":600});",
+                  "const timestamp = String(Math.floor(Date.now() / 1000) - c.ageSecs);",
+                  "const mobile = '9888888888', type = 'technician';",
+                  "const body = Object.assign({",
+                  "  mobile_no: mobile, user_type: type, timestamp: timestamp,",
+                  "  secure_id: c.badSignature ? 'wrong' : CryptoJS.HmacSHA256(mobile + '|' + type + '|' + timestamp, pm.variables.get('asmx_secret') || '').toString(CryptoJS.enc.Hex),",
+                  "  action: 'technician_update', technician_id: 'TEST1',",
+                  "  technician_details: { name: 'Ravi Kumar', email: 'ravi.kumar@email.com', tech_photo: 'https://example.com/photo.jpg' }",
+                  "}, c.change);",
+                  "pm.variables.set('technicianJson', JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));",
+                  "pm.test('reply: expired', () => pm.expect(pm.response.text()).to.include('expired'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "technicianJson",
+                  "value": "{{technicianJson}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{simulator_url}}"
+          }
+        },
+        {
+          "name": "A4 Technician not found",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const c = Object.assign({ ageSecs: 0, badSignature: false, change: {} }, {\"change\":{\"technician_id\":\"notfound\"}});",
+                  "const timestamp = String(Math.floor(Date.now() / 1000) - c.ageSecs);",
+                  "const mobile = '9888888888', type = 'technician';",
+                  "const body = Object.assign({",
+                  "  mobile_no: mobile, user_type: type, timestamp: timestamp,",
+                  "  secure_id: c.badSignature ? 'wrong' : CryptoJS.HmacSHA256(mobile + '|' + type + '|' + timestamp, pm.variables.get('asmx_secret') || '').toString(CryptoJS.enc.Hex),",
+                  "  action: 'technician_update', technician_id: 'TEST1',",
+                  "  technician_details: { name: 'Ravi Kumar', email: 'ravi.kumar@email.com', tech_photo: 'https://example.com/photo.jpg' }",
+                  "}, c.change);",
+                  "pm.variables.set('technicianJson', JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 404', () => pm.response.to.have.status(404));",
+                  "pm.test('reply: Technician not found', () => pm.expect(pm.response.text()).to.include('Technician not found'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "technicianJson",
+                  "value": "{{technicianJson}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{simulator_url}}"
+          }
+        },
+        {
+          "name": "A5 Server error",
+          "event": [
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const c = Object.assign({ ageSecs: 0, badSignature: false, change: {} }, {\"change\":{\"technician_id\":\"error500\"}});",
+                  "const timestamp = String(Math.floor(Date.now() / 1000) - c.ageSecs);",
+                  "const mobile = '9888888888', type = 'technician';",
+                  "const body = Object.assign({",
+                  "  mobile_no: mobile, user_type: type, timestamp: timestamp,",
+                  "  secure_id: c.badSignature ? 'wrong' : CryptoJS.HmacSHA256(mobile + '|' + type + '|' + timestamp, pm.variables.get('asmx_secret') || '').toString(CryptoJS.enc.Hex),",
+                  "  action: 'technician_update', technician_id: 'TEST1',",
+                  "  technician_details: { name: 'Ravi Kumar', email: 'ravi.kumar@email.com', tech_photo: 'https://example.com/photo.jpg' }",
+                  "}, c.change);",
+                  "pm.variables.set('technicianJson', JSON.stringify(body));"
+                ]
+              }
+            },
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 500', () => pm.response.to.have.status(500));",
+                  "pm.test('reply: Server error', () => pm.expect(pm.response.text()).to.include('Server error'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "urlencoded",
+              "urlencoded": [
+                {
+                  "key": "technicianJson",
+                  "value": "{{technicianJson}}",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{simulator_url}}"
+          }
+        }
+      ]
+    },
+    {
+      "name": "B. Login",
+      "item": [
+        {
+          "name": "B1 Send OTP",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": \"{{mobile}}\",\n  \"role\": \"technician\",\n  \"forceLogout\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/auth/send-otp"
+          }
+        },
+        {
+          "name": "B2 Verify OTP (saves the token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.collectionVariables.set('token', pm.response.json().data.token);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "POST",
+            "header": [],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mobile\": \"{{mobile}}\",\n  \"otp\": \"{{otp}}\",\n  \"role\": \"technician\",\n  \"forceLogout\": true\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": "{{base_url}}/api/auth/verify-otp"
+          }
+        }
+      ]
+    },
+    {
+      "name": "C. Profile update",
+      "item": [
+        {
+          "name": "C1 Name and email",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('sent to ASMX / simulator', () => pm.expect(pm.response.json().asmxSync).to.eql('synced'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "name",
+                  "value": "Ravi Kumar",
+                  "type": "text"
+                },
+                {
+                  "key": "email",
+                  "value": "ravi.kumar@email.com",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/technicians/profile"
+          }
+        },
+        {
+          "name": "C2 Photo only (choose a file)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('sent to ASMX / simulator', () => pm.expect(pm.response.json().asmxSync).to.eql('synced'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "photo",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/technicians/profile"
+          }
+        },
+        {
+          "name": "C3 Name, email and photo (choose a file)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('sent to ASMX / simulator', () => pm.expect(pm.response.json().asmxSync).to.eql('synced'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "name",
+                  "value": "Ravi Kumar",
+                  "type": "text"
+                },
+                {
+                  "key": "email",
+                  "value": "ravi.kumar@email.com",
+                  "type": "text"
+                },
+                {
+                  "key": "photo",
+                  "type": "file",
+                  "src": []
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/technicians/profile"
+          }
+        },
+        {
+          "name": "C4 Remove photo",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+                  "pm.test('sent to ASMX / simulator', () => pm.expect(pm.response.json().asmxSync).to.eql('synced'));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "remove_photo",
+                  "value": "true",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/technicians/profile"
+          }
+        },
+        {
+          "name": "C5 Invalid name",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "name",
+                  "value": "Ravi123",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/technicians/profile"
+          }
+        },
+        {
+          "name": "C6 Invalid email",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 400', () => pm.response.to.have.status(400));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "bearer",
+              "bearer": [
+                {
+                  "key": "token",
+                  "value": "{{token}}",
+                  "type": "string"
+                }
+              ]
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "name",
+                  "value": "Ravi Kumar",
+                  "type": "text"
+                },
+                {
+                  "key": "email",
+                  "value": "not-an-email",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/technicians/profile"
+          }
+        },
+        {
+          "name": "C7 No token",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('HTTP 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "auth": {
+              "type": "noauth"
+            },
+            "method": "PUT",
+            "header": [],
+            "body": {
+              "mode": "formdata",
+              "formdata": [
+                {
+                  "key": "name",
+                  "value": "Ravi Kumar",
+                  "type": "text"
+                }
+              ]
+            },
+            "url": "{{base_url}}/api/technicians/profile"
+          }
+        }
+      ]
+    }
+  ]
+}
