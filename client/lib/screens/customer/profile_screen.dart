@@ -112,7 +112,7 @@ class ProfileScreen extends StatelessWidget {
     final body = ListView(
       padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 12, CxSpace.gutter, 80),
       children: [
-        // ── Account Details (Edit sits in the card's corner) ──────────────────
+        // ── Profile card ──────────────────────────────────────────────────────
         Container(
           padding: const EdgeInsets.fromLTRB(14, 12, 6, 12),
           decoration: BoxDecoration(
@@ -147,29 +147,31 @@ class ProfileScreen extends StatelessWidget {
                       ],
                     ),
                   ),
-                  // Always editable — an edit to a profile that came from the
-                  // lab system is sent back to it (server: patient_update).
                   if (self != null)
-                    _EditButton(onTap: () => onEditMember(self)),
+                    IconButton(
+                      onPressed: () => onEditMember(self),
+                      tooltip: 'Edit profile',
+                      icon: const Icon(Icons.edit_outlined, size: 20, color: CxColors.brand),
+                    ),
                 ],
               ),
-              const _HDivider(),
+              const Divider(height: 18, thickness: 1, color: CxColors.border),
               _InfoRow(icon: Icons.phone_outlined, label: 'Mobile', value: '+91 $mobile'),
               if (self != null) ...[
                 if (self.email != null && self.email!.isNotEmpty) ...[
-                  const _HDivider(),
+                  const Divider(height: 18, thickness: 1, color: CxColors.border),
                   _InfoRow(icon: Icons.email_outlined, label: 'Email', value: self.email!),
                 ],
                 if (self.gender.isNotEmpty) ...[
-                  const _HDivider(),
+                  const Divider(height: 18, thickness: 1, color: CxColors.border),
                   _InfoRow(icon: Icons.person_outline_rounded, label: 'Gender', value: self.gender),
                 ],
                 if (self.dob != null) ...[
-                  const _HDivider(),
+                  const Divider(height: 18, thickness: 1, color: CxColors.border),
                   _InfoRow(icon: Icons.cake_outlined, label: 'Date of Birth', value: _formatDob(self.dob!, self.age)),
                 ],
                 if (self.address.isNotEmpty) ...[
-                  const _HDivider(),
+                  const Divider(height: 18, thickness: 1, color: CxColors.border),
                   _InfoRow(icon: Icons.location_on_outlined, label: 'Address', value: self.address),
                 ],
               ],
@@ -177,58 +179,101 @@ class ProfileScreen extends StatelessWidget {
           ),
         ),
 
-        const SizedBox(height: 12),
+        const SizedBox(height: 20),
 
-        // ── Menu tiles (labels say what they are — no subtitles) ──────────────
-        _MenuSection(
-          tiles: [
-            _MenuTile(
-              icon: Icons.people_outline_rounded,
-              label: 'Family Members',
-              onTap: onFamilyMembers ?? onAddMember,
-            ),
-            _MenuTile(
-              icon: Icons.location_on_outlined,
-              label: 'Saved Addresses',
-              onTap: onSavedAddresses,
-            ),
-            _MenuTile(
-              icon: Icons.receipt_long_outlined,
-              label: 'Booking History',
-              onTap: onBookingHistory,
-            ),
-            _MenuTile(
-              icon: Icons.folder_outlined,
-              label: 'Health Records',
-              onTap: onHealthRecords,
-            ),
-            _MenuTile(
-              icon: Icons.support_agent_outlined,
-              label: 'Help & Support',
-              onTap: onHelpSupport,
-            ),
-          ],
-        ),
+        // ── My Account ────────────────────────────────────────────────────────
+        const _SectionLabel('My Account'),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(child: _GridMenuCard(
+            icon: Icons.people_outline_rounded,
+            label: 'Family Members',
+            subtitle: 'Add & manage\nfamily profiles',
+            iconColor: const Color(0xFF1565C0),
+            iconBg: const Color(0xFFE3F0FF),
+            onTap: onFamilyMembers ?? onAddMember,
+          )),
+          const SizedBox(width: 10),
+          Expanded(child: _GridMenuCard(
+            icon: Icons.location_on_outlined,
+            label: 'Saved Addresses',
+            subtitle: 'Manage home,\noffice & more',
+            iconColor: const Color(0xFF00796B),
+            iconBg: const Color(0xFFE0F2F1),
+            onTap: onSavedAddresses,
+          )),
+        ]),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(child: _GridMenuCard(
+            icon: Icons.receipt_long_outlined,
+            label: 'Booking History',
+            subtitle: 'View past &\nupcoming bookings',
+            iconColor: const Color(0xFF283593),
+            iconBg: const Color(0xFFE8EAF6),
+            onTap: onBookingHistory,
+          )),
+          const SizedBox(width: 10),
+          Expanded(child: _GridMenuCard(
+            icon: Icons.folder_outlined,
+            label: 'Health Records',
+            subtitle: 'Reports &\ntest results',
+            iconColor: const Color(0xFF6A1B9A),
+            iconBg: const Color(0xFFF3E5F5),
+            onTap: onHealthRecords,
+          )),
+        ]),
 
-        const SizedBox(height: 12),
+        const SizedBox(height: 20),
 
-        // ── Logout / Delete ────────────────────────────────────────────────────
-        _MenuSection(
-          tiles: [
-            _MenuTile(
-              icon: Icons.logout_rounded,
-              label: 'Logout',
-              onTap: () => _confirmLogout(context, onLogout),
+        // ── Support & Settings ────────────────────────────────────────────────
+        const _SectionLabel('Support & Settings'),
+        const SizedBox(height: 10),
+        Row(children: [
+          Expanded(child: _GridMenuCard(
+            icon: Icons.support_agent_outlined,
+            label: 'Help & Support',
+            subtitle: 'Get help, FAQs\n& contact us',
+            iconColor: const Color(0xFFE65100),
+            iconBg: const Color(0xFFFFF3E0),
+            onTap: onHelpSupport,
+          )),
+          const SizedBox(width: 10),
+          const Expanded(child: SizedBox()),
+        ]),
+
+        const SizedBox(height: 20),
+
+        // ── Account Actions ───────────────────────────────────────────────────
+        const _SectionLabel('Account Actions'),
+        const SizedBox(height: 10),
+        Container(
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: CxRadius.lgAll,
+            border: Border.all(color: CxColors.border),
+            boxShadow: const [BoxShadow(color: Color(0x0D000000), blurRadius: 8, offset: Offset(0, 2))],
+          ),
+          child: Row(children: [
+            Expanded(
+              child: _ActionTile(
+                icon: Icons.logout_rounded,
+                label: 'Logout',
+                onTap: () => _confirmLogout(context, onLogout),
+              ),
             ),
-            _MenuTile(
-              icon: Icons.delete_outline_rounded,
-              label: 'Delete Account',
-              destructive: true,
-              onTap: onDeleteAccount == null
-                  ? null
-                  : () => _confirmDeleteAccount(context, onDeleteAccount!),
+            const VerticalDivider(width: 1, thickness: 1, color: CxColors.border),
+            Expanded(
+              child: _ActionTile(
+                icon: Icons.delete_outline_rounded,
+                label: 'Delete Account',
+                destructive: true,
+                onTap: onDeleteAccount == null
+                    ? null
+                    : () => _confirmDeleteAccount(context, onDeleteAccount!),
+              ),
             ),
-          ],
+          ]),
         ),
 
         const SizedBox(height: 14),
@@ -278,80 +323,147 @@ class ProfileScreen extends StatelessWidget {
   }
 }
 
-// ─── Menu section ─────────────────────────────────────────────────────────────
+// ─── Section label ────────────────────────────────────────────────────────────
 
-class _MenuSection extends StatelessWidget {
-  final List<_MenuTile> tiles;
-  const _MenuSection({required this.tiles});
+class _SectionLabel extends StatelessWidget {
+  final String text;
+  const _SectionLabel(this.text);
 
   @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: CxRadius.lgAll,
-        border: Border.all(color: CxColors.border),
-        boxShadow: const [BoxShadow(color: Color(0x0D000000), blurRadius: 8, offset: Offset(0, 2))],
-      ),
-      child: Column(
-        children: [
-          for (int i = 0; i < tiles.length; i++) ...[
-            if (i > 0) const Divider(height: 1, thickness: 1, color: CxColors.border, indent: 52),
-            tiles[i],
-          ],
-        ],
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Text(text,
+      style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: CxColors.textPrimary));
 }
 
-class _MenuTile extends StatelessWidget {
+// ─── Grid menu card ───────────────────────────────────────────────────────────
+
+class _GridMenuCard extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String subtitle;
+  final Color iconColor;
+  final Color iconBg;
+  final VoidCallback? onTap;
+
+  const _GridMenuCard({
+    required this.icon,
+    required this.label,
+    required this.subtitle,
+    required this.iconColor,
+    required this.iconBg,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) => Material(
+        color: Colors.white,
+        borderRadius: CxRadius.lgAll,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: CxRadius.lgAll,
+          child: Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              borderRadius: CxRadius.lgAll,
+              border: Border.all(color: CxColors.border),
+              boxShadow: const [BoxShadow(color: Color(0x0D000000), blurRadius: 8, offset: Offset(0, 2))],
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Container(
+                  width: 42,
+                  height: 42,
+                  decoration: BoxDecoration(color: iconBg, borderRadius: BorderRadius.circular(12)),
+                  child: Icon(icon, size: 22, color: iconColor),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(child: Text(label,
+                              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: CxColors.textPrimary))),
+                          const Icon(Icons.chevron_right_rounded, size: 16, color: CxColors.textHint),
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(subtitle,
+                          style: const TextStyle(fontSize: 11, color: CxColors.textSecondary, height: 1.4)),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+}
+
+// ─── Action tile (Logout / Delete side by side) ───────────────────────────────
+
+class _ActionTile extends StatelessWidget {
   final IconData icon;
   final String label;
   final VoidCallback? onTap;
   final bool destructive;
 
-  const _MenuTile({
-    required this.icon,
-    required this.label,
-    this.onTap,
-    this.destructive = false,
-  });
+  const _ActionTile({required this.icon, required this.label, this.onTap, this.destructive = false});
 
   @override
   Widget build(BuildContext context) {
     final color = destructive ? CxColors.error : CxColors.textPrimary;
     final iconColor = destructive ? CxColors.error : AppColors.brandGreen;
-
     return InkWell(
       onTap: onTap,
       borderRadius: CxRadius.lgAll,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
           children: [
             Container(
-              width: 32,
-              height: 32,
+              width: 32, height: 32,
               decoration: BoxDecoration(
-                color: destructive
-                    ? CxColors.error.withValues(alpha: 0.08)
-                    : AppColors.brandGreenSurface,
+                color: destructive ? CxColors.error.withValues(alpha: 0.08) : AppColors.brandGreenSurface,
                 borderRadius: BorderRadius.circular(10),
               ),
               child: Icon(icon, size: 18, color: iconColor),
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Text(label,
-                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: color)),
-            ),
-            const Icon(Icons.chevron_right_rounded, size: 20, color: CxColors.textHint),
+            const SizedBox(width: 10),
+            Expanded(child: Text(label,
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600, color: color))),
+            const Icon(Icons.chevron_right_rounded, size: 18, color: CxColors.textHint),
           ],
         ),
       ),
     );
   }
+}
+
+// ─── Horizontal info cell ─────────────────────────────────────────────────────
+
+// ─── Info row ─────────────────────────────────────────────────────────────────
+
+class _InfoRow extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final String value;
+  const _InfoRow({required this.icon, required this.label, required this.value});
+
+  @override
+  Widget build(BuildContext context) => Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(icon, size: 18, color: CxColors.textHint),
+          const SizedBox(width: 12),
+          SizedBox(width: 100, child: Text(label, style: CxText.bodySecondary)),
+          Expanded(
+            child: Text(value,
+                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: CxColors.textPrimary)),
+          ),
+        ],
+      );
 }
 
 // ─── Avatar ───────────────────────────────────────────────────────────────────
@@ -381,52 +493,6 @@ class _Avatar extends StatelessWidget {
       ),
     );
   }
-}
-
-// ─── Edit button ──────────────────────────────────────────────────────────────
-
-class _EditButton extends StatelessWidget {
-  final VoidCallback onTap;
-  const _EditButton({required this.onTap});
-
-  @override
-  // A pencil in the account card's corner.
-  Widget build(BuildContext context) => IconButton(
-        onPressed: onTap,
-        tooltip: 'Edit profile',
-        icon: const Icon(Icons.edit_outlined, size: 20, color: CxColors.brand),
-      );
-}
-
-// ─── Info row ─────────────────────────────────────────────────────────────────
-
-class _InfoRow extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final String value;
-  const _InfoRow({required this.icon, required this.label, required this.value});
-
-  @override
-  Widget build(BuildContext context) => Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Icon(icon, size: 18, color: CxColors.textHint),
-          const SizedBox(width: 12),
-          SizedBox(width: 100, child: Text(label, style: CxText.bodySecondary)),
-          Expanded(
-            child: Text(value,
-                style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w500, color: CxColors.textPrimary)),
-          ),
-        ],
-      );
-}
-
-class _HDivider extends StatelessWidget {
-  const _HDivider();
-
-  @override
-  Widget build(BuildContext context) =>
-      const Divider(height: 18, thickness: 1, color: CxColors.border);
 }
 
 // ─── Family Members Screen ────────────────────────────────────────────────────

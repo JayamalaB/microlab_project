@@ -1118,23 +1118,32 @@ class ApiService {
   }
 
   // Fetches /api/tests and maps to {id, name, category, price} for the technician catalogue
-  static Future<List<Map<String, String>>> getTechTestCatalogue() async {
+  static Future<List<Map<String, String>>> getTechTestCatalogue({int? categoryId}) async {
     try {
+      final params = <String, String>{
+        if (categoryId != null) 'packageCategoryId': '$categoryId',
+      };
+      final uri = Uri.parse('$baseUrl/api/tests').replace(queryParameters: params.isEmpty ? null : params);
       final res = await http
-          .get(Uri.parse('$baseUrl/api/tests'))
+          .get(uri)
           .timeout(const Duration(seconds: 15));
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       if (body['success'] == true) {
         return (body['data'] as List).map((p) {
           final m = p as Map<String, dynamic>;
           return {
-            'id':           m['id']?.toString() ?? '',
-            'name':         m['name']?.toString() ?? '',
-            'category':     m['category']?.toString() ?? 'General',
-            'price':        (m['final_price'] as num?)?.toStringAsFixed(0) ?? '0',
-            'docRequired':  m['doc_req']?.toString() ?? 'no',
-            'package_type': m['package_type']?.toString() ?? '',
-            'test_code':    m['test_code']?.toString() ?? '',
+            'id':            m['id']?.toString() ?? '',
+            'name':          m['name']?.toString() ?? '',
+            'category':      m['category']?.toString() ?? 'General',
+            'category_id':   m['category_id']?.toString() ?? '',
+            'price':         (m['final_price'] as num?)?.toStringAsFixed(0) ?? '0',
+            'docRequired':   m['doc_req']?.toString() ?? 'no',
+            'package_type':  m['package_type']?.toString() ?? '',
+            'test_code':     m['test_code']?.toString() ?? '',
+            'report_status':      m['report_sts']?.toString() ?? '',
+            'param_count':        m['param_count']?.toString() ?? '',
+            'available_for_home': (m['available_for_home'] == 0 || m['available_for_home'] == '0' || m['available_for_home'] == false) ? 'no' : 'yes',
+            'available_for_lab':  (m['available_for_lab']  == 0 || m['available_for_lab']  == '0' || m['available_for_lab']  == false) ? 'no' : 'yes',
           };
         }).toList();
       }

@@ -36,7 +36,7 @@ class SocketBooking {
   // before the booking has synced to the lab. null when neither is known.
   String? get refLabel {
     if ((referenceNo ?? '').isNotEmpty) return 'Ref No. $referenceNo';
-    if ((bookingRef ?? '').isNotEmpty) return 'Admin No. $bookingRef';
+    if ((bookingRef ?? '').isNotEmpty) return 'Booking No. $bookingRef';
     return null;
   }
 

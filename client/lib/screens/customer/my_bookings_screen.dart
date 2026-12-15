@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -22,10 +23,12 @@ import 'package:microlab/widgets/customer/cx_widgets.dart';
 import 'package:microlab/services/customer_refresh_notifier.dart';
 import 'package:microlab/services/razorpay_service.dart';
 import 'package:microlab/services/socket_service.dart';
+import 'package:microlab/utils/phlebo_logger.dart';
 import 'booking_widgets.dart';
 import 'package:microlab/models.dart';
 import 'tracking_map_screen.dart';
 import 'order_details_screen.dart';
+import 'customer_dashboard_screen.dart' show TestDetailSheet;
 
 class MyBookingsScreen extends StatefulWidget {
   final BookingModel? initialBooking;
@@ -482,7 +485,8 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
   }
 
   Widget _buildFilters() {
-    const statusTabs = ['All', 'Upcoming', 'Completed', 'Cancelled'];
+    const statusTabs = ['📋 All', '📅 Upcoming', '✅ Completed', '❌ Cancelled'];
+    const statusTabKeys = ['All', 'Upcoming', 'Completed', 'Cancelled'];
     final patients = _patientGroups.map((g) => g.member).toList();
     return Container(
       color: Colors.white,
@@ -506,13 +510,13 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
                   underline: const SizedBox.shrink(),
                   icon: const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: CxColors.textSecondary),
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: CxColors.textPrimary),
-                  hint: const Text('All Patients',
+                  hint: const Text('👥 All Patients',
                       style: TextStyle(fontSize: 13, color: CxColors.textSecondary)),
                   onChanged: (v) => setState(() => _selectedPatientId = v),
                   items: [
                     const DropdownMenuItem<String?>(
                       value: null,
-                      child: Text('All Patients',
+                      child: Text('👥 All Patients',
                           style: TextStyle(fontSize: 13, color: CxColors.textSecondary)),
                     ),
                     ...patients.map((m) => DropdownMenuItem<String?>(
@@ -541,12 +545,14 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 0, CxSpace.gutter, 8),
             child: Row(
-              children: statusTabs.map((t) {
-                final sel = _bookingsFilter == t;
+              children: List.generate(statusTabs.length, (idx) {
+                final key = statusTabKeys[idx];
+                final label = statusTabs[idx];
+                final sel = _bookingsFilter == key;
                 return Padding(
                   padding: const EdgeInsets.only(right: 8),
                   child: GestureDetector(
-                    onTap: () => setState(() => _bookingsFilter = t),
+                    onTap: () => setState(() => _bookingsFilter = key),
                     child: AnimatedContainer(
                       duration: const Duration(milliseconds: 180),
                       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -555,13 +561,13 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
                         borderRadius: BorderRadius.circular(20),
                         border: Border.all(color: sel ? CxColors.brand : CxColors.border),
                       ),
-                      child: Text(t,
+                      child: Text(label,
                           style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
                               color: sel ? Colors.white : CxColors.textSecondary)),
                     ),
                   ),
                 );
-              }).toList(),
+              }),
             ),
           ),
           SingleChildScrollView(
@@ -1023,7 +1029,7 @@ class _BookingCard extends StatelessWidget {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         if (booking.bookingRef != null)
-                          Text('Admin No: ${booking.bookingRef!}',
+                          Text('Booking No: ${booking.bookingRef!}',
                               style: CxText.caption.copyWith(fontWeight: FontWeight.w600)),
                         if (booking.referenceNo != null)
                           Text('Ref No: ${booking.referenceNo!}', style: CxText.caption),
@@ -1115,44 +1121,41 @@ class _BookingCard extends StatelessWidget {
                     const Divider(height: 1),
                     const SizedBox(height: 8),
 
-                    // Amount · Track · View details on one row
+                    // Row 1: Paid · Track · View
                     Row(
                       children: [
                         Expanded(
                           child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text('Paid: ₹${booking.paidAmount.toInt()}',
-                                style: const TextStyle(
-                                    fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.brandGreen)),
-                            if (booking.paymentType == 'service_charge')
-                              Text('Due at collection: ₹${(booking.grandTotal - booking.paidAmount).toInt()}',
-                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: CxColors.warning)),
-                            if ((booking.refundAmount ?? 0) > 0 || (booking.actualRefundAmount ?? 0) > 0)
-                              Builder(builder: (context) {
-                                final displayRefund = (booking.actualRefundAmount != null && booking.actualRefundAmount! > 0)
-                                    ? booking.actualRefundAmount!
-                                    : booking.refundAmount!;
-                                return Text(
-                                booking.refundStatus == 'processed'
-                                    ? 'Refund of ₹${displayRefund.toInt()} credited'
-                                    : booking.refundStatus == 'initiated'
-                                        ? 'Refund of ₹${displayRefund.toInt()} initiated · 5–7 days'
-                                        : 'Refund of ₹${displayRefund.toInt()} pending',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: booking.refundStatus == 'processed'
-                                      ? AppColors.brandGreen
-                                      : booking.refundStatus == 'initiated'
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text('Paid: ₹${booking.paidAmount.toInt()}',
+                                  style: const TextStyle(
+                                      fontSize: 15, fontWeight: FontWeight.w700, color: AppColors.brandGreen)),
+                              if (booking.paymentType == 'service_charge')
+                                Text('Due: ₹${(booking.grandTotal - booking.paidAmount).toInt()}',
+                                    style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w500, color: CxColors.warning)),
+                              if ((booking.refundAmount ?? 0) > 0 || (booking.actualRefundAmount ?? 0) > 0)
+                                Builder(builder: (context) {
+                                  final displayRefund = (booking.actualRefundAmount != null && booking.actualRefundAmount! > 0)
+                                      ? booking.actualRefundAmount!
+                                      : booking.refundAmount!;
+                                  return Text(
+                                    booking.refundStatus == 'processed'
+                                        ? 'Refund ₹${displayRefund.toInt()} credited'
+                                        : booking.refundStatus == 'initiated'
+                                            ? 'Refund ₹${displayRefund.toInt()} initiated'
+                                            : 'Refund ₹${displayRefund.toInt()} pending',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: booking.refundStatus == 'processed' || booking.refundStatus == 'initiated'
                                           ? AppColors.brandGreen
                                           : CxColors.warning,
-                                ),
-                              );
-                              }),
-                          ],
+                                    ),
+                                  );
+                                }),
+                            ],
                           ),
                         ),
-                        // Track pill — home collection, not cancelled
                         if (showTrack) ...[
                           const SizedBox(width: 8),
                           _TrackPill(
@@ -1170,21 +1173,47 @@ class _BookingCard extends StatelessWidget {
                             ),
                           ),
                         ],
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         const Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Text('View',
-                                style: TextStyle(
-                                    fontSize: 13, color: AppColors.brandGreen, fontWeight: FontWeight.w600)),
-                            Icon(Icons.chevron_right_rounded,
-                                size: 18, color: AppColors.brandGreen),
+                                style: TextStyle(fontSize: 13, color: AppColors.brandGreen, fontWeight: FontWeight.w600)),
+                            Icon(Icons.chevron_right_rounded, size: 18, color: AppColors.brandGreen),
                           ],
                         ),
                       ],
                     ),
 
-                    // Rate (done, not yet rated) — compact 38px action
+                    // Row 2: Reschedule · Cancel (with text, only when allowed)
+                    if (canReschedule || canCancel) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          if (canReschedule)
+                            Expanded(
+                              child: _ActionPill(
+                                icon: Icons.edit_calendar_outlined,
+                                label: 'Reschedule',
+                                color: CxColors.info,
+                                onTap: () => _showRescheduleSheet(context, booking, onCancelled),
+                              ),
+                            ),
+                          if (canReschedule && canCancel) const SizedBox(width: 8),
+                          if (canCancel)
+                            Expanded(
+                              child: _ActionPill(
+                                icon: Icons.cancel_outlined,
+                                label: 'Cancel',
+                                color: CxColors.error,
+                                onTap: () => _showCancelSheet(context, booking, chargeApplies, onCancelled),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ],
+
+                    // Rate (done, not yet rated)
                     if (isDone && booking.rating == null) ...[
                       const SizedBox(height: 8),
                       _CardAction(
@@ -1208,47 +1237,19 @@ class _BookingCard extends StatelessWidget {
                           label: 'You rated ${booking.rating ?? 0} out of 5',
                           excludeSemantics: true,
                           child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            ...List.generate(5, (i) => Icon(
-                              i < (booking.rating ?? 0) ? Icons.star_rounded : Icons.star_border_rounded,
-                              size: 18,
-                              color: i < (booking.rating ?? 0) ? const Color(0xFFFFB300) : AppColors.divider,
-                            )),
-                            const SizedBox(width: 8),
-                            const Text('Thank you!',
-                                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
-                          ],
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              ...List.generate(5, (i) => Icon(
+                                i < (booking.rating ?? 0) ? Icons.star_rounded : Icons.star_border_rounded,
+                                size: 18,
+                                color: i < (booking.rating ?? 0) ? const Color(0xFFFFB300) : AppColors.divider,
+                              )),
+                              const SizedBox(width: 8),
+                              const Text('Thank you!',
+                                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
+                            ],
                           ),
                         ),
-                      ),
-                    ],
-
-                    // Reschedule + Cancel side by side (each only when allowed)
-                    if (canReschedule || canCancel) ...[
-                      const SizedBox(height: 8),
-                      Row(
-                        children: [
-                          if (canReschedule)
-                            Expanded(
-                              child: _CardAction(
-                                icon: Icons.edit_calendar_outlined,
-                                label: 'Reschedule',
-                                tone: CxTone.info,
-                                onTap: () => _showRescheduleSheet(context, booking, onCancelled),
-                              ),
-                            ),
-                          if (canReschedule && canCancel) const SizedBox(width: 8),
-                          if (canCancel)
-                            Expanded(
-                              child: _CardAction(
-                                icon: Icons.cancel_outlined,
-                                label: 'Cancel',
-                                tone: CxTone.error,
-                                onTap: () => _showCancelSheet(context, booking, chargeApplies, onCancelled),
-                              ),
-                            ),
-                        ],
                       ),
                     ],
 
@@ -1265,7 +1266,7 @@ class _BookingCard extends StatelessWidget {
   }
 }
 
-// Small "◎ Track" pill on the booking card's amount row.
+// Small "◎ Journey" pill on the booking card's amount row.
 class _TrackPill extends StatelessWidget {
   final VoidCallback onTap;
   const _TrackPill({required this.onTap});
@@ -1279,17 +1280,48 @@ class _TrackPill extends StatelessWidget {
           onTap: onTap,
           child: Semantics(
             button: true,
-            label: 'Track order',
+            label: 'Journey',
             excludeSemantics: true,
             child: const Padding(
               padding: EdgeInsets.symmetric(horizontal: 12, vertical: 7),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
                 Icon(Icons.radar_rounded, size: 16, color: AppColors.brandGreen),
                 SizedBox(width: 5),
-                Text('Track',
+                Text('Journey',
                     style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.brandGreen)),
               ]),
             ),
+          ),
+        ),
+      );
+}
+
+// Compact icon-only circle button for Reschedule / Cancel on the action row.
+class _ActionPill extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final Color color;
+  final VoidCallback onTap;
+  const _ActionPill({required this.icon, required this.label, required this.color, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(20),
+            border: Border.all(color: color.withValues(alpha: 0.35)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: color),
+              const SizedBox(width: 4),
+              Text(label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: color)),
+            ],
           ),
         ),
       );
@@ -1660,6 +1692,9 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
     _technicianMobile  = widget.booking.technicianMobile;
     _technicianPhoto   = widget.booking.technicianPhoto;
     _technicianId      = widget.booking.technicianId;
+    PhleboLogger.log('initState seed — bookingId=${widget.booking.bookingIdNum}'
+        '  status="${widget.booking.status}"  collectionStatus="$_collectionStatus"'
+        '  technicianName="$_technicianName"  technicianId=$_technicianId');
     _patientLat        = widget.booking.patientLat;
     _patientLng        = widget.booking.patientLng;
     WidgetsBinding.instance.addObserver(this);
@@ -1685,12 +1720,24 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
   Future<void> _refreshTechStatus() async {
     if (_isTechRefreshing || widget.booking.bookingIdNum == null) return;
     setState(() => _isTechRefreshing = true);
+    await PhleboLogger.log('_refreshTechStatus — bookingId=${widget.booking.bookingIdNum}');
     try {
       final data = await ApiService.fetchBookingStatus(widget.booking.bookingIdNum!);
-      if (!mounted || data == null) return;
+      await PhleboLogger.log('API response: $data');
+      if (!mounted || data == null) {
+        await PhleboLogger.log('data is null or unmounted — skipping update');
+        return;
+      }
+      final rawName   = data['tech_name'];
+      final rawStatus = data['collection_status'];
+      await PhleboLogger.log('tech_name="$rawName"  collection_status="$rawStatus"'
+          '  booking.status="${widget.booking.status}"');
+      if (rawName == null || (rawName as String).isEmpty) {
+        await PhleboLogger.log('⚠ tech_name missing/empty — will show "Finding Phlebotomist"');
+      }
       setState(() {
-        _collectionStatus = data['collection_status'] as String? ?? _collectionStatus;
-        _technicianName   = data['tech_name']         as String? ?? _technicianName;
+        _collectionStatus = rawStatus as String? ?? _collectionStatus;
+        _technicianName   = rawName   as String? ?? _technicianName;
         _technicianMobile = data['tech_mobile']        as String? ?? _technicianMobile;
         _technicianPhoto  = data['tech_photo']         as String? ?? _technicianPhoto;
         if (data['technician_id'] != null) {
@@ -1703,6 +1750,10 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
           _patientLng = double.tryParse(data['collection_longitude'].toString());
         }
       });
+      await PhleboLogger.log('after update: _technicianName="$_technicianName"'
+          '  _collectionStatus="$_collectionStatus"');
+    } catch (e, st) {
+      await PhleboLogger.log('❌ error: $e\n$st');
     } finally {
       if (mounted) setState(() => _isTechRefreshing = false);
     }
@@ -1851,8 +1902,18 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       const Text('Booking Details', style: CxText.sheetTitle),
-                      if (b.referenceNo != null)
-                        Text(b.referenceNo!, style: CxText.bodySecondary),
+                      if (b.bookingRef != null || b.referenceNo != null)
+                        Text.rich(
+                          TextSpan(children: [
+                            if (b.bookingRef != null)
+                              TextSpan(text: 'Booking No: ${b.bookingRef!}'),
+                            if (b.bookingRef != null && b.referenceNo != null)
+                              const TextSpan(text: '  ·  '),
+                            if (b.referenceNo != null)
+                              TextSpan(text: 'Ref No: ${b.referenceNo!}'),
+                          ]),
+                          style: CxText.bodySecondary,
+                        ),
                     ],
                   ),
                 ),
@@ -2757,6 +2818,16 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
   // Catalog: one page at a time, searched on the server.
   final PackagePager _pager = PackagePager();
 
+  // Category filter chips
+  List<({int id, String name})> _categories = [];
+  int? _selectedCategoryId;
+  bool _showOffersOnly = false;
+
+  // Voice search
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _speechAvailable = false;
+  bool _isListening = false;
+
   // Prescription upload (only shown when a selected test needs it)
   final List<Uint8List> _prescriptions = [];
   bool _isPicking = false;
@@ -2772,6 +2843,64 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
       setState(() => _searchQuery = _searchCtrl.text);
       _pager.setSearch(_searchCtrl.text);
     });
+    _initVoice();
+    _loadCategories();
+  }
+
+  Future<void> _initVoice() async {
+    final available = await _speech.initialize();
+    if (mounted) setState(() => _speechAvailable = available);
+  }
+
+  Future<void> _loadCategories() async {
+    try {
+      final cats = await ApiService.getPackageCategories();
+      if (mounted) setState(() => _categories = cats);
+    } catch (_) {}
+  }
+
+  void _toggleVoiceSearch() async {
+    if (_isListening) {
+      _speech.stop();
+      setState(() => _isListening = false);
+      return;
+    }
+    setState(() => _isListening = true);
+    _speech.listen(
+      onResult: (result) {
+        final words = result.recognizedWords;
+        _searchCtrl.text = words;
+        _searchCtrl.selection = TextSelection.fromPosition(TextPosition(offset: words.length));
+        _pager.setSearch(words);
+      },
+      listenOptions: stt.SpeechListenOptions(
+        listenFor: const Duration(seconds: 10),
+        pauseFor: const Duration(seconds: 3),
+        listenMode: stt.ListenMode.search,
+      ),
+    );
+  }
+
+  void _showTestDetail(TestModel t, bool selected) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => TestDetailSheet(
+        test: t,
+        inCart: selected,
+        onToggleCart: () {
+          setState(() {
+            if (_selectedTests.containsKey(t.id)) {
+              _selectedTests.remove(t.id);
+            } else {
+              _selectedTests[t.id] = t;
+            }
+          });
+          Navigator.pop(context);
+        },
+      ),
+    );
   }
 
   void _onPagerChanged() {
@@ -3243,18 +3372,89 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
             ),
           ),
           const Divider(height: 1),
+          // Search bar + voice
           Padding(
             padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, 6),
-            child: TextField(
-              controller: _searchCtrl,
-              textInputAction: TextInputAction.search,
-              style: CxText.body,
-              decoration: const InputDecoration(
-                hintText: 'Search tests...',
-                prefixIcon: Icon(Icons.search_rounded, size: 20, color: CxColors.textHint),
+            child: Container(
+              height: 44,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: CxRadius.mdAll,
+                border: Border.all(color: CxColors.border),
+              ),
+              child: TextField(
+                controller: _searchCtrl,
+                textInputAction: TextInputAction.search,
+                style: CxText.body,
+                decoration: InputDecoration(
+                  hintText: _isListening ? 'Listening…' : 'Search tests & packages…',
+                  hintStyle: TextStyle(
+                    fontSize: 14,
+                    color: _isListening ? CxColors.brand : CxColors.textHint,
+                    fontStyle: _isListening ? FontStyle.italic : FontStyle.normal,
+                  ),
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20, color: CxColors.textHint),
+                  suffixIcon: _speechAvailable
+                      ? IconButton(
+                          icon: Icon(
+                            _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                            size: 20,
+                            color: _isListening ? CxColors.brand : CxColors.textHint,
+                          ),
+                          tooltip: _isListening ? 'Stop listening' : 'Search by voice',
+                          onPressed: _toggleVoiceSearch,
+                        )
+                      : null,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                ),
               ),
             ),
           ),
+          // Category filter chips
+          if (_categories.isNotEmpty)
+            SizedBox(
+              height: 32,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+                children: [
+                  _EditCategoryChip(
+                    label: '🏷 Offers',
+                    selected: _showOffersOnly,
+                    onTap: () {
+                      setState(() => _showOffersOnly = !_showOffersOnly);
+                      _pager.setOffers(_showOffersOnly);
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  _EditCategoryChip(
+                    label: 'All',
+                    selected: _selectedCategoryId == null && !_showOffersOnly,
+                    onTap: () {
+                      setState(() { _selectedCategoryId = null; _showOffersOnly = false; });
+                      _pager.setOffers(false);
+                      _pager.setCategory(null);
+                    },
+                  ),
+                  ..._categories.map((cat) => Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: _EditCategoryChip(
+                      label: cat.name,
+                      selected: _selectedCategoryId == cat.id,
+                      onTap: () {
+                        setState(() { _selectedCategoryId = cat.id; _showOffersOnly = false; });
+                        _pager.setOffers(false);
+                        _pager.setCategory(cat.id);
+                      },
+                    ),
+                  )),
+                ],
+              ),
+            ),
+          const SizedBox(height: 4),
           Expanded(
             child: _loading
                 ? const CxLoading(label: 'Loading tests…')
@@ -3289,15 +3489,17 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
                           }
                           final t = _filtered[i];
                           final selected = _selectedTests.containsKey(t.id);
+                          final isHome = widget.booking.mode == 'Home Collection';
+                          final disabled = isHome ? !t.availableForHome : !t.availableForLab;
                           return Padding(
                             padding: const EdgeInsets.only(bottom: CxSpace.sm),
                             child: Semantics(
                             button: true,
                             selected: selected,
                             child: Material(
-                              color: selected
-                                  ? CxColors.brandSurface
-                                  : Colors.white,
+                              color: disabled
+                                  ? const Color(0xFFF5F5F5)
+                                  : selected ? CxColors.brandSurface : Colors.white,
                               shape: RoundedRectangleBorder(
                                 borderRadius: CxRadius.lgAll,
                                 side: BorderSide(
@@ -3307,7 +3509,7 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
                               ),
                               clipBehavior: Clip.antiAlias,
                               child: InkWell(
-                            onTap: () => setState(() {
+                            onTap: disabled ? null : () => setState(() {
                               if (selected) {
                                 _selectedTests.remove(t.id);
                               } else {
@@ -3318,34 +3520,62 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
                             child: Padding(
                               padding: const EdgeInsets.all(CxSpace.md),
                               child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
                                   Icon(
-                                    t.type == 'package'
-                                        ? Icons.inventory_2_outlined
-                                        : Icons.science_outlined,
-                                    size: 18,
-                                    color: selected ? AppColors.brandGreen : AppColors.textHint,
+                                    selected ? Icons.check_circle_rounded : Icons.circle_outlined,
+                                    size: 22,
+                                    color: disabled
+                                        ? CxColors.textHint.withValues(alpha: 0.4)
+                                        : selected ? AppColors.brandGreen : CxColors.textHint,
                                   ),
-                                  const SizedBox(width: 12),
+                                  const SizedBox(width: 10),
                                   Expanded(
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Text(t.name, style: CxText.cardTitle),
-                                        if (t.category.isNotEmpty)
-                                          Text(t.category, style: CxText.caption),
+                                        Text.rich(TextSpan(children: [
+                                          TextSpan(text: t.name, style: CxText.cardTitle),
+                                          if (t.testCode != null) ...[
+                                            const TextSpan(text: ' '),
+                                            TextSpan(
+                                              text: '(${t.testCode})',
+                                              style: const TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w400,
+                                                color: CxColors.textSecondary,
+                                              ),
+                                            ),
+                                          ],
+                                        ])),
+                                        const SizedBox(height: 2),
+                                        Row(children: [
+                                          if (t.paramCount != null && t.paramCount! > 0) ...[
+                                            Text('${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
+                                                style: CxText.caption),
+                                            if (t.reportStatus.isNotEmpty)
+                                              const Text(' · ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                                          ],
+                                          if (t.reportStatus.isNotEmpty)
+                                            Text('Report within ${t.reportStatus}', style: CxText.caption),
+                                        ]),
+                                        if (disabled)
+                                          Text(
+                                            !t.availableForHome ? 'Lab visit only' : 'Home collection only',
+                                            style: const TextStyle(fontSize: 11, color: CxColors.textHint, fontWeight: FontWeight.w500),
+                                          ),
                                       ],
                                     ),
                                   ),
                                   Text('₹${t.finalPrice.toInt()}',
                                       style: CxText.price.copyWith(fontSize: 15)),
-                                  const SizedBox(width: 10),
-                                  Icon(
-                                    selected
-                                        ? Icons.check_circle_rounded
-                                        : Icons.circle_outlined,
-                                    size: 22,
-                                    color: selected ? AppColors.brandGreen : CxColors.textHint,
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () => _showTestDetail(t, selected),
+                                    child: const Padding(
+                                      padding: EdgeInsets.fromLTRB(8, 0, 0, 0),
+                                      child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
+                                    ),
                                   ),
                                 ],
                               ),
@@ -3394,6 +3624,35 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
 }
 
 // ─── Prescription source picker tile ─────────────────────────────────────────
+
+class _EditCategoryChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _EditCategoryChip({required this.label, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.brandGreen : Colors.white,
+            borderRadius: CxRadius.pill,
+            border: Border.all(color: selected ? AppColors.brandGreen : CxColors.border),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected ? Colors.white : CxColors.textSecondary,
+            ),
+          ),
+        ),
+      );
+}
 
 class _EditPresSourceTile extends StatelessWidget {
   final IconData icon;

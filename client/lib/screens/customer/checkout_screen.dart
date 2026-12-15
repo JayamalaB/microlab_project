@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'package:speech_to_text/speech_to_text.dart' as stt;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
@@ -192,6 +193,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
   // ── Accordion section (0=Summary,1=Schedule,2=Collection,3=Details,4=Family,5=Prescription,6=Payment) ──
   int _expandedSection = 1;
+  bool _detailsExpanded = false;
   late List<TestModel> _cart;
 
   // ── Family members (Home Collection only) ─────────────────
@@ -270,7 +272,9 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
   bool get _step1Complete => !(_primaryNeedsPrescription && _prescriptions.isEmpty);
 
-  bool get _canProceed => _step0Complete && _step1Complete;
+  bool get _canProceed => _cart.isNotEmpty &&
+      _familyMembers.every((m) => m.tests.isNotEmpty) &&
+      _step0Complete && _step1Complete;
 
   // ── Date picker (future only) ─────────────────────────────
   @override
@@ -750,7 +754,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final members = <Map<String, dynamic>>[
       {
         'patientId':    widget.patientId,
-        'items':        widget.cart.map((t) => {
+        'items':        _cart.map((t) => {
           'packageId':   int.tryParse(t.id) ?? 0,
           'packageType': t.type,
           'finalPrice':  t.finalPrice,
@@ -881,7 +885,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final booking = BookingModel(
       id:            primaryRef,
       member:        widget.member,
-      tests:         widget.cart,
+      tests:         _cart,
       mode:          widget.mode,
       address:       _address,
       pincode:       _pincode,
@@ -919,9 +923,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   // ── Open Razorpay checkout (or confirm directly for Pay Later) ──────────
   Future<void> _proceedToPayment() async {
     if (_cart.isEmpty) {
-      AppMessages.error(context, 'Please choose at least one test.');
-      setState(() => _expandedSection = 0);
+      AppMessages.error(context, 'Please add at least one test for ${widget.member.name}.');
       return;
+    }
+    for (final m in _familyMembers) {
+      if (m.tests.isEmpty) {
+        AppMessages.error(context, 'Please add at least one test for ${m.patient.name}.');
+        return;
+      }
     }
     if (!_canProceed) return;
 
@@ -1133,7 +1142,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final booking = BookingModel(
       id: bookingRef,
       member: widget.member,
-      tests: widget.cart,
+      tests: _cart,
       mode: widget.mode,
       address: _address,
       pincode: _pincode,
@@ -1302,57 +1311,172 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
   // ── Section bodies ────────────────────────────────────────
 
   Widget _buildOrderSummaryBody() {
-    if (_cart.isEmpty) {
+    if (_cart.isEmpty && _familyMembers.isEmpty) {
       return const CxBanner(
         tone: CxTone.warning,
         icon: Icons.warning_amber_rounded,
-        message: 'Your cart is empty. Please go back and add tests.',
+        message: 'Your cart is empty. Use + above to add tests.',
       );
     }
     return Column(
-      children: _cart.asMap().entries.map((entry) {
-        final i = entry.key;
-        final t = entry.value;
-        return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(children: [
-            if (t.type == 'package') ...[
-              const Icon(Icons.inventory_2_outlined, size: 18, color: CxColors.brand),
-              const SizedBox(width: 8),
-            ],
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600)),
-                  if (t.docRequired)
-                    const Text('⚠ Prescription required',
-                        style: TextStyle(fontSize: 12, color: CxColors.warning,
-                            fontWeight: FontWeight.w600)),
-                ],
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // Primary patient
+        _buildPatientLabel(widget.member.name, _testsTotal),
+        ..._cart.asMap().entries.map((entry) {
+          final i = entry.key;
+          final t = entry.value;
+          return _buildSummaryTestRow(
+            t,
+            onDelete: () {
+              if (_cart.length == 1) {
+                AppMessages.error(context, 'At least one test is required.');
+                return;
+              }
+              setState(() => _cart.removeAt(i));
+            },
+          );
+        }),
+        _buildTotalRow(_testsTotal),
+        // Family members
+        ..._familyMembers.asMap().entries.map((me) {
+          final mi = me.key;
+          final m  = me.value;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Divider(height: 20),
+              _buildPatientLabel(m.patient.name, m.testsTotal,
+                onAdd: () => _showAddTestSheetForMember(mi),
               ),
+              ...m.tests.asMap().entries.map((te) {
+                final ti = te.key;
+                final t  = te.value;
+                return _buildSummaryTestRow(
+                  t,
+                  onDelete: () {
+                    if (m.tests.length == 1) {
+                      AppMessages.error(context, 'At least one test is required for ${m.patient.name}.');
+                      return;
+                    }
+                    setState(() => _familyMembers[mi].tests.removeAt(ti));
+                  },
+                );
+              }),
+              _buildTotalRow(m.testsTotal),
+            ],
+          );
+        }),
+      ],
+    );
+  }
+
+  Widget _buildPatientLabel(String name, double total, {VoidCallback? onAdd}) => Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Row(children: [
+          Expanded(
+            child: Text(name.toUpperCase(),
+                style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700,
+                    color: AppColors.brandGreen, letterSpacing: 0.4)),
+          ),
+          Text('₹${total.toInt()}',
+              style: CxText.caption.copyWith(fontWeight: FontWeight.w700, color: CxColors.textSecondary)),
+          if (onAdd != null)
+            IconButton(
+              icon: const Icon(Icons.add_circle_outline_rounded, size: 18, color: AppColors.brandGreen),
+              tooltip: 'Add test',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+              onPressed: onAdd,
             ),
-            const SizedBox(width: 8),
-            Text('₹${t.finalPrice.toInt()}',
-                style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
-            const SizedBox(width: 4),
+        ]),
+      );
+
+  Widget _buildTotalRow(double total) => Container(
+        margin: const EdgeInsets.only(top: 8),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        decoration: BoxDecoration(
+          color: AppColors.brandGreenSurface,
+          borderRadius: CxRadius.mdAll,
+        ),
+        child: Row(children: [
+          const Expanded(
+            child: Text('Total Amount',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: AppColors.brandGreen)),
+          ),
+          Text('₹${total.toInt()}',
+              style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: AppColors.brandGreen)),
+        ]),
+      );
+
+  Widget _buildSummaryTestRow(TestModel t, {required VoidCallback? onDelete}) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 3),
+        child: Row(children: [
+          if (t.type == 'package') ...[
+            const Icon(Icons.inventory_2_outlined, size: 16, color: CxColors.brand),
+            const SizedBox(width: 6),
+          ],
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600)),
+              if (t.docRequired)
+                const Text('⚠ Prescription required',
+                    style: TextStyle(fontSize: 12, color: CxColors.warning, fontWeight: FontWeight.w600)),
+            ]),
+          ),
+          const SizedBox(width: 8),
+          Text('₹${t.finalPrice.toInt()}', style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
+          if (onDelete != null)
             IconButton(
               icon: const Icon(Icons.delete_outline_rounded, size: 20, color: CxColors.error),
               tooltip: 'Remove',
               padding: EdgeInsets.zero,
               constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-              onPressed: () {
-                if (_cart.length == 1) {
-                  AppMessages.error(context, 'Please choose at least one test.');
-                  return;
-                }
-                setState(() => _cart.removeAt(i));
-              },
-            ),
-          ]),
-        );
-      }).toList(),
+              onPressed: onDelete,
+            )
+          else
+            const SizedBox(width: 32),
+        ]),
+      );
+
+
+  void _showAddTestSheet() async {
+    final added = await showModalBottomSheet<List<TestModel>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _AddTestToCartSheet(
+        existingCartIds: _cart.map((t) => t.id).toSet(),
+        isHomeCollection: widget.mode == 'Home Collection',
+      ),
     );
+    if (added != null && added.isNotEmpty && mounted) {
+      setState(() {
+        for (final t in added) {
+          if (!_cart.any((c) => c.id == t.id)) _cart.add(t);
+        }
+      });
+    }
+  }
+
+  void _showAddTestSheetForMember(int memberIndex) async {
+    final m = _familyMembers[memberIndex];
+    final added = await showModalBottomSheet<List<TestModel>>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => _AddTestToCartSheet(
+        existingCartIds: m.tests.map((t) => t.id).toSet(),
+        isHomeCollection: widget.mode == 'Home Collection',
+      ),
+    );
+    if (added != null && added.isNotEmpty && mounted) {
+      setState(() {
+        for (final t in added) {
+          if (!m.tests.any((c) => c.id == t.id)) m.tests.add(t);
+        }
+      });
+    }
   }
 
   Widget _buildCollectionBody() {
@@ -1378,88 +1502,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               tone: CxTone.warning,
               icon: Icons.location_off_outlined,
               message: 'Location not pinned on map — phlebotomist tracking will use address only.',
-            ),
-          ],
-          // Preferred technician picker — shown after a slot is selected
-          if (_selectedSlot != null && _preferredTechnicians.isNotEmpty) ...[
-            const SizedBox(height: CxSpace.md),
-            Row(children: [
-              const Text('Preferred Technician', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                decoration: BoxDecoration(
-                  color: CxColors.page,
-                  borderRadius: CxRadius.pill,
-                  border: Border.all(color: CxColors.border),
-                ),
-                child: const Text('Optional', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
-              ),
-            ]),
-            const SizedBox(height: 4),
-            const Text('Choose a technician or let us assign one for you.',
-                style: TextStyle(fontSize: 12, color: CxColors.textSecondary)),
-            const SizedBox(height: 10),
-            SizedBox(
-              height: 100,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: _preferredTechnicians.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 10),
-                itemBuilder: (_, i) {
-                  final tech = _preferredTechnicians[i];
-                  final techId = tech['technician_id'] as int?;
-                  final name   = (tech['name'] as String? ?? 'Technician').split(' ').first;
-                  final photo  = tech['photo'] as String?;
-                  final selected = _chosenPreferredTechnicianId == techId;
-                  return GestureDetector(
-                    onTap: () => setState(() => _chosenPreferredTechnicianId = techId),
-                    child: Container(
-                      width: 80,
-                      decoration: BoxDecoration(
-                        color: selected ? AppColors.brandGreenSurface : CxColors.page,
-                        borderRadius: CxRadius.mdAll,
-                        border: Border.all(
-                          color: selected ? AppColors.brandGreen : CxColors.border,
-                          width: selected ? 2 : 1,
-                        ),
-                      ),
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          CircleAvatar(
-                            radius: 22,
-                            backgroundColor: AppColors.brandGreenSurface,
-                            backgroundImage: photo != null && photo.isNotEmpty
-                                ? NetworkImage(photo)
-                                : null,
-                            child: photo == null || photo.isEmpty
-                                ? Text(name[0].toUpperCase(),
-                                    style: const TextStyle(
-                                        color: AppColors.brandGreen,
-                                        fontWeight: FontWeight.w700,
-                                        fontSize: 16))
-                                : null,
-                          ),
-                          const SizedBox(height: 6),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 4),
-                            child: Text(name,
-                                textAlign: TextAlign.center,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  fontWeight: FontWeight.w600,
-                                  color: selected ? AppColors.brandGreen : CxColors.textPrimary,
-                                )),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
-              ),
             ),
           ],
         ],
@@ -1875,7 +1917,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     final collectionCollapsed = _address != null && _address!.isNotEmpty
         ? _address!
         : (widget.branch?.name ?? 'Lab appointment');
-    final detailsCollapsed = _isDoctor ? 'Doctor referral' : 'Self referral';
     final familyCollapsed = _familyMembers.isEmpty
         ? 'No members added'
         : '${_familyMembers.length} member${_familyMembers.length == 1 ? '' : 's'} added';
@@ -1905,17 +1946,99 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.sm, CxSpace.gutter, 140),
           children: [
-            // 0 — Order Summary (patient name badge + delete icon per test)
-            _buildSection(
-              index: 0,
-              icon: Icons.receipt_long_outlined,
-              title: 'Order Summary',
-              patientBadge: widget.member.name,
-              isComplete: _cart.isNotEmpty,
-              collapsedSummary: _cart.isEmpty
-                  ? 'No tests selected'
-                  : '${_cart.length} test${_cart.length == 1 ? '' : 's'} · ₹${_testsTotal.toInt()}',
-              body: _buildOrderSummaryBody(),
+            // 0 — Order Summary (always expanded, no accordion)
+            Material(
+              color: Colors.white,
+              shape: const RoundedRectangleBorder(
+                borderRadius: CxRadius.lgAll,
+                side: BorderSide(color: CxColors.border),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.all(CxSpace.md),
+                    child: Row(children: [
+                      Container(
+                        width: 34, height: 34,
+                        decoration: BoxDecoration(
+                          color: _cart.isNotEmpty ? AppColors.brandGreenSurface : CxColors.page,
+                          borderRadius: CxRadius.mdAll,
+                        ),
+                        child: Icon(Icons.receipt_long_outlined, size: 18,
+                            color: _cart.isNotEmpty ? AppColors.brandGreen : CxColors.textHint),
+                      ),
+                      const SizedBox(width: CxSpace.md),
+                      const Expanded(
+                        child: Text('Order Summary', style: CxText.cardTitle,
+                            maxLines: 1, overflow: TextOverflow.ellipsis),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: AppColors.brandGreenSurface,
+                          borderRadius: CxRadius.pill,
+                        ),
+                        child: Text(widget.member.name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600,
+                                color: AppColors.brandGreen)),
+                      ),
+                      IconButton(
+                        icon: const Icon(Icons.add_circle_outline_rounded, size: 22, color: AppColors.brandGreen),
+                        tooltip: 'Add test',
+                        padding: EdgeInsets.zero,
+                        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                        onPressed: _showAddTestSheet,
+                      ),
+                    ]),
+                  ),
+                  const Divider(height: 1),
+                  Padding(
+                    padding: const EdgeInsets.all(CxSpace.md),
+                    child: _buildOrderSummaryBody(),
+                  ),
+                  const Divider(height: 1),
+                  InkWell(
+                    onTap: () => setState(() => _detailsExpanded = !_detailsExpanded),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: CxSpace.md, vertical: 12),
+                      child: Row(children: [
+                        const Icon(Icons.edit_note_outlined, size: 18, color: CxColors.textSecondary),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            _detailsExpanded
+                                ? 'Additional Details'
+                                : (_isDoctor ? 'Doctor referral' : 'Self referral'),
+                            style: CxText.body.copyWith(
+                              fontWeight: FontWeight.w600,
+                              color: _detailsExpanded ? CxColors.textPrimary : CxColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                        Icon(
+                          _detailsExpanded
+                              ? Icons.keyboard_arrow_up_rounded
+                              : Icons.keyboard_arrow_down_rounded,
+                          size: 20,
+                          color: CxColors.textSecondary,
+                        ),
+                      ]),
+                    ),
+                  ),
+                  if (_detailsExpanded) ...[
+                    const Divider(height: 1),
+                    Padding(
+                      padding: const EdgeInsets.all(CxSpace.md),
+                      child: _buildDetailsBody(),
+                    ),
+                  ],
+                ],
+              ),
             ),
             const SizedBox(height: CxSpace.sm),
 
@@ -1963,18 +2086,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
             ),
             const SizedBox(height: CxSpace.sm),
 
-            // 3 — Additional Details
-            _buildSection(
-              index: 3,
-              icon: Icons.edit_note_outlined,
-              title: 'Additional Details',
-              isComplete: true,
-              collapsedSummary: detailsCollapsed,
-              body: _buildDetailsBody(),
-            ),
-            const SizedBox(height: CxSpace.sm),
-
-            // 4 — Family Members (home collection only)
+            // 3 — Family Members (home collection only)
             if (isHome) ...[
               _buildSection(
                 index: 4,
@@ -2010,6 +2122,65 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               collapsedSummary: paymentCollapsed,
               body: _buildPaymentBody(),
             ),
+
+            // Preferred technician picker — below payment, home collection only
+            if (widget.mode == 'Home Collection' &&
+                _selectedSlot != null &&
+                _preferredTechnicians.isNotEmpty) ...[
+              const SizedBox(height: CxSpace.sm),
+              _buildSection(
+                index: 7,
+                icon: Icons.person_pin_circle_outlined,
+                title: 'Preferred Technician',
+                isComplete: false,
+                collapsedSummary: _chosenPreferredTechnicianId != null
+                    ? (_preferredTechnicians
+                            .firstWhere(
+                              (t) => t['technician_id'] == _chosenPreferredTechnicianId,
+                              orElse: () => {},
+                            )['name'] as String? ?? '')
+                        .split(' ')
+                        .first
+                    : 'No preference',
+                body: DropdownButtonFormField<int?>(
+                  initialValue: _chosenPreferredTechnicianId,
+                  decoration: InputDecoration(
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    border: OutlineInputBorder(
+                      borderRadius: CxRadius.mdAll,
+                      borderSide: const BorderSide(color: CxColors.border),
+                    ),
+                    enabledBorder: OutlineInputBorder(
+                      borderRadius: CxRadius.mdAll,
+                      borderSide: const BorderSide(color: CxColors.border),
+                    ),
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: CxRadius.mdAll,
+                      borderSide: const BorderSide(color: AppColors.brandGreen, width: 1.5),
+                    ),
+                  ),
+                  hint: const Text('No preference (auto-assign)',
+                      style: TextStyle(fontSize: 13, color: CxColors.textSecondary)),
+                  items: [
+                    const DropdownMenuItem<int?>(
+                      value: null,
+                      child: Text('No preference (auto-assign)',
+                          style: TextStyle(fontSize: 13, color: CxColors.textSecondary)),
+                    ),
+                    ..._preferredTechnicians.map((tech) {
+                      final techId = tech['technician_id'] as int?;
+                      final name   = tech['name'] as String? ?? 'Technician';
+                      return DropdownMenuItem<int?>(
+                        value: techId,
+                        child: Text(name,
+                            style: const TextStyle(fontSize: 13, color: CxColors.textPrimary)),
+                      );
+                    }),
+                  ],
+                  onChanged: (val) => setState(() => _chosenPreferredTechnicianId = val),
+                ),
+              ),
+            ],
           ],
         ),
         ),
@@ -2073,34 +2244,60 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
                   ],
                 ),
               ),
-            SizedBox(
-              height: 52,
-              width: double.infinity,
-              child: FilledButton(
-                onPressed: _canProceed && !_isProcessing ? _proceedToPayment : null,
-                style: FilledButton.styleFrom(
-                  backgroundColor: CxColors.brand,
-                  foregroundColor: Colors.white,
-                  disabledBackgroundColor: _isProcessing ? CxColors.brand : CxColors.border,
-                  disabledForegroundColor: _isProcessing ? Colors.white : CxColors.textHint,
-                  shape: const RoundedRectangleBorder(borderRadius: CxRadius.mdAll),
-                  textStyle: CxText.button,
-                ),
-                child: _isProcessing
-                    ? const SizedBox(width: 20, height: 20,
-                        child: CircularProgressIndicator(strokeWidth: 2,
-                            valueColor: AlwaysStoppedAnimation<Color>(Colors.white)))
-                    : Text(
-                        _paymentType == 'pay_later'
-                            ? 'Confirm Booking · Pay Later'
-                            : _paymentType == 'cash'
-                                ? 'Confirm Booking · Pay Cash'
-                                : 'Pay ₹${_payableNow.toInt()} via Razorpay',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
+            Row(children: [
+              // Amount to Pay
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Text('Amount to Pay',
+                      style: TextStyle(fontSize: 13, color: CxColors.textPrimary,
+                          fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 2),
+                  Text('₹${_grandTotal.toInt()}',
+                      style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w800,
+                          color: AppColors.brandGreen)),
+                ],
               ),
-            ),
+              const SizedBox(width: 16),
+              // Pay button
+              Expanded(
+                child: SizedBox(
+                  height: 52,
+                  child: FilledButton(
+                    onPressed: _canProceed && !_isProcessing ? _proceedToPayment : null,
+                    style: FilledButton.styleFrom(
+                      backgroundColor: CxColors.brand,
+                      foregroundColor: Colors.white,
+                      disabledBackgroundColor: _isProcessing ? CxColors.brand : CxColors.border,
+                      disabledForegroundColor: _isProcessing ? Colors.white : CxColors.textHint,
+                      shape: const RoundedRectangleBorder(borderRadius: CxRadius.mdAll),
+                      textStyle: CxText.button,
+                    ),
+                    child: _isProcessing
+                        ? const SizedBox(width: 20, height: 20,
+                            child: CircularProgressIndicator(strokeWidth: 2,
+                                valueColor: AlwaysStoppedAnimation<Color>(Colors.white)))
+                        : Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Text(
+                                _paymentType == 'pay_later'
+                                    ? 'Confirm · Pay Later'
+                                    : _paymentType == 'cash'
+                                        ? 'Confirm · Pay Cash'
+                                        : 'Proceed to Pay',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(width: 6),
+                              const Icon(Icons.arrow_forward_rounded, size: 18),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+            ]),
           ],
           ),
           ),
@@ -3227,6 +3424,339 @@ class _FamilyMemberTile extends StatelessWidget {
       );
 }
 
+// ─── Add test to cart bottom sheet ────────────────────────────────────────────
+
+class _AddTestToCartSheet extends StatefulWidget {
+  final Set<String> existingCartIds;
+  final bool isHomeCollection;
+
+  const _AddTestToCartSheet({
+    required this.existingCartIds,
+    this.isHomeCollection = true,
+  });
+
+  @override
+  State<_AddTestToCartSheet> createState() => _AddTestToCartSheetState();
+}
+
+class _AddTestToCartSheetState extends State<_AddTestToCartSheet> {
+  final Map<String, TestModel> _selectedTests = {};
+  final PackagePager _pager = PackagePager();
+  final TextEditingController _searchCtrl = TextEditingController();
+  List<({int id, String name})> _categories = [];
+  int? _selectedCategoryId;
+  bool _showOffersOnly = false;
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _speechAvailable = false;
+  bool _isListening = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _pager.addListener(_onPagerChanged);
+    _pager.refresh();
+    _searchCtrl.addListener(() => _pager.setSearch(_searchCtrl.text));
+    _initVoice();
+    _loadCategories();
+  }
+
+  Future<void> _initVoice() async {
+    final ok = await _speech.initialize();
+    if (mounted) setState(() => _speechAvailable = ok);
+  }
+
+  Future<void> _loadCategories() async {
+    try {
+      final cats = await ApiService.getPackageCategories();
+      if (mounted) setState(() => _categories = cats);
+    } catch (_) {}
+  }
+
+  void _toggleVoice() {
+    if (_isListening) {
+      _speech.stop();
+      setState(() => _isListening = false);
+      return;
+    }
+    setState(() => _isListening = true);
+    _speech.listen(
+      onResult: (r) {
+        final w = r.recognizedWords;
+        _searchCtrl.text = w;
+        _searchCtrl.selection = TextSelection.fromPosition(TextPosition(offset: w.length));
+        _pager.setSearch(w);
+      },
+      listenOptions: stt.SpeechListenOptions(
+        listenFor: const Duration(seconds: 10),
+        pauseFor: const Duration(seconds: 3),
+        listenMode: stt.ListenMode.search,
+      ),
+    );
+  }
+
+  void _onPagerChanged() { if (mounted) setState(() {}); }
+
+  @override
+  void dispose() {
+    _pager.removeListener(_onPagerChanged);
+    _pager.dispose();
+    _searchCtrl.dispose();
+    super.dispose();
+  }
+
+  void _showDetail(TestModel t) {
+    final checked = _selectedTests.containsKey(t.id);
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => TestDetailSheet(
+        test: t,
+        inCart: checked,
+        onToggleCart: () => setState(() {
+          if (_selectedTests.containsKey(t.id)) {
+            _selectedTests.remove(t.id);
+          } else {
+            _selectedTests[t.id] = t;
+          }
+        }),
+      ),
+    );
+  }
+
+  Widget _buildTile(TestModel t) {
+    final checked = _selectedTests.containsKey(t.id);
+    final alreadyIn = widget.existingCartIds.contains(t.id);
+    final disabled = widget.isHomeCollection ? !t.availableForHome : !t.availableForLab;
+    return Semantics(
+      button: !disabled,
+      selected: checked,
+      child: Opacity(
+        opacity: disabled ? 0.45 : 1.0,
+        child: Material(
+          color: (checked || alreadyIn) ? CxColors.brandSurface : Colors.white,
+          child: InkWell(
+            onTap: (disabled || alreadyIn) ? null : () => setState(() {
+              if (checked) _selectedTests.remove(t.id); else _selectedTests[t.id] = t;
+            }),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 44),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(0, 4, 4, 4),
+                child: Row(children: [
+                  Icon(
+                    (checked || alreadyIn) ? Icons.check_circle_rounded : Icons.circle_outlined,
+                    size: 22,
+                    color: (checked || alreadyIn) ? AppColors.brandGreen : CxColors.textHint,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                      Text.rich(TextSpan(children: [
+                        TextSpan(text: t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600, height: 1.3)),
+                        if (t.testCode != null) ...[
+                          const TextSpan(text: ' '),
+                          TextSpan(
+                            text: '(${t.testCode})',
+                            style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: CxColors.textSecondary),
+                          ),
+                        ],
+                      ])),
+                      Row(children: [
+                        if (t.paramCount != null && t.paramCount! > 0) ...[
+                          Flexible(child: Text('${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}', style: CxText.caption, overflow: TextOverflow.ellipsis)),
+                          if (t.reportStatus.isNotEmpty)
+                            const Text(' · ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                        ],
+                        if (t.reportStatus.isNotEmpty)
+                          Flexible(child: Text('Report within ${t.reportStatus}', style: CxText.caption, overflow: TextOverflow.ellipsis)),
+                      ]),
+                      if (t.type == 'package')
+                        const Text('Package', style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
+                      if (alreadyIn)
+                        const Text('Already in cart', style: TextStyle(fontSize: 11, color: CxColors.textHint, fontWeight: FontWeight.w500)),
+                      if (disabled)
+                        Text(
+                          !t.availableForHome ? 'Lab visit only' : 'Home collection only',
+                          style: const TextStyle(fontSize: 11, color: CxColors.textHint, fontWeight: FontWeight.w500),
+                        ),
+                    ]),
+                  ),
+                  const SizedBox(width: 8),
+                  Text('₹${t.finalPrice.toInt()}', style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
+                  GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => _showDetail(t),
+                    child: const Padding(
+                      padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
+                      child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
+                    ),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tests = _pager.items;
+    final isLoading = _pager.loading && tests.isEmpty;
+    final canLoadMore = _pager.hasMore && !_pager.loading;
+
+    Widget list = isLoading
+        ? const Center(child: CircularProgressIndicator())
+        : tests.isEmpty
+            ? const Center(child: Text('No tests found', style: TextStyle(color: CxColors.textSecondary)))
+            : ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter, vertical: 4),
+                itemCount: tests.length + (canLoadMore ? 1 : 0),
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (_, i) {
+                  if (i == tests.length) {
+                    return TextButton(
+                      onPressed: () => _pager.loadMore(),
+                      child: const Text('Load more'),
+                    );
+                  }
+                  return _buildTile(tests[i]);
+                },
+              );
+
+    final newCount = _selectedTests.length;
+    final newTotal = _selectedTests.values.fold(0.0, (s, t) => s + t.finalPrice);
+
+    return DraggableScrollableSheet(
+      initialChildSize: 0.9,
+      minChildSize: 0.5,
+      maxChildSize: 0.95,
+      builder: (_, scroll) => Container(
+        decoration: const BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+        ),
+        child: Column(children: [
+          // Handle
+          Container(
+            margin: const EdgeInsets.only(top: 10, bottom: 6),
+            width: 40, height: 4,
+            decoration: BoxDecoration(color: CxColors.border, borderRadius: BorderRadius.circular(2)),
+          ),
+          // Header
+          Padding(
+            padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 4, CxSpace.gutter, 10),
+            child: Row(children: [
+              const Expanded(child: Text('Add Test', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+              if (newCount > 0)
+                FilledButton(
+                  onPressed: () => Navigator.pop(context, _selectedTests.values.toList()),
+                  style: FilledButton.styleFrom(
+                    backgroundColor: AppColors.brandGreen,
+                    padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+                    textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
+                  child: Text('Add $newCount  ·  ₹${newTotal.toInt()}'),
+                )
+              else
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+            ]),
+          ),
+          // Search bar
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+            child: Container(
+              height: 42,
+              decoration: BoxDecoration(
+                color: const Color(0xFFF5F5F5),
+                borderRadius: CxRadius.mdAll,
+              ),
+              child: TextField(
+                controller: _searchCtrl,
+                textInputAction: TextInputAction.search,
+                style: CxText.body,
+                decoration: InputDecoration(
+                  hintText: _isListening ? 'Listening…' : 'Search tests & packages…',
+                  hintStyle: TextStyle(
+                    fontSize: 14,
+                    color: _isListening ? CxColors.brand : CxColors.textHint,
+                    fontStyle: _isListening ? FontStyle.italic : FontStyle.normal,
+                  ),
+                  prefixIcon: const Icon(Icons.search_rounded, size: 20, color: CxColors.textHint),
+                  suffixIcon: _speechAvailable
+                      ? IconButton(
+                          icon: Icon(
+                            _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                            size: 20,
+                            color: _isListening ? CxColors.brand : CxColors.textHint,
+                          ),
+                          tooltip: _isListening ? 'Stop listening' : 'Search by voice',
+                          onPressed: _toggleVoice,
+                        )
+                      : null,
+                  border: InputBorder.none,
+                  enabledBorder: InputBorder.none,
+                  focusedBorder: InputBorder.none,
+                  contentPadding: const EdgeInsets.symmetric(vertical: 11),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          // Category chips
+          if (_categories.isNotEmpty)
+            SizedBox(
+              height: 32,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+                children: [
+                  _CxCategoryChip(
+                    label: '🏷 Offers',
+                    selected: _showOffersOnly,
+                    onTap: () {
+                      setState(() => _showOffersOnly = !_showOffersOnly);
+                      _pager.setOffers(_showOffersOnly);
+                    },
+                  ),
+                  const SizedBox(width: 6),
+                  _CxCategoryChip(
+                    label: 'All',
+                    selected: _selectedCategoryId == null && !_showOffersOnly,
+                    onTap: () {
+                      setState(() { _selectedCategoryId = null; _showOffersOnly = false; });
+                      _pager.setOffers(false);
+                      _pager.setCategory(null);
+                    },
+                  ),
+                  ..._categories.map((cat) => Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: _CxCategoryChip(
+                      label: cat.name,
+                      selected: _selectedCategoryId == cat.id,
+                      onTap: () {
+                        setState(() { _selectedCategoryId = cat.id; _showOffersOnly = false; });
+                        _pager.setOffers(false);
+                        _pager.setCategory(cat.id);
+                      },
+                    ),
+                  )),
+                ],
+              ),
+            ),
+          const SizedBox(height: 4),
+          Expanded(child: list),
+        ]),
+      ),
+    );
+  }
+}
+
 // ─── Add family member bottom sheet ───────────────────────────────────────────
 
 class _AddMemberSheet extends StatefulWidget {
@@ -3277,6 +3807,16 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
   final PackagePager _pager = PackagePager();
   final TextEditingController _testSearchCtrl = TextEditingController();
 
+  // Category filter chips
+  List<({int id, String name})> _categories = [];
+  int? _selectedCategoryId;
+  bool _showOffersOnly = false;
+
+  // Voice search
+  final stt.SpeechToText _speech = stt.SpeechToText();
+  bool _speechAvailable = false;
+  bool _isListening = false;
+
   final List<Uint8List> _prescriptionBytes = [];
   bool _isPicking = false;
   final ImagePicker _picker = ImagePicker();
@@ -3288,6 +3828,42 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     _pager.addListener(_onPagerChanged);
     _pager.refresh();
     _testSearchCtrl.addListener(() => _pager.setSearch(_testSearchCtrl.text));
+    _initVoice();
+    _loadCategories();
+  }
+
+  Future<void> _initVoice() async {
+    final available = await _speech.initialize();
+    if (mounted) setState(() => _speechAvailable = available);
+  }
+
+  Future<void> _loadCategories() async {
+    try {
+      final cats = await ApiService.getPackageCategories();
+      if (mounted) setState(() => _categories = cats);
+    } catch (_) {}
+  }
+
+  void _toggleVoiceSearch() {
+    if (_isListening) {
+      _speech.stop();
+      setState(() => _isListening = false);
+      return;
+    }
+    setState(() => _isListening = true);
+    _speech.listen(
+      onResult: (result) {
+        final words = result.recognizedWords;
+        _testSearchCtrl.text = words;
+        _testSearchCtrl.selection = TextSelection.fromPosition(TextPosition(offset: words.length));
+        _pager.setSearch(words);
+      },
+      listenOptions: stt.SpeechListenOptions(
+        listenFor: const Duration(seconds: 10),
+        pauseFor: const Duration(seconds: 3),
+        listenMode: stt.ListenMode.search,
+      ),
+    );
   }
 
   void _onPagerChanged() {
@@ -3833,21 +4409,89 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     }
 
     return Column(children: [
+      // Search bar + voice
       Padding(
-        padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 10, CxSpace.gutter, 2),
-        child: TextField(
-          controller: _testSearchCtrl,
-          textInputAction: TextInputAction.search,
-          style: CxText.body,
-          decoration: const InputDecoration(
-            hintText: 'Search tests & packages…',
-            prefixIcon: Icon(Icons.search_rounded, size: 20, color: CxColors.textHint),
-            prefixIconConstraints: BoxConstraints(minWidth: 40, minHeight: 40),
-            isDense: true,
-            contentPadding: EdgeInsets.symmetric(vertical: 12),
+        padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 10, CxSpace.gutter, 4),
+        child: Container(
+          height: 44,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: CxRadius.mdAll,
+            border: Border.all(color: CxColors.border),
+          ),
+          child: TextField(
+            controller: _testSearchCtrl,
+            textInputAction: TextInputAction.search,
+            style: CxText.body,
+            decoration: InputDecoration(
+              hintText: _isListening ? 'Listening…' : 'Search tests & packages…',
+              hintStyle: TextStyle(
+                fontSize: 14,
+                color: _isListening ? CxColors.brand : CxColors.textHint,
+                fontStyle: _isListening ? FontStyle.italic : FontStyle.normal,
+              ),
+              prefixIcon: const Icon(Icons.search_rounded, size: 20, color: CxColors.textHint),
+              suffixIcon: _speechAvailable
+                  ? IconButton(
+                      icon: Icon(
+                        _isListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                        size: 20,
+                        color: _isListening ? CxColors.brand : CxColors.textHint,
+                      ),
+                      tooltip: _isListening ? 'Stop listening' : 'Search by voice',
+                      onPressed: _toggleVoiceSearch,
+                    )
+                  : null,
+              border: InputBorder.none,
+              enabledBorder: InputBorder.none,
+              focusedBorder: InputBorder.none,
+              contentPadding: const EdgeInsets.symmetric(vertical: 11),
+            ),
           ),
         ),
       ),
+      // Category filter chips
+      if (_categories.isNotEmpty)
+        SizedBox(
+          height: 32,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+            children: [
+              _CxCategoryChip(
+                label: '🏷 Offers',
+                selected: _showOffersOnly,
+                onTap: () {
+                  setState(() => _showOffersOnly = !_showOffersOnly);
+                  _pager.setOffers(_showOffersOnly);
+                },
+              ),
+              const SizedBox(width: 6),
+              _CxCategoryChip(
+                label: 'All',
+                selected: _selectedCategoryId == null && !_showOffersOnly,
+                onTap: () {
+                  setState(() { _selectedCategoryId = null; _showOffersOnly = false; });
+                  _pager.setOffers(false);
+                  _pager.setCategory(null);
+                },
+              ),
+              ..._categories.map((cat) => Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: _CxCategoryChip(
+                  label: cat.name,
+                  selected: _selectedCategoryId == cat.id,
+                  onTap: () {
+                    setState(() { _selectedCategoryId = cat.id; _showOffersOnly = false; });
+                    _pager.setOffers(false);
+                    _pager.setCategory(cat.id);
+                  },
+                ),
+              )),
+            ],
+          ),
+        ),
+      const SizedBox(height: 4),
       if (_selectedTests.isNotEmpty)
         Padding(
           padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.sm, CxSpace.gutter, 0),
@@ -3914,19 +4558,34 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
             child: Padding(
               padding: const EdgeInsets.fromLTRB(0, 4, 4, 4),
               child: Row(children: [
-                SizedBox(
-                  width: 40,
-                  child: Checkbox(
-                    value: checked,
-                    onChanged: disabled ? null : (_) => toggle(),
-                    activeColor: AppColors.brandGreen,
-                    visualDensity: VisualDensity.compact,
-                    materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
+                Icon(
+                  checked ? Icons.check_circle_rounded : Icons.circle_outlined,
+                  size: 22,
+                  color: checked ? AppColors.brandGreen : CxColors.textHint,
                 ),
+                const SizedBox(width: 10),
                 Expanded(
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                    Text(t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600, height: 1.3)),
+                    Text.rich(TextSpan(children: [
+                      TextSpan(text: t.name, style: CxText.body.copyWith(fontWeight: FontWeight.w600, height: 1.3)),
+                      if (t.testCode != null) ...[
+                        const TextSpan(text: ' '),
+                        TextSpan(
+                          text: '(${t.testCode})',
+                          style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w400, color: CxColors.textSecondary),
+                        ),
+                      ],
+                    ])),
+                    Row(children: [
+                      if (t.paramCount != null && t.paramCount! > 0) ...[
+                        Text('${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
+                            style: CxText.caption),
+                        if (t.reportStatus.isNotEmpty)
+                          const Text(' · ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                      ],
+                      if (t.reportStatus.isNotEmpty)
+                        Text('Report within ${t.reportStatus}', style: CxText.caption),
+                    ]),
                     if (t.type == 'package')
                       const Text('Package',
                           style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: AppColors.brandGreen)),
@@ -4239,4 +4898,35 @@ class _BytesViewerPageState extends State<_BytesViewerPage> {
       ),
     );
   }
+}
+
+// ─── Category chip for test catalog sheets ────────────────────────────────────
+
+class _CxCategoryChip extends StatelessWidget {
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  const _CxCategoryChip({required this.label, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) => GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 150),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+          decoration: BoxDecoration(
+            color: selected ? AppColors.brandGreen : Colors.white,
+            borderRadius: CxRadius.pill,
+            border: Border.all(color: selected ? AppColors.brandGreen : CxColors.border),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 12,
+              fontWeight: FontWeight.w600,
+              color: selected ? Colors.white : CxColors.textSecondary,
+            ),
+          ),
+        ),
+      );
 }
