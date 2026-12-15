@@ -45,8 +45,7 @@ class TechnicianProfileScreen extends StatefulWidget {
 }
 
 class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with WidgetsBindingObserver {
-  bool _isEditing    = false;
-  bool _statsLoading = true;
+  bool _isEditing = false;
 
   // ── Profile fields (loaded from SharedPreferences + API) ─────────────────────
   String _name           = '';
@@ -59,30 +58,6 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
   bool _photoBusy  = false;
   List<Map<String, dynamic>> _branches = [];
   bool _branchesLoaded = false;
-
-  // ── Today's stats (loaded from API) ──────────────────────────────────────────
-  int _assignedToday  = 0;
-  int _completedToday = 0;
-  int _pendingToday   = 0;
-  int _rescheduled    = 0;
-  int _totalDone      = 0;
-
-  // Summary period (server values → labels).
-  String _period = 'today';
-  static const _periods = {
-    'all':        'All Time',
-    'today':      'Today',
-    'this_week':  'This Week',
-    'last_week':  'Last Week',
-    'this_month': 'This Month',
-    'last_month': 'Last Month',
-  };
-
-  Future<void> _setPeriod(String p) async {
-    if (p == _period) return;
-    setState(() { _period = p; _statsLoading = true; });
-    await _reload();
-  }
 
   late TextEditingController _nameCtrl;
   late TextEditingController _emailCtrl;
@@ -114,10 +89,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       final prefs = SharedPreferences.getInstance();
       prefs.then((p) {
         final techId = p.getInt('user_id') ?? 0;
-        if (techId > 0) {
-          setState(() => _statsLoading = true);
-          _loadStats(techId);
-        }
+        if (techId > 0) _loadStats(techId);
       });
     }
   }
@@ -156,7 +128,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       final token = prefs.getString('auth_token') ?? '';
       final res = await http
           .get(
-            Uri.parse('${AppConstants.serverUrl}/api/technicians/$techId/profile?period=$_period'),
+            Uri.parse('${AppConstants.serverUrl}/api/technicians/$techId/profile'),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 8));
@@ -165,7 +137,6 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       if (res.statusCode == 200) {
         final body    = jsonDecode(res.body) as Map<String, dynamic>;
         final profile = body['profile'] as Map<String, dynamic>? ?? {};
-        final stats   = body['stats']   as Map<String, dynamic>? ?? {};
 
         // Name / email / photo as saved on the server (the source of truth —
         // e.g. after an edit on another device). Not while editing.
@@ -188,21 +159,12 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
           if ((profile['branch_name'] as String? ?? '').isNotEmpty) {
             _branchName = profile['branch_name'] as String;
           }
-          _assignedToday  = int.tryParse(stats['assigned_today'].toString())  ?? 0;
-          _completedToday = int.tryParse(stats['completed_today'].toString()) ?? 0;
-          _pendingToday   = int.tryParse(stats['pending_today'].toString())   ?? 0;
-          _rescheduled    = int.tryParse('${stats['rescheduled'] ?? 0}')      ?? 0;
-          _totalDone      = int.tryParse(stats['total_done'].toString())      ?? 0;
-          _statsLoading   = false;
           _branches       = (body['branches'] as List? ?? []).cast<Map<String, dynamic>>();
           _branchesLoaded = true;
         });
-      } else {
-        // Server error: stop the spinner (last numbers stay).
-        setState(() => _statsLoading = false);
       }
     } catch (_) {
-      if (mounted) setState(() => _statsLoading = false);
+      // keep current values
     }
   }
 
@@ -410,10 +372,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       onRefresh: () async {
         final prefs = await SharedPreferences.getInstance();
         final techId = prefs.getInt('user_id') ?? 0;
-        if (techId > 0) {
-          setState(() => _statsLoading = true);
-          await _loadStats(techId);
-        }
+        if (techId > 0) await _loadStats(techId);
       },
       color: AppColors.brandGreen,
       child: ListView(
@@ -594,112 +553,6 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
             message: 'No branch assigned yet. Please contact your admin.',
           ),
 
-        const SizedBox(height: 24),
-
-        // ── Summary (period dropdown) ────────────────────────
-        // Counted per job (a family visit is one), cancelled left out.
-        Row(children: [
-          const _SectionTitle('Summary'),
-          const Spacer(),
-          PopupMenuButton<String>(
-            tooltip: 'Summary period',
-            initialValue: _period,
-            onSelected: _setPeriod,
-            position: PopupMenuPosition.under,
-            shape: const RoundedRectangleBorder(borderRadius: TechRadius.mdAll),
-            itemBuilder: (_) => [
-              for (final e in _periods.entries)
-                PopupMenuItem<String>(
-                  value: e.key,
-                  height: 44,
-                  child: Row(children: [
-                    SizedBox(
-                      width: 22,
-                      child: e.key == _period
-                          ? const Icon(Icons.check_rounded, size: 18, color: TechColors.brand)
-                          : null,
-                    ),
-                    const SizedBox(width: 6),
-                    Text(e.value,
-                        style: TextStyle(
-                            fontSize: 13.5,
-                            fontWeight: e.key == _period ? FontWeight.w700 : FontWeight.w500,
-                            color: e.key == _period ? TechColors.brand : TechColors.textPrimary)),
-                  ]),
-                ),
-            ],
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 36),
-              padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
-              decoration: BoxDecoration(
-                color: TechColors.brandSurface,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: AppColors.brandGreenLight),
-              ),
-              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                const Icon(Icons.calendar_month_outlined, size: 15, color: TechColors.brand),
-                const SizedBox(width: 6),
-                Text(_periods[_period] ?? 'Today',
-                    style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: TechColors.brand)),
-                const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: TechColors.brand),
-              ]),
-            ),
-          ),
-        ]),
-        const SizedBox(height: 10),
-        if (_statsLoading)
-          const TechLoadingState(label: 'Loading summary…')
-        else ...[
-          Row(
-            children: [
-              Expanded(
-                child: _StatCard(
-                  label: 'Assigned',
-                  value: '$_assignedToday',
-                  icon: Icons.calendar_today_outlined,
-                  color: AppColors.brandGreen,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _StatCard(
-                  label: 'Completed',
-                  value: '$_completedToday',
-                  icon: Icons.check_circle_outline,
-                  color: TechColors.info,
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: _StatCard(
-                  label: 'Pending',
-                  value: '$_pendingToday',
-                  icon: Icons.pending_outlined,
-                  color: TechColors.warning,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _StatCard(
-                  label: 'Rescheduled',
-                  value: '$_rescheduled',
-                  icon: Icons.update_rounded,
-                  color: const Color(0xFF1565C0),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(children: [
-            const Icon(Icons.star_outline_rounded, size: 16, color: Color(0xFF6A1B9A)),
-            const SizedBox(width: 6),
-            Text('All-time completed: $_totalDone', style: TechText.caption),
-          ]),
-        ],
 
         const SizedBox(height: 24),
         FutureBuilder<PackageInfo>(
@@ -973,46 +826,3 @@ class _SectionTitle extends StatelessWidget {
           fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textPrimary));
 }
 
-// ─── Stat card ────────────────────────────────────────────────────────────────
-
-class _StatCard extends StatelessWidget {
-  final String label;
-  final String value;
-  final IconData icon;
-  final Color color;
-  const _StatCard(
-      {required this.label,
-      required this.value,
-      required this.icon,
-      required this.color});
-
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.all(TechSpace.md),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: TechRadius.lgAll,
-          border: Border.all(color: TechColors.border),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.1),
-                borderRadius: TechRadius.smAll,
-              ),
-              child: Icon(icon, size: 18, color: color),
-            ),
-            const SizedBox(height: TechSpace.sm),
-            Text(value,
-                style: const TextStyle(
-                    fontSize: 20, fontWeight: FontWeight.w700, color: TechColors.textPrimary)),
-            const SizedBox(height: 2),
-            Text(label, style: TechText.caption),
-          ],
-        ),
-      );
-}

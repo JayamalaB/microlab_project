@@ -11,6 +11,7 @@ import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/services/razorpay_service.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/services/api_service.dart';
+import 'package:microlab/services/package_pager.dart';
 import 'package:microlab/models/technician_booking.dart';
 import 'package:microlab/models.dart' show BranchModel, TestModel;
 import '../customer/customer_dashboard_screen.dart' show TestDetailSheet;
@@ -183,12 +184,11 @@ class _TechnicianBookingDetailScreenState
   // deletion of paid original tests without affecting newly added ones.
   Set<String> _originalItemIds = {};
   bool _itemsLoading = true;
-  List<Map<String, String>> _catalogueItems = [];
+  final PackagePager _techPager = PackagePager();
   List<({int id, String name})> _techCategories = [];
   bool _showAddTest = false;
-  String _searchQuery = '';
   int? _selectedCategoryId;
-  final Set<String> _pendingTestIds = {};
+  final Map<String, Map<String, String>> _pendingTests = {};
   bool _addingTests = false;
   final stt.SpeechToText _speech = stt.SpeechToText();
   bool _speechAvailable = false;
@@ -1125,16 +1125,14 @@ class _TechnicianBookingDetailScreenState
       return;
     }
     try {
-      // All calls run in parallel
+      // Booking items + categories in parallel; catalogue is loaded on-demand via _techPager
       final results = await Future.wait([
         ApiService.getBookingItems(bookingId),
-        ApiService.getTechTestCatalogue(),
         ApiService.getPackageCategories(),
       ]);
       if (!mounted) return;
       final items      = results[0] as List<Map<String, dynamic>>;
-      final catalogue  = results[1] as List<Map<String, String>>;
-      final categories = results[2] as List<({int id, String name})>;
+      final categories = results[1] as List<({int id, String name})>;
       setState(() {
         _selectedTests = items.map((i) => {
           'bookingItemId': i['booking_item_id']?.toString() ?? '',
@@ -1149,7 +1147,6 @@ class _TechnicianBookingDetailScreenState
           'collected':     i['item_status']?.toString() ?? 'pending',
         }).toList();
         _originalItemIds = items.map((i) => i['product_id']?.toString() ?? '').toSet();
-        _catalogueItems  = catalogue;
         _techCategories  = categories;
         _itemsLoading    = false;
         // Recalculate from actual items — covers tests added/removed during
@@ -1165,6 +1162,7 @@ class _TechnicianBookingDetailScreenState
           _patientDocRequired[widget.booking.patientId!] = _docRequired;
         }
       });
+      _techPager.refresh();
     } catch (e) {
       debugPrint('[_loadItems] ERROR: $e');
       if (mounted) setState(() => _itemsLoading = false);
@@ -1232,8 +1230,6 @@ class _TechnicianBookingDetailScreenState
         parentBookingId: parentBookingId,
         customerName: widget.booking.customerName,
         customerMobile: widget.booking.customerPhone,
-        catalogueItems: _catalogueItems,
-        categories: _techCategories,
         parentTestIds: _originalItemIds,
         linkedPatientIds: _linkedPatients
             .map((p) => (p['patient_id'] as num?)?.toInt() ?? 0)
@@ -1282,6 +1278,7 @@ class _TechnicianBookingDetailScreenState
     clearRazorpay();
     for (final c in _otpControllers) c.dispose();
     for (final f in _otpFocusNodes) f.dispose();
+    _techPager.dispose();
     super.dispose();
   }
 
@@ -2109,24 +2106,22 @@ void _resumeJourney() {
   }
 
   void _showAddFamilyTestSheet(int familyBookingId) {
-    String searchQuery = '';
-    final Set<String> pendingIds = {};
+    final Map<String, Map<String, String>> pendingTests = {};
     bool adding = false;
+    int? familyCategoryId;
+    bool sheetListening = false;
+    final sheetSearchCtrl = TextEditingController();
+    final familyPager = PackagePager();
+    familyPager.refresh();
+
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
-          final already  = (_familyItems[familyBookingId] ?? []).map((t) => t['id']).toSet();
-          final filtered = _catalogueItems.where((t) {
-            if (already.contains(t['id'])) return false;
-            if (searchQuery.isEmpty) return true;
-            return (t['name']?.toLowerCase().contains(searchQuery.toLowerCase()) ?? false) ||
-                (t['category']?.toLowerCase().contains(searchQuery.toLowerCase()) ?? false);
-          }).toList();
-          final selectedTotal = _catalogueItems
-              .where((t) => pendingIds.contains(t['id']))
+          final already = (_familyItems[familyBookingId] ?? []).map((t) => t['id']).toSet();
+          final selectedTotal = pendingTests.values
               .fold<double>(0, (s, t) => s + (double.tryParse(t['price'] ?? '0') ?? 0));
           // TechSheetFrame keeps the sheet above the keyboard and safe area.
           return TechThemeScope(
@@ -2136,81 +2131,186 @@ void _resumeJourney() {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  TextField(
-                    autofocus: true,
-                    onChanged: (v) => setSheet(() => searchQuery = v),
-                    style: const TextStyle(fontSize: 14),
-                    decoration: const InputDecoration(
-                      isDense: true,
-                      contentPadding: EdgeInsets.symmetric(vertical: 10),
-                      hintText: 'Search tests…',
-                      prefixIcon: Icon(Icons.search_rounded, size: 20, color: TechColors.textHint),
-                      prefixIconConstraints: BoxConstraints(minWidth: 40, minHeight: 40),
-                    ),
-                  ),
-                  const SizedBox(height: TechSpace.sm),
+                  // Search bar + voice mic
                   Container(
-                    height: filtered.isEmpty ? null : (filtered.length * 48.0).clamp(48.0, 320.0),
                     decoration: BoxDecoration(
                       color: Colors.white,
-                      borderRadius: TechRadius.mdAll,
+                      borderRadius: BorderRadius.circular(10),
                       border: Border.all(color: TechColors.border),
                     ),
-                    clipBehavior: Clip.antiAlias,
-                    child: filtered.isEmpty
-                        ? const TechEmptyState(
-                            icon: Icons.search_off_rounded,
-                            title: 'No tests found',
-                          )
-                        : ListView.separated(
-                            padding: EdgeInsets.zero,
-                            itemCount: filtered.length,
-                            separatorBuilder: (_, __) => const Divider(height: 1),
-                            itemBuilder: (_, i) {
-                              final t = filtered[i];
-                              final id = t['id'] ?? '';
-                              final checked = pendingIds.contains(id);
-                              final labOnly = t['available_for_home'] == 'no';
-                              return _PickTestRow(
-                                name: t['name'] ?? '',
-                                price: t['price'] ?? '0',
-                                isPackage: t['category'] == 'Package',
-                                selected: checked,
-                                testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
-                                reportStatus: t['report_status'] ?? '',
-                                paramCount: int.tryParse(t['param_count'] ?? ''),
-                                disabled: labOnly,
-                                disabledReason: labOnly ? 'Lab visit only' : null,
-                                onTap: adding
-                                    ? null
-                                    : () => setSheet(() {
-                                          if (!pendingIds.remove(id)) pendingIds.add(id);
-                                        }),
-                                infoTest: TestModel(
-                                  id: id,
-                                  name: t['name'] ?? '',
-                                  type: t['category'] == 'Package' ? 'package' : 'single',
-                                  category: t['category'] ?? 'General',
-                                  description: '',
-                                  hasOffer: false,
-                                  originalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
-                                  finalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
-                                  docRequired: t['docRequired'] == 'yes',
-                                  reportStatus: t['report_status'] ?? '',
-                                  paramCount: int.tryParse(t['param_count'] ?? ''),
-                                  packageType: (t['package_type'] ?? '').isEmpty ? null : t['package_type'],
-                                  testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
-                                ),
-                              );
+                    child: Row(children: [
+                      const SizedBox(width: 10),
+                      const Icon(Icons.search_rounded, size: 18, color: TechColors.textHint),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: TextField(
+                          controller: sheetSearchCtrl,
+                          autofocus: true,
+                          onChanged: (v) => familyPager.setSearch(v),
+                          style: const TextStyle(fontSize: 13),
+                          decoration: const InputDecoration(
+                            isDense: true,
+                            border: InputBorder.none,
+                            hintText: 'Search tests & packages…',
+                            contentPadding: EdgeInsets.symmetric(vertical: 10),
+                          ),
+                        ),
+                      ),
+                      if (_speechAvailable)
+                        GestureDetector(
+                          onTap: adding ? null : () async {
+                            if (sheetListening) {
+                              _speech.stop();
+                              setSheet(() => sheetListening = false);
+                              return;
+                            }
+                            setSheet(() => sheetListening = true);
+                            _speech.listen(
+                              onResult: (result) {
+                                final words = result.recognizedWords;
+                                sheetSearchCtrl.text = words;
+                                familyPager.setSearch(words);
+                              },
+                              listenOptions: stt.SpeechListenOptions(
+                                listenFor: const Duration(seconds: 10),
+                                pauseFor: const Duration(seconds: 3),
+                                listenMode: stt.ListenMode.search,
+                              ),
+                            );
+                            await Future.delayed(const Duration(seconds: 10));
+                            if (sheetListening) setSheet(() => sheetListening = false);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 8),
+                            child: Icon(
+                              sheetListening ? Icons.mic_rounded : Icons.mic_none_rounded,
+                              size: 20,
+                              color: sheetListening ? TechColors.brand : TechColors.textHint,
+                            ),
+                          ),
+                        ),
+                    ]),
+                  ),
+                  // Category filter chips
+                  if (_techCategories.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    SizedBox(
+                      height: 36,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        children: [
+                          _TechCategoryChip(
+                            label: 'All',
+                            selected: familyCategoryId == null,
+                            onTap: () {
+                              setSheet(() => familyCategoryId = null);
+                              familyPager.setCategory(null);
                             },
                           ),
+                          ..._techCategories.map((cat) => Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: _TechCategoryChip(
+                              label: cat.name,
+                              selected: familyCategoryId == cat.id,
+                              onTap: () {
+                                final next = familyCategoryId == cat.id ? null : cat.id;
+                                setSheet(() => familyCategoryId = next);
+                                familyPager.setCategory(next);
+                              },
+                            ),
+                          )),
+                        ],
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: TechSpace.sm),
+                  ListenableBuilder(
+                    listenable: familyPager,
+                    builder: (_, __) {
+                      final results = familyPager.items.where((t) => !already.contains(t.id)).toList();
+                      return NotificationListener<ScrollNotification>(
+                        onNotification: familyPager.onScroll,
+                        child: Container(
+                          height: (familyPager.loading || results.isEmpty)
+                              ? 80
+                              : (results.length * 48.0).clamp(48.0, 320.0),
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: TechRadius.mdAll,
+                            border: Border.all(color: TechColors.border),
+                          ),
+                          clipBehavior: Clip.antiAlias,
+                          child: familyPager.loading
+                              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                              : results.isEmpty
+                                  ? const TechEmptyState(
+                                      icon: Icons.search_off_rounded,
+                                      title: 'No tests found',
+                                    )
+                                  : ListView.separated(
+                                      padding: EdgeInsets.zero,
+                                      itemCount: results.length + (familyPager.loadingMore ? 1 : 0),
+                                      separatorBuilder: (_, __) => const Divider(height: 1),
+                                      itemBuilder: (_, i) {
+                                        if (i == results.length) {
+                                          return const Padding(
+                                            padding: EdgeInsets.all(8),
+                                            child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                          );
+                                        }
+                                        final item = results[i];
+                                        final id = item.id;
+                                        final labOnly = !item.availableForHome;
+                                        final tMap = {
+                                          'id': id, 'name': item.name,
+                                          'category': item.category,
+                                          'price': item.finalPrice.toStringAsFixed(0),
+                                          'docRequired': item.docRequired ? 'yes' : 'no',
+                                          'package_type': item.packageType ?? '',
+                                          'test_code': item.testCode ?? '',
+                                          'report_status': item.reportStatus,
+                                          'param_count': item.paramCount?.toString() ?? '',
+                                          'available_for_home': item.availableForHome ? 'yes' : 'no',
+                                          'available_for_lab': item.availableForLab ? 'yes' : 'no',
+                                        };
+                                        return _PickTestRow(
+                                          name: item.name,
+                                          price: item.finalPrice.toStringAsFixed(0),
+                                          isPackage: item.type == 'package',
+                                          selected: pendingTests.containsKey(id),
+                                          testCode: item.testCode,
+                                          reportStatus: item.reportStatus,
+                                          paramCount: item.paramCount,
+                                          disabled: labOnly,
+                                          disabledReason: labOnly ? 'Lab visit only' : null,
+                                          onTap: adding
+                                              ? null
+                                              : () => setSheet(() {
+                                                    if (pendingTests.containsKey(id)) {
+                                                      pendingTests.remove(id);
+                                                    } else {
+                                                      pendingTests[id] = tMap;
+                                                    }
+                                                  }),
+                                          infoTest: item,
+                                        );
+                                      },
+                                    ),
+                        ),
+                      );
+                    },
                   ),
                   const SizedBox(height: TechSpace.lg),
                   Row(children: [
                     Expanded(
                       child: TechButton.secondary(
                         label: 'Cancel',
-                        onPressed: adding ? null : () => Navigator.pop(ctx),
+                        onPressed: adding ? null : () {
+                          if (sheetListening) _speech.stop();
+                          sheetSearchCtrl.dispose();
+                          familyPager.dispose();
+                          Navigator.pop(ctx);
+                        },
                       ),
                     ),
                     const SizedBox(width: TechSpace.md),
@@ -2218,16 +2318,17 @@ void _resumeJourney() {
                       flex: 2,
                       child: TechButton(
                         loading: adding,
-                        label: pendingIds.isEmpty
+                        label: pendingTests.isEmpty
                             ? 'Select tests to add'
-                            : 'Add ${pendingIds.length} · ₹${selectedTotal.toStringAsFixed(0)}',
-                        onPressed: (pendingIds.isEmpty || adding) ? null : () async {
+                            : 'Add ${pendingTests.length} · ₹${selectedTotal.toStringAsFixed(0)}',
+                        onPressed: (pendingTests.isEmpty || adding) ? null : () async {
                           setSheet(() => adding = true);
-                          final picked = _catalogueItems
-                              .where((t) => pendingIds.contains(t['id'])).toList();
-                          for (final t in picked) {
+                          if (sheetListening) _speech.stop();
+                          for (final t in pendingTests.values.toList()) {
                             await _addFamilyTest(t, familyBookingId);
                           }
+                          sheetSearchCtrl.dispose();
+                          familyPager.dispose();
                           if (ctx.mounted) Navigator.pop(ctx);
                         },
                       ),
@@ -2250,7 +2351,6 @@ void _resumeJourney() {
     setState(() {
       _selectedTests.add({...Map<String, String>.from(t), 'bookingItemId': ''});
       _showAddTest = false;
-      _searchQuery = '';
       // Escalate (never de-escalate here) — a test added mid-visit that itself
       // needs a prescription must also trigger the upload/verify gate, not
       // just tests present on the booking when the screen first loaded.
@@ -2290,30 +2390,31 @@ void _resumeJourney() {
   // optimistic add, server call, prescription gate and failure message as a
   // single add), then closes the picker.
   Future<void> _addSelectedTests() async {
-    if (_isFinalized || _addingTests || _pendingTestIds.isEmpty) return;
-    final picked = _catalogueItems.where((t) => _pendingTestIds.contains(t['id'])).toList();
+    if (_isFinalized || _addingTests || _pendingTests.isEmpty) return;
+    final picked = _pendingTests.values.toList();
     setState(() => _addingTests = true);
     for (final t in picked) {
       await _addTest(t);
       if (!mounted) return;
     }
+    _techPager.setSearch('');
+    _addTestSearchCtrl.clear();
     setState(() {
       _addingTests = false;
-      _pendingTestIds.clear();
+      _pendingTests.clear();
       _showAddTest = false;
-      _searchQuery = '';
     });
   }
 
   void _closeAddTest() {
     if (_isListening) _speech.stop();
     _addTestSearchCtrl.clear();
+    _techPager.setSearch('');
     setState(() {
       _showAddTest = false;
-      _searchQuery = '';
       _selectedCategoryId = null;
       _isListening = false;
-      _pendingTestIds.clear();
+      _pendingTests.clear();
     });
   }
 
@@ -2329,7 +2430,7 @@ void _resumeJourney() {
         final words = result.recognizedWords;
         _addTestSearchCtrl.text = words;
         _addTestSearchCtrl.selection = TextSelection.fromPosition(TextPosition(offset: words.length));
-        setState(() => _searchQuery = words);
+        _techPager.setSearch(words);
       },
       listenOptions: stt.SpeechListenOptions(
         listenFor: const Duration(seconds: 10),
@@ -2377,20 +2478,9 @@ void _resumeJourney() {
     }
   }
 
-  List<Map<String, String>> get _filteredCatalogue {
-    final already = _selectedTests.map((t) => t['id']).toSet();
-    return _catalogueItems.where((t) {
-      if (already.contains(t['id'])) return false;
-      if (_searchQuery.isEmpty) return true;
-      return (t['name']?.toLowerCase().contains(_searchQuery.toLowerCase()) ?? false) ||
-          (t['category']?.toLowerCase().contains(_searchQuery.toLowerCase()) ?? false);
-    }).toList();
-  }
-
-  Future<void> _setCategoryFilter(int? categoryId) async {
-    setState(() { _selectedCategoryId = categoryId; _pendingTestIds.clear(); });
-    final catalogue = await ApiService.getTechTestCatalogue(categoryId: categoryId);
-    if (mounted) setState(() => _catalogueItems = catalogue);
+  void _setCategoryFilter(int? categoryId) {
+    setState(() { _selectedCategoryId = categoryId; _pendingTests.clear(); });
+    _techPager.setCategory(categoryId);
   }
 
   // ── Sample-collection proof photo (optional) ─────────────────
@@ -4296,7 +4386,7 @@ void _resumeJourney() {
                         child: TextField(
                           controller: _addTestSearchCtrl,
                           autofocus: true,
-                          onChanged: (v) => setState(() => _searchQuery = v),
+                          onChanged: (v) => _techPager.setSearch(v),
                           style: const TextStyle(fontSize: 13),
                           decoration: const InputDecoration(
                             isDense: true,
@@ -4353,94 +4443,113 @@ void _resumeJourney() {
                   const SizedBox(height: TechSpace.sm),
                   // Multi-select: tick any number of tests/packages, then
                   // "Add N selected" adds them all. Ticks survive changing
-                  // the search text.
-                  ...() {
-                    final results = _filteredCatalogue;
-                    final selectedTotal = _catalogueItems
-                        .where((t) => _pendingTestIds.contains(t['id']))
-                        .fold<double>(0, (s, t) => s + (double.tryParse(t['price'] ?? '0') ?? 0));
-                    return <Widget>[
-                      Container(
-                        // Fixed height (not shrinkWrap) so a large catalogue
-                        // only builds the rows on screen.
-                        height: results.isEmpty ? null : (results.length * 48.0).clamp(48.0, 320.0),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: TechRadius.mdAll,
-                          border: Border.all(color: TechColors.border),
-                        ),
-                        clipBehavior: Clip.antiAlias,
-                        child: results.isEmpty
-                            ? const TechEmptyState(
-                                icon: Icons.search_off_rounded,
-                                title: 'No tests found',
-                              )
-                            : ListView.separated(
-                                padding: EdgeInsets.zero,
-                                itemCount: results.length,
-                                separatorBuilder: (_, __) => const Divider(height: 1),
-                                itemBuilder: (_, i) {
-                                  final t = results[i];
-                                  final id = t['id'] ?? '';
-                                  final labOnly = t['available_for_home'] == 'no';
-                                  return _PickTestRow(
-                                    name: t['name'] ?? '',
-                                    price: t['price'] ?? '0',
-                                    isPackage: t['category'] == 'Package',
-                                    selected: _pendingTestIds.contains(id),
-                                    testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
-                                    reportStatus: t['report_status'] ?? '',
-                                    paramCount: int.tryParse(t['param_count'] ?? ''),
-                                    disabled: labOnly,
-                                    disabledReason: labOnly ? 'Lab visit only' : null,
-                                    onTap: _addingTests
-                                        ? null
-                                        : () => setState(() {
-                                              if (!_pendingTestIds.remove(id)) _pendingTestIds.add(id);
-                                            }),
-                                    infoTest: TestModel(
-                                      id: id,
-                                      name: t['name'] ?? '',
-                                      type: t['category'] == 'Package' ? 'package' : 'single',
-                                      category: t['category'] ?? 'General',
-                                      description: '',
-                                      hasOffer: false,
-                                      originalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
-                                      finalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
-                                      docRequired: t['docRequired'] == 'yes',
-                                      reportStatus: t['report_status'] ?? '',
-                                      paramCount: int.tryParse(t['param_count'] ?? ''),
-                                      packageType: (t['package_type'] ?? '').isEmpty ? null : t['package_type'],
-                                      testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
-                                    ),
-                                  );
-                                },
+                  // the search text because _pendingTests stores the full data.
+                  ListenableBuilder(
+                    listenable: _techPager,
+                    builder: (context, _) {
+                      final alreadyIds = _selectedTests.map((t) => t['id']).toSet();
+                      final results = _techPager.items.where((t) => !alreadyIds.contains(t.id)).toList();
+                      final selectedTotal = _pendingTests.values.fold<double>(
+                          0, (s, t) => s + (double.tryParse(t['price'] ?? '0') ?? 0));
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          NotificationListener<ScrollNotification>(
+                            onNotification: _techPager.onScroll,
+                            child: Container(
+                              height: (_techPager.loading || results.isEmpty)
+                                  ? 80
+                                  : (results.length * 48.0).clamp(48.0, 320.0),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: TechRadius.mdAll,
+                                border: Border.all(color: TechColors.border),
                               ),
-                      ),
-                      const SizedBox(height: TechSpace.md),
-                      Row(children: [
-                        Expanded(
-                          child: TechButton.secondary(
-                            onPressed: _addingTests ? null : _closeAddTest,
-                            label: 'Cancel',
-                            compact: true,
+                              clipBehavior: Clip.antiAlias,
+                              child: _techPager.loading
+                                  ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                                  : results.isEmpty
+                                      ? const TechEmptyState(
+                                          icon: Icons.search_off_rounded,
+                                          title: 'No tests found',
+                                        )
+                                      : ListView.separated(
+                                          padding: EdgeInsets.zero,
+                                          itemCount: results.length + (_techPager.loadingMore ? 1 : 0),
+                                          separatorBuilder: (_, __) => const Divider(height: 1),
+                                          itemBuilder: (_, i) {
+                                            if (i == results.length) {
+                                              return const Padding(
+                                                padding: EdgeInsets.all(8),
+                                                child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                                              );
+                                            }
+                                            final item = results[i];
+                                            final id = item.id;
+                                            final labOnly = !item.availableForHome;
+                                            final tMap = {
+                                              'id': id, 'name': item.name,
+                                              'category': item.category,
+                                              'price': item.finalPrice.toStringAsFixed(0),
+                                              'docRequired': item.docRequired ? 'yes' : 'no',
+                                              'package_type': item.packageType ?? '',
+                                              'test_code': item.testCode ?? '',
+                                              'report_status': item.reportStatus,
+                                              'param_count': item.paramCount?.toString() ?? '',
+                                              'available_for_home': item.availableForHome ? 'yes' : 'no',
+                                              'available_for_lab': item.availableForLab ? 'yes' : 'no',
+                                            };
+                                            return _PickTestRow(
+                                              name: item.name,
+                                              price: item.finalPrice.toStringAsFixed(0),
+                                              isPackage: item.type == 'package',
+                                              selected: _pendingTests.containsKey(id),
+                                              testCode: item.testCode,
+                                              reportStatus: item.reportStatus,
+                                              paramCount: item.paramCount,
+                                              disabled: labOnly,
+                                              disabledReason: labOnly ? 'Lab visit only' : null,
+                                              onTap: _addingTests
+                                                  ? null
+                                                  : () => setState(() {
+                                                        if (_pendingTests.containsKey(id)) {
+                                                          _pendingTests.remove(id);
+                                                        } else {
+                                                          _pendingTests[id] = tMap;
+                                                        }
+                                                      }),
+                                              infoTest: item,
+                                            );
+                                          },
+                                        ),
+                            ),
                           ),
-                        ),
-                        const SizedBox(width: TechSpace.md),
-                        Expanded(
-                          flex: 2,
-                          child: TechButton(
-                            onPressed: (_pendingTestIds.isEmpty || _addingTests) ? null : _addSelectedTests,
-                            loading: _addingTests,
-                            compact: true,
-                            label: _pendingTestIds.isEmpty
-                                ? 'Select tests to add'
-                                : 'Add ${_pendingTestIds.length} · ₹${_inr(selectedTotal)}',
-                          ),
-                        ),
-                      ]),
-                    ];
-                  }(),
+                          const SizedBox(height: TechSpace.md),
+                          Row(children: [
+                            Expanded(
+                              child: TechButton.secondary(
+                                onPressed: _addingTests ? null : _closeAddTest,
+                                label: 'Cancel',
+                                compact: true,
+                              ),
+                            ),
+                            const SizedBox(width: TechSpace.md),
+                            Expanded(
+                              flex: 2,
+                              child: TechButton(
+                                onPressed: (_pendingTests.isEmpty || _addingTests) ? null : _addSelectedTests,
+                                loading: _addingTests,
+                                compact: true,
+                                label: _pendingTests.isEmpty
+                                    ? 'Select tests to add'
+                                    : 'Add ${_pendingTests.length} · ₹${_inr(selectedTotal)}',
+                              ),
+                            ),
+                          ]),
+                        ],
+                      );
+                    },
+                  ),
                 ],
               ],
             ),
@@ -6276,8 +6385,6 @@ class _DocImageViewerPageState extends State<_DocImageViewerPage> {
 
 class _AddVisitMemberSheet extends StatefulWidget {
   final int parentBookingId;
-  final List<Map<String, String>> catalogueItems;
-  final List<({int id, String name})> categories;
   final Set<String> parentTestIds;
   // Patient IDs already linked to this visit — excluded from the picker
   // so the technician cannot add the same person twice.
@@ -6292,8 +6399,6 @@ class _AddVisitMemberSheet extends StatefulWidget {
     required this.parentBookingId,
     required this.customerName,
     required this.customerMobile,
-    required this.catalogueItems,
-    required this.categories,
     required this.parentTestIds,
     required this.linkedPatientIds,
   });
@@ -6344,10 +6449,11 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   String? _relation;
 
   // ── Test selection ───────────────────────────────────────────────────────
-  final Set<String> _selectedTestIds = {};
-  String _testSearch = '';
+  final Map<String, Map<String, String>> _selectedTestData = {};
   int? _testCategoryId;
+  final PackagePager _testPager = PackagePager();
   final TextEditingController _testSearchCtrl = TextEditingController();
+  List<({int id, String name})> _memberCategories = [];
   final stt.SpeechToText _testSpeech = stt.SpeechToText();
   bool _testSpeechAvailable = false;
   bool _testListening = false;
@@ -6369,6 +6475,10 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
     _nameCtrl.addListener(_onFormChanged);
     _testSpeech.initialize().then((ok) { if (mounted) setState(() => _testSpeechAvailable = ok); });
     _loadFamilyMembers();
+    _testPager.refresh();
+    ApiService.getPackageCategories().then((cats) {
+      if (mounted) setState(() => _memberCategories = cats);
+    });
   }
 
   void _onFormChanged() { if (mounted) setState(() {}); }
@@ -6385,7 +6495,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
         final words = result.recognizedWords;
         _testSearchCtrl.text = words;
         _testSearchCtrl.selection = TextSelection.fromPosition(TextPosition(offset: words.length));
-        setState(() => _testSearch = words);
+        _testPager.setSearch(words);
       },
       listenOptions: stt.SpeechListenOptions(
         listenFor: const Duration(seconds: 10),
@@ -6425,6 +6535,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   @override
   void dispose() {
     _testSearchCtrl.dispose();
+    _testPager.dispose();
     _nameCtrl.dispose();
     _dobCtrl.dispose();
     _ageCtrl.dispose();
@@ -6438,32 +6549,15 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
     return _avatarColors[name.codeUnitAt(0) % _avatarColors.length];
   }
 
-  double get _selectedTotal => widget.catalogueItems
-      .where((t) => _selectedTestIds.contains(t['id']))
+  double get _selectedTotal => _selectedTestData.values
       .fold(0.0, (s, t) => s + (double.tryParse(t['price'] ?? '0') ?? 0));
 
   double get _queuedTotal => _queuedMembers
       .fold(0.0, (s, m) => s + ((m['total'] as num?)?.toDouble() ?? 0.0));
 
-  // Local catalogue copy — starts as widget.catalogueItems, reloaded on category change.
-  late List<Map<String, String>> _localCatalogue = widget.catalogueItems;
-
-  List<Map<String, String>> get _filteredTests {
-    final available = _localCatalogue
-        .where((t) => !widget.parentTestIds.contains(t['id']))
-        .toList();
-    return available.where((t) {
-      if (_testSearch.isEmpty) return true;
-      final q = _testSearch.toLowerCase();
-      return (t['name']?.toLowerCase().contains(q) ?? false) ||
-          (t['category']?.toLowerCase().contains(q) ?? false);
-    }).toList();
-  }
-
-  Future<void> _setTestCategory(int? categoryId) async {
-    setState(() { _testCategoryId = categoryId; _selectedTestIds.clear(); });
-    final catalogue = await ApiService.getTechTestCatalogue(categoryId: categoryId);
-    if (mounted) setState(() => _localCatalogue = catalogue);
+  void _setTestCategory(int? categoryId) {
+    setState(() { _testCategoryId = categoryId; _selectedTestData.clear(); });
+    _testPager.setCategory(categoryId);
   }
 
   void _selectFamilyMember(Map<String, dynamic> m) {
@@ -6554,7 +6648,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   // Builds the member payload from the current form and appends to _queuedMembers,
   // then resets the form so the technician can add another member.
   void _addToQueue() {
-    if (_selectedTestIds.isEmpty) return;
+    if (_selectedTestData.isEmpty) return;
     if (_mode == 'newPatient' && _dob == null) {
       AppMessages.error(context, 'Please enter a date of birth or age');
       return;
@@ -6587,8 +6681,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
       }
     }
 
-    final tests = widget.catalogueItems
-        .where((t) => _selectedTestIds.contains(t['id']))
+    final tests = _selectedTestData.values
         .map((t) => <String, dynamic>{
               'productId': int.tryParse(t['id'] ?? '0') ?? 0,
               'price': double.tryParse(t['price'] ?? '0') ?? 0.0,
@@ -6597,9 +6690,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
         .toList();
 
     final totalAmount = _selectedTotal;
-    final needsDoc = widget.catalogueItems
-        .where((t) => _selectedTestIds.contains(t['id']))
-        .any((t) => t['docRequired'] == 'yes');
+    final needsDoc = _selectedTestData.values.any((t) => t['docRequired'] == 'yes');
 
     setState(() {
       _queuedMembers.add({
@@ -6633,8 +6724,9 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
       _ageCtrl.clear();
       _healthCtrl.clear();
       _dob = null; _age = null; _gender = null; _relation = null;
-      _selectedTestIds.clear();
-      _testSearch = '';
+      _selectedTestData.clear();
+      _testPager.setSearch('');
+      _testSearchCtrl.clear();
     });
   }
 
@@ -6740,7 +6832,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
 
   bool get _canProceed {
     if (_step == 2) return _queuedMembers.isNotEmpty;
-    if (_step == 1) return _selectedTestIds.isNotEmpty;
+    if (_step == 1) return _selectedTestData.isNotEmpty;
     if (_mode == 'select') return _selectedFamilyMember != null;
     return _nameCtrl.text.trim().isNotEmpty && _dob != null;
   }
@@ -6766,19 +6858,18 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
     if (_step == 2) {
       // Return to test selection for the last queued member, or to patient form if queue is empty
       if (_queuedMembers.isNotEmpty) {
-        final last = _queuedMembers.removeLast();
-        final tests = last['tests'] as List? ?? [];
+        _queuedMembers.removeLast();
         setState(() {
           _step = 1;
-          _selectedTestIds
-            ..clear()
-            ..addAll(tests.map((t) => t['productId']?.toString() ?? '').where((id) => id.isNotEmpty));
+          _selectedTestData.clear();
         });
       } else {
         setState(() => _step = 0);
       }
     } else if (_step == 1) {
-      setState(() { _step = 0; _selectedTestIds.clear(); _testSearch = ''; });
+      setState(() { _step = 0; _selectedTestData.clear(); });
+      _testPager.setSearch('');
+      _testSearchCtrl.clear();
     } else if (_step == 0) {
       setState(() { _mode = 'select'; _nameCtrl.clear(); });
     }
@@ -6879,7 +6970,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
                       },
                       label: switch (_step) {
                         0 => 'Next: Select Tests',
-                        1 => _selectedTestIds.isEmpty
+                        1 => _selectedTestData.isEmpty
                             ? 'Select at least one test'
                             : 'Add to Queue · ₹${_inr(_selectedTotal)}',
                         _ => 'Submit ${_queuedMembers.length} Member${_queuedMembers.length == 1 ? '' : 's'}'
@@ -7198,7 +7289,6 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   // ── Step 1: Test selection ────────────────────────────────────────────────
 
   Widget _buildTestStep(ScrollController scroll) {
-    final filtered = _filteredTests;
     return Column(children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
@@ -7216,11 +7306,12 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
               Expanded(
                 child: TextField(
                   controller: _testSearchCtrl,
-                  onChanged: (v) => setState(() => _testSearch = v),
+                  onChanged: (v) => _testPager.setSearch(v),
                   style: const TextStyle(fontSize: 13),
                   decoration: const InputDecoration(
                     isDense: true,
                     border: InputBorder.none,
+                    filled: false,
                     hintText: 'Search tests & packages…',
                     hintStyle: TextStyle(color: TechColors.textHint, fontSize: 13),
                     contentPadding: EdgeInsets.symmetric(vertical: 10),
@@ -7241,7 +7332,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
                 ),
             ]),
           ),
-          if (widget.categories.isNotEmpty) ...[
+          if (_memberCategories.isNotEmpty) ...[
             const SizedBox(height: 8),
             SizedBox(
               height: 36,
@@ -7253,7 +7344,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
                     selected: _testCategoryId == null,
                     onTap: () => _setTestCategory(null),
                   ),
-                  ...widget.categories.map((cat) => Padding(
+                  ..._memberCategories.map((cat) => Padding(
                     padding: const EdgeInsets.only(left: 6),
                     child: _TechCategoryChip(
                       label: cat.name,
@@ -7269,49 +7360,68 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
         ]),
       ),
       Expanded(
-        child: ListView.separated(
-          controller: scroll,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
-          itemCount: filtered.length,
-          separatorBuilder: (_, __) => const Divider(height: 1),
-          itemBuilder: (_, i) {
-            final t = filtered[i];
-            final checked = _selectedTestIds.contains(t['id']);
-            final needsDoc = t['docRequired'] == 'yes';
-            // Same compact row as the main Add Test list. A test that needs a
-            // prescription gets a short tag; it's uploaded on the Review step
-            // or later from the Prescription section.
-            final labOnly = t['available_for_home'] == 'no';
-            return _PickTestRow(
-              name: t['name'] ?? '',
-              price: t['price'] ?? '0',
-              isPackage: t['category'] == 'Package',
-              needsDoc: needsDoc,
-              selected: checked,
-              testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
-              reportStatus: t['report_status'] ?? '',
-              paramCount: int.tryParse(t['param_count'] ?? ''),
-              disabled: labOnly,
-              disabledReason: labOnly ? 'Lab visit only' : null,
-              onTap: () => setState(() {
-                final id = t['id'];
-                if (id == null) return;
-                if (!_selectedTestIds.remove(id)) _selectedTestIds.add(id);
-              }),
-              infoTest: TestModel(
-                id: t['id'] ?? '',
-                name: t['name'] ?? '',
-                type: t['category'] == 'Package' ? 'package' : 'single',
-                category: t['category'] ?? 'General',
-                description: '',
-                hasOffer: false,
-                originalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
-                finalPrice: double.tryParse(t['price'] ?? '0') ?? 0,
-                docRequired: t['docRequired'] == 'yes',
-                reportStatus: t['report_status'] ?? '',
-                paramCount: int.tryParse(t['param_count'] ?? ''),
-                packageType: (t['package_type'] ?? '').isEmpty ? null : t['package_type'],
-                testCode: (t['test_code'] ?? '').isEmpty ? null : t['test_code'],
+        child: ListenableBuilder(
+          listenable: _testPager,
+          builder: (context, _) {
+            if (_testPager.loading) {
+              return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+            }
+            final results = _testPager.items
+                .where((t) => !widget.parentTestIds.contains(t.id))
+                .toList();
+            if (results.isEmpty) {
+              return const TechEmptyState(icon: Icons.search_off_rounded, title: 'No tests found');
+            }
+            return NotificationListener<ScrollNotification>(
+              onNotification: _testPager.onScroll,
+              child: ListView.separated(
+                controller: scroll,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                itemCount: results.length + (_testPager.loadingMore ? 1 : 0),
+                separatorBuilder: (_, __) => const Divider(height: 1),
+                itemBuilder: (_, i) {
+                  if (i == results.length) {
+                    return const Padding(
+                      padding: EdgeInsets.all(8),
+                      child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                    );
+                  }
+                  final item = results[i];
+                  final id = item.id;
+                  final labOnly = !item.availableForHome;
+                  final tMap = {
+                    'id': id, 'name': item.name,
+                    'category': item.category,
+                    'price': item.finalPrice.toStringAsFixed(0),
+                    'docRequired': item.docRequired ? 'yes' : 'no',
+                    'package_type': item.packageType ?? '',
+                    'test_code': item.testCode ?? '',
+                    'report_status': item.reportStatus,
+                    'param_count': item.paramCount?.toString() ?? '',
+                    'available_for_home': item.availableForHome ? 'yes' : 'no',
+                    'available_for_lab': item.availableForLab ? 'yes' : 'no',
+                  };
+                  return _PickTestRow(
+                    name: item.name,
+                    price: item.finalPrice.toStringAsFixed(0),
+                    isPackage: item.type == 'package',
+                    needsDoc: item.docRequired,
+                    selected: _selectedTestData.containsKey(id),
+                    testCode: item.testCode,
+                    reportStatus: item.reportStatus,
+                    paramCount: item.paramCount,
+                    disabled: labOnly,
+                    disabledReason: labOnly ? 'Lab visit only' : null,
+                    onTap: () => setState(() {
+                      if (_selectedTestData.containsKey(id)) {
+                        _selectedTestData.remove(id);
+                      } else {
+                        _selectedTestData[id] = tMap;
+                      }
+                    }),
+                    infoTest: item,
+                  );
+                },
               ),
             );
           },

@@ -6,9 +6,8 @@ import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
 
-/// Assigned / Completed / Pending / Rescheduled summary (today's numbers) for
-/// the technician home screen. Same source as the Profile tab's summary.
-/// Bump [refreshTick] to reload.
+/// Summary cards (Assigned / Completed / Pending / Rescheduled) with a period
+/// filter for the technician Home screen. Bump [refreshTick] to reload.
 class TechSummaryCards extends StatefulWidget {
   final int refreshTick;
   const TechSummaryCards({super.key, this.refreshTick = 0});
@@ -19,7 +18,17 @@ class TechSummaryCards extends StatefulWidget {
 
 class _TechSummaryCardsState extends State<TechSummaryCards> {
   bool _loading = true;
-  int _assigned = 0, _completed = 0, _pending = 0, _rescheduled = 0;
+  int _assigned = 0, _completed = 0, _pending = 0, _rescheduled = 0, _totalDone = 0;
+
+  String _period = 'today';
+  static const _periods = {
+    'all':        'All Time',
+    'today':      'Today',
+    'this_week':  'This Week',
+    'last_week':  'Last Week',
+    'this_month': 'This Month',
+    'last_month': 'Last Month',
+  };
 
   @override
   void initState() {
@@ -33,6 +42,12 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
     if (old.refreshTick != widget.refreshTick) _load();
   }
 
+  Future<void> _setPeriod(String p) async {
+    if (p == _period) return;
+    setState(() { _period = p; _loading = true; });
+    await _load();
+  }
+
   Future<void> _load() async {
     try {
       final prefs = await SharedPreferences.getInstance();
@@ -41,7 +56,7 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
       if (techId == 0) return;
       final res = await http
           .get(
-            Uri.parse('${AppConstants.serverUrl}/api/technicians/$techId/profile?period=today'),
+            Uri.parse('${AppConstants.serverUrl}/api/technicians/$techId/profile?period=$_period'),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 8));
@@ -51,10 +66,11 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
         final s = body['stats'] as Map<String, dynamic>? ?? {};
         int n(String k) => int.tryParse('${s[k] ?? 0}') ?? 0;
         setState(() {
-          _assigned = n('assigned_today');
-          _completed = n('completed_today');
-          _pending = n('pending_today');
+          _assigned    = n('assigned_today');
+          _completed   = n('completed_today');
+          _pending     = n('pending_today');
           _rescheduled = n('rescheduled');
+          _totalDone   = n('total_done');
         });
       }
     } catch (_) {
@@ -68,39 +84,112 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
   Widget build(BuildContext context) {
     final v = _loading ? '–' : null;
     Widget gap() => const SizedBox(width: 6);
-    return Row(children: [
-      Expanded(
-        child: _Card(
-            label: 'Assigned',
-            value: v ?? '$_assigned',
-            icon: Icons.calendar_today_outlined,
-            color: AppColors.brandGreen),
-      ),
-      gap(),
-      Expanded(
-        child: _Card(
-            label: 'Completed',
-            value: v ?? '$_completed',
-            icon: Icons.check_circle_outline,
-            color: TechColors.info),
-      ),
-      gap(),
-      Expanded(
-        child: _Card(
-            label: 'Pending',
-            value: v ?? '$_pending',
-            icon: Icons.pending_outlined,
-            color: TechColors.warning),
-      ),
-      gap(),
-      Expanded(
-        child: _Card(
-            label: 'Rescheduled',
-            value: v ?? '$_rescheduled',
-            icon: Icons.update_rounded,
-            color: const Color(0xFF1565C0)),
-      ),
-    ]);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // Header: "Summary" label + period filter
+        Row(children: [
+          const Text('Summary',
+              style: TextStyle(
+                  fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+          const Spacer(),
+          PopupMenuButton<String>(
+            tooltip: 'Summary period',
+            initialValue: _period,
+            onSelected: _setPeriod,
+            position: PopupMenuPosition.under,
+            shape: const RoundedRectangleBorder(borderRadius: TechRadius.mdAll),
+            itemBuilder: (_) => [
+              for (final e in _periods.entries)
+                PopupMenuItem<String>(
+                  value: e.key,
+                  height: 44,
+                  child: Row(children: [
+                    SizedBox(
+                      width: 22,
+                      child: e.key == _period
+                          ? const Icon(Icons.check_rounded, size: 18, color: TechColors.brand)
+                          : null,
+                    ),
+                    const SizedBox(width: 6),
+                    Text(e.value,
+                        style: TextStyle(
+                            fontSize: 13.5,
+                            fontWeight: e.key == _period ? FontWeight.w700 : FontWeight.w500,
+                            color: e.key == _period ? TechColors.brand : TechColors.textPrimary)),
+                  ]),
+                ),
+            ],
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 36),
+              padding: const EdgeInsets.fromLTRB(12, 6, 6, 6),
+              decoration: BoxDecoration(
+                color: TechColors.brandSurface,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: AppColors.brandGreenLight),
+              ),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.calendar_month_outlined, size: 15, color: TechColors.brand),
+                const SizedBox(width: 6),
+                Text(_periods[_period] ?? 'Today',
+                    style: const TextStyle(
+                        fontSize: 12.5, fontWeight: FontWeight.w700, color: TechColors.brand)),
+                const Icon(Icons.keyboard_arrow_down_rounded, size: 20, color: TechColors.brand),
+              ]),
+            ),
+          ),
+        ]),
+        const SizedBox(height: 10),
+        if (_loading)
+          const TechLoadingState(label: 'Loading summary…')
+        else ...[
+          Row(children: [
+            Expanded(
+              child: _Card(
+                label: 'Assigned',
+                value: v ?? '$_assigned',
+                icon: Icons.calendar_today_outlined,
+                color: AppColors.brandGreen,
+              ),
+            ),
+            gap(),
+            Expanded(
+              child: _Card(
+                label: 'Completed',
+                value: v ?? '$_completed',
+                icon: Icons.check_circle_outline,
+                color: TechColors.info,
+              ),
+            ),
+            gap(),
+            Expanded(
+              child: _Card(
+                label: 'Pending',
+                value: v ?? '$_pending',
+                icon: Icons.pending_outlined,
+                color: TechColors.warning,
+              ),
+            ),
+            gap(),
+            Expanded(
+              child: _Card(
+                label: 'Rescheduled',
+                value: v ?? '$_rescheduled',
+                icon: Icons.update_rounded,
+                color: const Color(0xFF1565C0),
+              ),
+            ),
+          ]),
+          const SizedBox(height: 8),
+          Row(children: [
+            const Icon(Icons.star_outline_rounded, size: 16, color: Color(0xFF6A1B9A)),
+            const SizedBox(width: 6),
+            Text('All-time completed: $_totalDone',
+                style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+          ]),
+        ],
+      ],
+    );
   }
 }
 

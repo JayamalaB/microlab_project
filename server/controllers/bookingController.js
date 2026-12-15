@@ -397,6 +397,18 @@ exports.createBooking = async (req, res) => {
         const techId = parseInt(preferredTechnicianId, 10);
         logPreferred(`Step 2 — parsed techId=${techId} isInt=${Number.isInteger(techId)}`);
         if (Number.isInteger(techId) && techId > 0) {
+          // Log technician name at selection time
+          try {
+            const [[techRow]] = await db.execute(
+              `SELECT u.user_name FROM ip_technicians t LEFT JOIN ip_users u ON u.user_id = t.user_id WHERE t.technician_id = ? LIMIT 1`,
+              [techId]
+            );
+            const techName = techRow?.user_name || '(name not found)';
+            logPreferred(`Customer selected technician — id=${techId} name="${techName}" booking_id=${bookingId} ref=${bookingRef}`);
+            console.log(`[PREFERRED_TECH] Customer selected technician id=${techId} name="${techName}" for booking_id=${bookingId}`);
+          } catch (nameErr) {
+            logPreferred(`Name lookup failed — ${nameErr.message}`);
+          }
           logPreferred(`Step 3 — inserting into ip_technician_collection`);
           const [insResult] = await db.execute(
             `INSERT INTO ip_technician_collection (booking_id, technician_id, collection_status, collection_date, assigned_at)
@@ -2722,20 +2734,21 @@ exports.createFamilyBooking = async (req, res) => {
   const userId   = req.user.user_id;
 
   const {
-    members           = [],
-    availableSlotId   = null,
-    collectionDate    = null,
-    bookingType       = 'home_collection',
-    collectionAddress = null,
-    collectionPincode = null,
-    collectionCity    = null,
-    collectionLatitude  = null,
-    collectionLongitude = null,
-    branchId          = null,
-    paymentType       = 'pay_later',
-    razorpayPaymentId = null,
-    razorpayOrderId   = null,
-    notes             = null,
+    members                = [],
+    availableSlotId        = null,
+    collectionDate         = null,
+    bookingType            = 'home_collection',
+    collectionAddress      = null,
+    collectionPincode      = null,
+    collectionCity         = null,
+    collectionLatitude     = null,
+    collectionLongitude    = null,
+    branchId               = null,
+    paymentType            = 'pay_later',
+    razorpayPaymentId      = null,
+    razorpayOrderId        = null,
+    notes                  = null,
+    preferredTechnicianId  = null,
   } = req.body;
 
   blog(`[family-notes] req.body keys: ${Object.keys(req.body).join(', ')}`);
@@ -3002,6 +3015,74 @@ exports.createFamilyBooking = async (req, res) => {
     console.log('─────────────────────────────────────────────────\n');
 
     if (isPaid && razorpayPaymentId) captureRazorpayPayment(razorpayPaymentId, verifiedPayment.amount);
+
+    // Preferred technician — assign to every booking in the group (one row per booking_id)
+    if (preferredTechnicianId && bookingType === 'home_collection') {
+      const techId = parseInt(preferredTechnicianId, 10);
+      logPreferred(`─── [FAMILY] visitGroupId=${visitGroupId} preferredTechnicianId=${preferredTechnicianId} members=${createdBookings.length}`);
+      if (Number.isInteger(techId) && techId > 0) {
+        try {
+          const [[techRow]] = await db.execute(
+            `SELECT u.user_name FROM ip_technicians t LEFT JOIN ip_users u ON u.user_id = t.user_id WHERE t.technician_id = ? LIMIT 1`,
+            [techId]
+          );
+          const techName = techRow?.user_name || '(name not found)';
+          logPreferred(`[FAMILY] Customer selected technician — id=${techId} name="${techName}" visitGroupId=${visitGroupId}`);
+          console.log(`[PREFERRED_TECH][FAMILY] Customer selected technician id=${techId} name="${techName}" visitGroupId=${visitGroupId}`);
+
+          for (const { bookingId, bookingRef } of createdBookings) {
+            await db.execute(
+              `INSERT INTO ip_technician_collection (booking_id, technician_id, collection_status, collection_date, assigned_at)
+               VALUES (?, ?, 'assigned', (SELECT booking_date FROM ip_bookings WHERE booking_id = ?), NOW())
+               ON DUPLICATE KEY UPDATE technician_id = VALUES(technician_id), collection_status = 'assigned', assigned_at = NOW()`,
+              [bookingId, techId, bookingId]
+            );
+            await db.execute(
+              `UPDATE ip_bookings SET status = 'confirmed', updated_at = NOW() WHERE booking_id = ?`,
+              [bookingId]
+            );
+            logPreferred(`[FAMILY] Assigned booking_id=${bookingId} ref=${bookingRef} → technician_id=${techId}`);
+          }
+
+          // FCM notification — once for the whole group
+          (async () => {
+            try {
+              const [[techUser]] = await db.execute(
+                `SELECT u.user_notification_token, tll.fcm_token AS live_fcm_token, u.user_name, u.user_mobile_no
+                 FROM ip_technicians t
+                 LEFT JOIN ip_users u ON u.user_id = t.user_id
+                 LEFT JOIN ip_technician_live_location tll ON tll.technician_id = t.technician_id
+                 WHERE t.technician_id = ? LIMIT 1`,
+                [techId]
+              );
+              const fcmToken = techUser?.user_notification_token || techUser?.live_fcm_token;
+              const label = visitGroupId;
+              logPreferred(`[FAMILY] FCM — tech=${techUser?.user_name} fcmToken=${fcmToken ? fcmToken.slice(0, 20) + '…' : 'MISSING'}`);
+              if (fcmToken && messaging) {
+                await messaging.send({
+                  token: fcmToken,
+                  notification: {
+                    title: 'New Family Booking Request 🏥',
+                    body:  `A customer has requested you for family visit ${label}. Please check your app.`,
+                  },
+                  data: { visitGroupId: String(visitGroupId), bookingType: 'family' },
+                });
+                logPreferred(`[FAMILY] FCM sent ✅`);
+              } else {
+                logPreferred(`[FAMILY] FCM skipped (no token or messaging not init)`);
+              }
+            } catch (fcmErr) {
+              logPreferred(`[FAMILY] FCM error — ${fcmErr.message}`);
+            }
+          })();
+        } catch (assignErr) {
+          logPreferred(`[FAMILY] Assignment error — ${assignErr.message}`);
+          blog(`⚠️  Preferred technician assign failed (family) — ${assignErr.message}`);
+        }
+      }
+    } else {
+      logPreferred(`[FAMILY] Skipped — preferredTechnicianId=${preferredTechnicianId} bookingType=${bookingType}`);
+    }
 
     for (const { bookingId } of createdBookings) {
       syncBookingToClient(bookingId, {

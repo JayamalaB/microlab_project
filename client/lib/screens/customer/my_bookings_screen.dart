@@ -3408,6 +3408,7 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
+                  filled: false,
                   contentPadding: const EdgeInsets.symmetric(vertical: 11),
                 ),
               ),

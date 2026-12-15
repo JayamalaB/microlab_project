@@ -1402,6 +1402,13 @@ exports.getAll = async (req, res) => {
 // ── GET /api/technicians/preferred ───────────────────────────────────────────
 // Returns technicians with is_preferred=1 for customer selection at checkout.
 exports.getPreferred = async (req, res) => {
+  const PREFERRED_LOG = path.join(__dirname, '..', 'logs', 'preferred.log');
+  const logP = (msg) => {
+    const ist = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' });
+    const line = `[${ist}] ${msg}\n`;
+    process.stdout.write(line);
+    fs.appendFileSync(PREFERRED_LOG, line, 'utf8');
+  };
   try {
     const [rows] = await db.execute(`
       SELECT
@@ -1416,9 +1423,13 @@ exports.getPreferred = async (req, res) => {
         AND t.technician_active = 1
       ORDER BY u.user_name ASC
     `);
+    const names = rows.map(r => `${r.name}(id=${r.technician_id})`).join(', ') || '(none)';
+    logP(`GET /api/technicians/preferred — returned ${rows.length} technician(s): ${names}`);
     res.json({ success: true, data: rows });
   } catch (e) {
     console.error('[technicianController.getPreferred]', e.message);
+    fs.appendFileSync(PREFERRED_LOG,
+      `[${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })}] ERROR — ${e.message}\n`, 'utf8');
     res.status(500).json({ success: false, message: e.message });
   }
 };

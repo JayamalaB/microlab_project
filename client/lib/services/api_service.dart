@@ -1606,6 +1606,7 @@ class ApiService {
     String? razorpayPaymentId,
     String? razorpayOrderId,
     String? notes,
+    int? preferredTechnicianId,
   }) async {
     final token = await getToken();
     if (token == null) return null;
@@ -1614,17 +1615,18 @@ class ApiService {
         'members':     members,
         'bookingType': bookingType,
         'paymentType': paymentType,
-        if (availableSlotId     != null) 'availableSlotId':    availableSlotId,
-        if (collectionDate      != null) 'collectionDate':     collectionDate,
-        if (collectionAddress   != null) 'collectionAddress':  collectionAddress,
-        if (collectionPincode   != null) 'collectionPincode':  collectionPincode,
-        if (collectionCity      != null) 'collectionCity':     collectionCity,
-        if (collectionLatitude  != null) 'collectionLatitude': collectionLatitude,
-        if (collectionLongitude != null) 'collectionLongitude': collectionLongitude,
-        if (branchId            != null) 'branchId':           branchId,
-        if (razorpayPaymentId   != null) 'razorpayPaymentId':  razorpayPaymentId,
-        if (razorpayOrderId     != null) 'razorpayOrderId':    razorpayOrderId,
-        if (notes != null && notes.isNotEmpty) 'notes': notes,
+        if (availableSlotId        != null) 'availableSlotId':       availableSlotId,
+        if (collectionDate         != null) 'collectionDate':        collectionDate,
+        if (collectionAddress      != null) 'collectionAddress':     collectionAddress,
+        if (collectionPincode      != null) 'collectionPincode':     collectionPincode,
+        if (collectionCity         != null) 'collectionCity':        collectionCity,
+        if (collectionLatitude     != null) 'collectionLatitude':    collectionLatitude,
+        if (collectionLongitude    != null) 'collectionLongitude':   collectionLongitude,
+        if (branchId               != null) 'branchId':              branchId,
+        if (razorpayPaymentId      != null) 'razorpayPaymentId':     razorpayPaymentId,
+        if (razorpayOrderId        != null) 'razorpayOrderId':       razorpayOrderId,
+        if (notes != null && notes.isNotEmpty) 'notes':              notes,
+        if (preferredTechnicianId  != null) 'preferredTechnicianId': preferredTechnicianId,
       };
       final res = await _client.post(
         Uri.parse('$baseUrl/api/bookings/family'),

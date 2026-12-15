@@ -1110,24 +1110,27 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                               _headerAvatar(),
                               const SizedBox(width: 12),
                               Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      'Welcome, ${_techName.isNotEmpty ? _techName.split(RegExp(r"\s+")).first : "Phlebotomist"}!',
-                                      style: const TextStyle(
-                                          color: Colors.white,
-                                          fontSize: 17,
-                                          fontWeight: FontWeight.w700),
-                                      overflow: TextOverflow.ellipsis,
-                                    ),
-                                    const SizedBox(height: 2),
-                                    const Text(
-                                      'Keep up the great work!',
-                                      style: TextStyle(color: Colors.white70, fontSize: 12),
-                                    ),
-                                  ],
+                                child: GestureDetector(
+                                  onTap: () => _onNavTap(_profileTab),
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text(
+                                        'Welcome, ${_techName.isNotEmpty ? _techName.split(RegExp(r"\s+")).first : "Phlebotomist"}!',
+                                        style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 17,
+                                            fontWeight: FontWeight.w700),
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                      const SizedBox(height: 2),
+                                      const Text(
+                                        'Keep up the great work!',
+                                        style: TextStyle(color: Colors.white70, fontSize: 12),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                               _isTogglingOnline

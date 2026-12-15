@@ -10,7 +10,7 @@ import 'package:microlab/widgets/customer/cx_widgets.dart';
 /// - Peek carousel: centre banner 86% wide, side banners peek slightly smaller.
 /// - Arrows (‹ ›) over the left/right edges for manual navigation.
 /// - Dots inside the banner, bottom centre.
-/// - Height capped at 160 px regardless of the image's own ratio.
+/// - Height capped at 100 px regardless of the image's own ratio.
 /// - Reloads when [reloadTick] changes (Home's pull-to-refresh).
 class HomeBannerSlider extends StatefulWidget {
   final int reloadTick;
@@ -25,7 +25,7 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
   static const double _viewport = 0.86;
   static const double _gap = 8;
   static const double _sideScale = 0.92;
-  static const double _maxHeight = 160;
+  static const double _maxHeight = 100;
 
   final PageController _controller = PageController(initialPage: _loopStart, viewportFraction: _viewport);
   int _page = _loopStart;

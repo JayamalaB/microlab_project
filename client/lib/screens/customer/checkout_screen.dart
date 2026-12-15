@@ -787,9 +787,10 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       collectionLatitude:  _lat,
       collectionLongitude: _lng,
       branchId:            widget.branchId,
-      paymentType:         isPayNow ? 'full' : 'pay_later',
-      razorpayPaymentId:   isPayNow ? razorpayPaymentId : null,
-      notes:               _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
+      paymentType:            isPayNow ? 'full' : 'pay_later',
+      razorpayPaymentId:      isPayNow ? razorpayPaymentId : null,
+      notes:                  _notesController.text.trim().isEmpty ? null : _notesController.text.trim(),
+      preferredTechnicianId:  _chosenPreferredTechnicianId,
     );
 
     if (!mounted) return;
@@ -3702,6 +3703,7 @@ class _AddTestToCartSheetState extends State<_AddTestToCartSheet> {
                   border: InputBorder.none,
                   enabledBorder: InputBorder.none,
                   focusedBorder: InputBorder.none,
+                  filled: false,
                   contentPadding: const EdgeInsets.symmetric(vertical: 11),
                 ),
               ),
@@ -4445,6 +4447,7 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
               border: InputBorder.none,
               enabledBorder: InputBorder.none,
               focusedBorder: InputBorder.none,
+              filled: false,
               contentPadding: const EdgeInsets.symmetric(vertical: 11),
             ),
           ),
