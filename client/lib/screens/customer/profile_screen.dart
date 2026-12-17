@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/models.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
+import 'package:microlab/utils/legal_links.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 Future<void> _confirmLogout(BuildContext context, VoidCallback onLogout) async {
@@ -243,7 +244,14 @@ class ProfileScreen extends StatelessWidget {
             onTap: onHelpSupport,
           )),
           const SizedBox(width: 10),
-          const Expanded(child: SizedBox()),
+          Expanded(child: _GridMenuCard(
+            icon: Icons.privacy_tip_outlined,
+            label: 'Privacy Policy',
+            subtitle: 'How we use\nyour data',
+            iconColor: const Color(0xFF455A64),
+            iconBg: const Color(0xFFECEFF1),
+            onTap: () => openPrivacyPolicy(context),
+          )),
         ]),
 
         const SizedBox(height: 20),

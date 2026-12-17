@@ -7,6 +7,7 @@ import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/services/api_service.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/legal_links.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
 import 'package:package_info_plus/package_info_plus.dart';
@@ -554,7 +555,21 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
           ),
 
 
-        const SizedBox(height: 24),
+        const SizedBox(height: 16),
+        Center(
+          child: TextButton.icon(
+            onPressed: () => openPrivacyPolicy(context),
+            icon: const Icon(Icons.privacy_tip_outlined, size: 16, color: AppColors.brandGreen),
+            label: const Text('Privacy Policy',
+                style: TextStyle(
+                    color: AppColors.brandGreen,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    decoration: TextDecoration.underline,
+                    decorationColor: AppColors.brandGreen)),
+          ),
+        ),
+        const SizedBox(height: 8),
         FutureBuilder<PackageInfo>(
           future: PackageInfo.fromPlatform(),
           builder: (_, snap) {
