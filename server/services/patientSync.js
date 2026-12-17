@@ -51,6 +51,7 @@ const path  = require('path');
 const db    = require('../config/db');
 const { buildSecureId } = require('../utils/secureId');
 const { getSecret, refreshSecret } = require('./secretCache');
+const { logAsmx } = require('./asmxLogger');
 
 const ENDPOINT_LABEL = 'PatientUpdate';   // ip_asmx_logs.endpoint
 const USER_TYPE      = 'patient_user';    // what ASMX expects for customer edits
@@ -247,25 +248,14 @@ function _responseJson(raw, reply) {
 // in patientJson, response_payload = ASMX's JSON (no XML wrapper). The URL,
 // signed string and raw XML are in patient_sync.log. Never the secret.
 async function _logAttempt({ payload, httpStatus, raw, reply, ok, errorMessage }) {
-  const request  = payload;
-  const response = _responseJson(raw, reply);
-  try {
-    await db.execute(
-      `INSERT INTO ip_asmx_logs
-         (endpoint, booking_ref, booking_id, mobile_no,
-          request_payload, response_payload, http_status, success, error_message)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        ENDPOINT_LABEL, null, null, payload.mobile_no,
-        JSON.stringify(request),
-        response ? JSON.stringify(response) : null,
-        httpStatus, ok ? 1 : 0,
-        errorMessage ? String(errorMessage).slice(0, 500) : null,
-      ]
-    );
-  } catch (e) {
-    console.error('[patientSync] ip_asmx_logs insert failed:', e.message);
-  }
+  await logAsmx(ENDPOINT_LABEL, {
+    mobileNo: payload.mobile_no,
+    request: payload,
+    response: _responseJson(raw, reply),
+    httpStatus,
+    success: ok,
+    errorMessage,
+  });
 }
 
 // ── Deliver (shared by the save-first flow and the retry job) ────────────────
