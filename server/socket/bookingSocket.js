@@ -3730,6 +3730,23 @@ module.exports.emitCollectionOtpVerified = function (bookingId, technicianId, ve
   clog(`[collection_otp_verified] booking=${bookingId} technician=${technicianId} by=${payload.verifiedBy} techSocket=${tech?.socketId ? 'yes' : 'offline'}`);
 };
 
+// The technician changed their branches on the profile (technicianController
+// _saveProfile): reload their allowed branches and default branch into the
+// online pools, so the next booking search uses them without a re-login.
+module.exports.refreshTechnicianBranches = async function (technicianId, defaultBranchId = null) {
+  const branchIds = await _loadTechnicianBranchIds(technicianId);
+  for (const map of [onlineTechnicians, fcmOnlineTechnicians]) {
+    for (const key of [Number(technicianId), String(technicianId)]) {
+      const entry = map.get(key);
+      if (entry) {
+        map.set(key, { ...entry, branchIds, ...(defaultBranchId != null ? { branchId: defaultBranchId } : {}) });
+      }
+    }
+  }
+  log('🏢', 'TECH_BRANCHES_EDITED', '-',
+    `tech_id=${technicianId} default=${defaultBranchId ?? '-'} allowed=[${[...branchIds].join(',')}]`);
+};
+
 module.exports.freeTechnician = _freeTechnician;
 module.exports.stopDispatch =(bookingId) => (_io ? _stopDispatch(_io, bookingId) : false);
 module.exports.forceTechnicianOffline = _forceTechnicianOffline;

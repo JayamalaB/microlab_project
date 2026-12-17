@@ -51,14 +51,19 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
   // ── Profile fields (loaded from SharedPreferences + API) ─────────────────────
   String _name           = '';
   String _email          = '';
-  String _technicianCode = '';
   String _branchName     = '';
   String _photoUrl       = '';
-  String _techCity       = '';
   bool _saving     = false;
   bool _photoBusy  = false;
   List<Map<String, dynamic>> _branches = [];
   bool _branchesLoaded = false;
+
+  // ── Branch editing (pencil): choose from the branch list, one is default ──
+  List<Map<String, dynamic>> _branchOptions = []; // GET /branch-options
+  bool _optionsLoading = false;
+  String? _optionsError;
+  final Set<int> _editBranchIds = {};
+  int? _editDefaultId;
 
   late TextEditingController _nameCtrl;
   late TextEditingController _emailCtrl;
@@ -101,8 +106,6 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
 
     final name    = prefs.getString('user_name')       ?? '';
     final email   = prefs.getString('user_email')      ?? '';
-    final code    = prefs.getString('technician_code') ?? '';
-    final city    = prefs.getString('tech_city')       ?? '';
     final photo   = prefs.getString('tech_photo')      ?? '';
     final techId  = prefs.getInt('user_id')            ?? 0;
 
@@ -110,10 +113,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       setState(() {
         _name           = name;
         _email          = email;
-        _technicianCode = code;
-        _branchName     = city;
         _photoUrl       = photo;
-        _techCity       = city;
         _nameCtrl.text  = name;
         _emailCtrl.text = email;
       });
@@ -193,12 +193,74 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
         ),
       );
 
-  void _startEdit() => setState(() => _isEditing = true);
+  // The current branches as ids + default, to start editing from.
+  void _resetBranchEdit() {
+    _editBranchIds
+      ..clear()
+      ..addAll(_branches.map((b) => (b['branchId'] as num?)?.toInt()).whereType<int>());
+    final def = _branches.firstWhere((b) => b['isDefault'] == true, orElse: () => const {});
+    _editDefaultId = (def['branchId'] as num?)?.toInt() ?? (_editBranchIds.isEmpty ? null : _editBranchIds.first);
+  }
+
+  void _startEdit() {
+    setState(() {
+      _isEditing = true;
+      _resetBranchEdit();
+    });
+    if (_branchOptions.isEmpty) _loadBranchOptions();
+  }
+
+  Future<void> _loadBranchOptions() async {
+    setState(() { _optionsLoading = true; _optionsError = null; });
+    final res = await ApiService.getTechnicianBranchOptions();
+    if (!mounted) return;
+    setState(() {
+      _optionsLoading = false;
+      if (res['success'] == true) {
+        _branchOptions = (res['data'] as List? ?? []).cast<Map<String, dynamic>>();
+        // A current branch that can't be chosen (no branch code) can't be
+        // sent to ASMX either, so it isn't kept ticked out of sight.
+        final choosable = _branchOptions.map((o) => (o['branch_id'] as num).toInt()).toSet();
+        _editBranchIds.retainWhere(choosable.contains);
+        if (_editDefaultId != null && !_editBranchIds.contains(_editDefaultId)) {
+          _editDefaultId = _editBranchIds.isEmpty ? null : _editBranchIds.first;
+        }
+      } else {
+        _optionsError = AppMessages.serverMessage(res['message'],
+            fallback: 'Couldn\'t load the branch list.');
+      }
+    });
+  }
+
+  void _toggleBranch(int id, bool on) {
+    setState(() {
+      if (on) {
+        _editBranchIds.add(id);
+        _editDefaultId ??= id;
+      } else {
+        _editBranchIds.remove(id);
+        if (_editDefaultId == id) _editDefaultId = _editBranchIds.isEmpty ? null : _editBranchIds.first;
+      }
+    });
+  }
+
+  // Whether the chosen branches differ from the saved ones.
+  bool get _branchesChanged {
+    final saved = _branches.map((b) => (b['branchId'] as num?)?.toInt()).whereType<int>().toSet();
+    final savedDefault = (_branches.firstWhere((b) => b['isDefault'] == true,
+        orElse: () => const {})['branchId'] as num?)?.toInt();
+    return saved.length != _editBranchIds.length
+        || !saved.containsAll(_editBranchIds)
+        || savedDefault != _editDefaultId;
+  }
 
   void _cancelEdit() {
     _nameCtrl.text = _name;
     _emailCtrl.text = _email;
-    setState(() => _isEditing = false);
+    setState(() {
+      _isEditing = false;
+      _resetBranchEdit();
+    });
   }
 
   Future<void> _confirmLogout() async {
@@ -214,7 +276,8 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     if (confirmed == true) widget.onLogout();
   }
 
-  // Saves name + email on the server (ip_users), then locally.
+  // Saves name + email (and the branches, when changed) on the server — sent to
+  // ASMX first, saved only if ASMX accepts — then locally.
   Future<void> _save() async {
     if (_saving) return;
     final name  = _nameCtrl.text.trim().replaceAll(RegExp(r'\s+'), ' ');
@@ -223,8 +286,24 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       AppMessages.error(context, 'Enter your full name');
       return;
     }
+    final sendBranches = _branchesChanged;
+    if (sendBranches) {
+      if (_editBranchIds.isEmpty) {
+        AppMessages.error(context, 'Choose at least one branch');
+        return;
+      }
+      if (_editDefaultId == null || !_editBranchIds.contains(_editDefaultId)) {
+        AppMessages.error(context, 'Choose your default branch');
+        return;
+      }
+    }
     setState(() => _saving = true);
-    final res = await ApiService.updateTechnicianProfile(name: name, email: email);
+    final res = await ApiService.updateTechnicianProfile(
+      name: name,
+      email: email,
+      branchIds: sendBranches ? _editBranchIds.toList() : null,
+      defaultBranchId: sendBranches ? _editDefaultId : null,
+    );
     if (!mounted) return;
     if (res['success'] == true) {
       final prefs = await SharedPreferences.getInstance();
@@ -232,14 +311,21 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       await prefs.setString('user_email', email);
       SocketService.instance.userName = name; // Dashboard "Welcome, …"
       if (!mounted) return;
+      final savedBranches = (res['branches'] as List?)?.cast<Map<String, dynamic>>();
       setState(() {
         _name = name;
         _email = email;
         _nameCtrl.text = name;
         _emailCtrl.text = email;
+        if (savedBranches != null) {
+          _branches = savedBranches;
+          final def = savedBranches.firstWhere((b) => b['isDefault'] == true, orElse: () => const {});
+          if ((def['name'] as String? ?? '').isNotEmpty) _branchName = def['name'] as String;
+        }
         _isEditing = false;
         _saving = false;
       });
+      if (sendBranches && savedBranches == null) _reload();
       widget.onProfileChanged?.call();
       AppMessages.success(context, 'Profile updated');
     } else {
@@ -335,6 +421,86 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       AppMessages.error(context, AppMessages.serverMessage(res['message'],
           fallback: 'We couldn\'t update your photo. Please try again.'));
     }
+  }
+
+  // Branch list with a tick per branch; a ticked branch can be made the default.
+  Widget _buildBranchEditor() {
+    if (_optionsLoading) {
+      return const Padding(
+        padding: EdgeInsets.symmetric(vertical: 20),
+        child: Center(child: SizedBox(width: 22, height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.brandGreen))),
+      );
+    }
+    if (_optionsError != null) {
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        TechBanner(tone: TechTone.warning, message: _optionsError!),
+        TextButton(onPressed: _loadBranchOptions, child: const Text('Try again')),
+      ]);
+    }
+    if (_branchOptions.isEmpty) {
+      return const TechBanner(tone: TechTone.warning, message: 'No branches available to choose.');
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const Padding(
+        padding: EdgeInsets.only(bottom: 8),
+        child: Text('Tick the branches you work at and set one as default.', style: TechText.caption),
+      ),
+      ..._branchOptions.map((o) {
+        final id        = (o['branch_id'] as num).toInt();
+        final ticked    = _editBranchIds.contains(id);
+        final isDefault = ticked && _editDefaultId == id;
+        final place     = [o['city'], o['pincode']]
+            .map((v) => (v ?? '').toString().trim())
+            .where((v) => v.isNotEmpty)
+            .join(' - ');
+        return Padding(
+          padding: const EdgeInsets.only(bottom: TechSpace.sm),
+          child: Material(
+            color: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: TechRadius.mdAll,
+              side: BorderSide(color: ticked ? TechColors.brand : TechColors.border, width: ticked ? 1.4 : 1),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: _saving ? null : () => _toggleBranch(id, !ticked),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 52),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 6, 8, 6),
+                  child: Row(children: [
+                    Checkbox(
+                      value: ticked,
+                      activeColor: AppColors.brandGreen,
+                      onChanged: _saving ? null : (v) => _toggleBranch(id, v == true),
+                    ),
+                    Expanded(
+                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                        Text(o['branch_name'] as String? ?? '—',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700,
+                                color: AppColors.textPrimary)),
+                        if (place.isNotEmpty)
+                          Text(place, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                      ]),
+                    ),
+                    if (isDefault)
+                      const TechStatusChip(label: 'Default', tone: TechTone.brand)
+                    else if (ticked)
+                      TextButton(
+                        onPressed: _saving ? null : () => setState(() => _editDefaultId = id),
+                        child: const Text('Set default', style: TextStyle(fontSize: 12.5)),
+                      ),
+                  ]),
+                ),
+              ),
+            ),
+          ),
+        );
+      }),
+    ]);
   }
 
   @override
@@ -478,15 +644,8 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
                   value: '+91 ${widget.mobile}'),
               const _HDivider(),
 
-              // ── Employee ID (locked) ──────────────────────
-              _LockedRow(
-                  icon: Icons.badge_outlined,
-                  label: 'Employee ID',
-                  value: _technicianCode.isNotEmpty ? _technicianCode : '—'),
-              const _HDivider(),
-
-              // ── Branch (locked) ───────────────────────────
-              _LockedRow(
+              // ── Branch (default; changed under My Branches) ─
+              _InfoRow(
                   icon: Icons.location_on_outlined,
                   label: 'Branch',
                   value: _branchName.isNotEmpty ? _branchName : '—'),
@@ -505,54 +664,49 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
                     icon: Icons.email_outlined,
                     label: 'Email',
                     value: _email.isNotEmpty ? _email : '—'),
-              const _HDivider(),
-
-              // ── City (locked) ──────────────────────────────
-              _LockedRow(
-                  icon: Icons.location_city_outlined,
-                  label: 'City',
-                  value: _techCity.isNotEmpty ? _techCity : '—'),
-
-              // ── Save / Cancel ─────────────────────────────
-              if (_isEditing) ...[
-                const SizedBox(height: 20),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TechButton.secondary(
-                        onPressed: _saving ? null : _cancelEdit,
-                        label: 'Cancel',
-                        compact: true,
-                      ),
-                    ),
-                    const SizedBox(width: TechSpace.md),
-                    Expanded(
-                      child: TechButton(
-                        onPressed: _saving ? null : _save,
-                        loading: _saving,
-                        label: 'Save Changes',
-                        compact: true,
-                      ),
-                    ),
-                  ],
-                ),
-              ],
             ],
           ),
         ),
 
         const SizedBox(height: 24),
 
-        // ── My Branches ───────────────────────────────────────────────────
+        // ── My Branches (edit mode: tick branches, pick the default) ───────
         const _SectionTitle('My Branches'),
         const SizedBox(height: 10),
-        if (_branches.isNotEmpty)
+        if (_isEditing)
+          _buildBranchEditor()
+        else if (_branches.isNotEmpty)
           ..._branches.map((b) => _BranchTile(branch: b))
         else if (_branchesLoaded)
           const TechBanner(
             tone: TechTone.warning,
-            message: 'No branch assigned yet. Please contact your admin.',
+            message: 'No branch assigned yet. Tap ✎ to choose your branches.',
           ),
+
+        // ── Save / Cancel (name, email and branches together) ─────────────
+        if (_isEditing) ...[
+          const SizedBox(height: 16),
+          Row(
+            children: [
+              Expanded(
+                child: TechButton.secondary(
+                  onPressed: _saving ? null : _cancelEdit,
+                  label: 'Cancel',
+                  compact: true,
+                ),
+              ),
+              const SizedBox(width: TechSpace.md),
+              Expanded(
+                child: TechButton(
+                  onPressed: _saving ? null : _save,
+                  loading: _saving,
+                  label: 'Save Changes',
+                  compact: true,
+                ),
+              ),
+            ],
+          ),
+        ],
 
 
         const SizedBox(height: 16),

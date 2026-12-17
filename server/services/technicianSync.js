@@ -1,9 +1,10 @@
 // ─────────────────────────────────────────────────────────────────────────────
 // Technician profile edits → Jayamala/ASMX "technician_update".
 // ─────────────────────────────────────────────────────────────────────────────
-// A technician edits their name, email or photo. For a technician linked to
-// ASMX (has technician_id_ref) the new details are sent to ASMX FIRST and saved
-// here only when ASMX answers "success" (technicianController: _saveProfile).
+// A technician edits their name, email, photo or branches. For a technician
+// linked to ASMX (has technician_id_ref) the new details are sent to ASMX FIRST
+// and saved here only when ASMX answers "success" (technicianController:
+// _saveProfile). Every field is sent on every update.
 // Same idea, request wrapper and reply handling as services/patientSync.js.
 //
 // Settings (server/.env):
@@ -15,8 +16,10 @@
 // Request: POST, application/x-www-form-urlencoded, technicianJson=<JSON>
 //   { mobile_no, user_type: "technician", timestamp, secure_id,
 //     action: "technician_update", technician_id: <technician_id_ref, text>,
-//     technician_details: { name, email, tech_photo } }   — empty values are ""
-//   The field names are the ones TechnicianLoginCheck returns.
+//     name, email, tech_photo: <base64 of an uploaded photo, else "">,
+//     AssignBranchId: "<default branch code>", branch_Id: ["<code>", …] }
+//   Empty values are "". Branch values are ASMX branch codes
+//   (ip_branches.branch_code); the key names are the ASMX technician list's.
 //
 // Every attempt is written to ip_asmx_logs (endpoint TechnicianUpdate) and, as
 // one block per update like patient_sync.log, to server/logs/technician_sync.log.
@@ -57,9 +60,11 @@ const _text = (v) => (v == null ? '' : String(v).trim());
 
 const isConfigured = () => Boolean(process.env.ASMX_TECHNICIAN_UPDATE_URL);
 
-// Reads a locally-uploaded technician photo and returns its base64 string.
-// Returns '' if the URL is not a local upload or the file cannot be read.
-const _LOCAL_PHOTO_RE = /\/uploads\/(technician_\d+_[A-Za-z0-9_.-]+)$/;
+// Reads a local technician photo and returns its base64 string: an app upload
+// (technician_<id>_…) or the registry photo saved at login
+// (asmx_technician_<id>.jpg/png, authController). Returns '' if the URL is
+// neither or the file cannot be read.
+const _LOCAL_PHOTO_RE = /\/uploads\/(technician_\d+_[A-Za-z0-9_.-]+|asmx_technician_\d+\.(?:jpg|png))$/;
 async function _photoBase64(techPhotoUrl) {
   const m = _LOCAL_PHOTO_RE.exec(String(techPhotoUrl ?? ''));
   if (!m) return '';
@@ -85,6 +90,9 @@ function buildPayload(tech, secret, timestamp = Math.floor(Date.now() / 1000)) {
     name:          _text(tech.name),
     email:         _text(tech.email),
     tech_photo:    _text(tech.tech_photo),            // base64 bytes or ''
+    AssignBranchId: _text(tech.default_branch_code),  // default branch code
+    branch_Id:     (Array.isArray(tech.branch_codes) ? tech.branch_codes : [])
+      .map(_text).filter(Boolean),                     // every branch code, default first
   };
 }
 
@@ -122,7 +130,8 @@ async function _attempt(tech, secret, lines) {
 
 /**
  * Sends the details about to be saved. The caller saves only when ok. Never throws.
- * @param {{ technician_id_ref, mobile, name, email, tech_photo }} tech  the NEW values
+ * @param {{ technician_id_ref, mobile, name, email, tech_photo,
+ *           default_branch_code, branch_codes }} tech  the NEW values
  * @returns {Promise<{ ok: boolean, kind: 'success'|'refused'|'down', message: string|null }>}
  */
 async function sendBeforeSave(tech) {

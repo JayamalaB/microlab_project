@@ -999,6 +999,10 @@ class ApiService {
     Uint8List? photoBytes,
     String photoFilename = 'profile.jpg',
     bool removePhoto = false,
+    // Branches: our branch ids, and the default one (must be among them).
+    // Sent together, or both left out to keep the current branches.
+    List<int>? branchIds,
+    int? defaultBranchId,
   }) async {
     final token = await getToken();
     if (token == null) return {'success': false, 'message': 'Not logged in'};
@@ -1008,6 +1012,10 @@ class ApiService {
       if (name != null) req.fields['name'] = name;
       if (email != null) req.fields['email'] = email;
       if (removePhoto) req.fields['remove_photo'] = 'true';
+      if (branchIds != null && defaultBranchId != null) {
+        req.fields['branch_ids'] = jsonEncode(branchIds);
+        req.fields['default_branch_id'] = '$defaultBranchId';
+      }
       if (photoBytes != null) {
         req.files.add(http.MultipartFile.fromBytes('photo', photoBytes,
             filename: photoFilename,
@@ -1018,6 +1026,23 @@ class ApiService {
       return jsonDecode(res.body) as Map<String, dynamic>;
     } catch (e) {
       debugPrint('[updateTechnicianProfile] ERROR: $e');
+      return {'success': false, 'message': 'Network error'};
+    }
+  }
+
+  /// Branches a technician can choose on their profile (active, with a branch
+  /// code): {success, data: [{branch_id, branch_name, branch_code, address, city, pincode}]}.
+  static Future<Map<String, dynamic>> getTechnicianBranchOptions() async {
+    final token = await getToken();
+    if (token == null) return {'success': false, 'message': 'Not logged in'};
+    try {
+      final res = await _client.get(
+        Uri.parse('$baseUrl/api/technicians/branch-options'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 15));
+      return jsonDecode(res.body) as Map<String, dynamic>;
+    } catch (e) {
+      debugPrint('[getTechnicianBranchOptions] ERROR: $e');
       return {'success': false, 'message': 'Network error'};
     }
   }

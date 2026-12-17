@@ -15,6 +15,7 @@ const technicianSync = require('../../services/technicianSync');
 const TECH = {
   technician_id_ref: '0262', mobile: '9888888888',
   name: 'Ravi Kumar', email: null, tech_photo: 'https://x.test/uploads/technician_7_1_a.jpg',
+  default_branch_code: '25', branch_codes: ['25', '03'],
 };
 const sign = (secret, b) => crypto.createHmac('sha256', secret)
   .update(`${b.mobile_no}|${b.user_type}|${b.timestamp}`).digest('hex');
@@ -55,8 +56,45 @@ test('sends the agreed JSON in one form field, correctly signed', async () => {
     mobile_no: '9888888888', user_type: 'technician',
     timestamp: expect.stringMatching(/^\d{10}$/), secure_id: sign('test-only-secret', b),
     action: 'technician_update', technician_id: '0262',
-    technician_details: { name: 'Ravi Kumar', email: '', tech_photo: TECH.tech_photo },
+    name: 'Ravi Kumar', email: '',
+    tech_photo: '',                       // this test's photo file doesn't exist → ''
+    AssignBranchId: '25', branch_Id: ['25', '03'],
   });
+});
+
+test('an uploaded photo is sent as plain base64 (no data: prefix)', async () => {
+  const fs = require('fs');
+  const path = require('path');
+  const file = `technician_7_${Date.now()}_b64test.jpg`;
+  const full = path.join(__dirname, '..', '..', 'uploads', file);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, Buffer.from('fake-jpeg-bytes'));
+  try {
+    await technicianSync.sendBeforeSave({ ...TECH, tech_photo: `https://x.test/uploads/${file}` });
+    expect(sent().tech_photo).toBe(Buffer.from('fake-jpeg-bytes').toString('base64'));
+  } finally {
+    fs.unlinkSync(full);
+  }
+});
+
+test('the registry photo saved at login (asmx_technician_<id>.jpg) is sent as base64 too', async () => {
+  const fs = require('fs');
+  const path = require('path');
+  const file = 'asmx_technician_999007.jpg';
+  const full = path.join(__dirname, '..', '..', 'uploads', file);
+  fs.mkdirSync(path.dirname(full), { recursive: true });
+  fs.writeFileSync(full, Buffer.from('registry-jpeg-bytes'));
+  try {
+    await technicianSync.sendBeforeSave({ ...TECH, tech_photo: `https://x.test/uploads/${file}` });
+    expect(sent().tech_photo).toBe(Buffer.from('registry-jpeg-bytes').toString('base64'));
+  } finally {
+    fs.unlinkSync(full);
+  }
+});
+
+test('no branches known: AssignBranchId "" and branch_Id []', async () => {
+  await technicianSync.sendBeforeSave({ ...TECH, default_branch_code: null, branch_codes: undefined });
+  expect(sent()).toMatchObject({ AssignBranchId: '', branch_Id: [] });
 });
 
 test('the form field name comes from ASMX_TECHNICIAN_UPDATE_PARAM', async () => {

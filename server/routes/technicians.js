@@ -52,8 +52,10 @@ router.post('/remove-visit-member',     auth, requireTechnician, technicianContr
 router.get('/patient-lookup',           auth, requireTechnician, technicianController.lookupPatient);
 router.get('/booking-family',           auth, requireTechnician, technicianController.getBookingFamily);
 router.post('/cancel-booking',          auth, requireTechnician, technicianController.cancelAssignedBooking);
-// Name, email and photo in one call (multipart; JSON without a photo also works)
+// Name, email, photo and branches in one call (multipart; JSON without a photo also works)
 router.put('/profile',                  auth, requireTechnician, receivePhoto, technicianController.updateProfile);
+// Branches a technician can pick on their profile (active, with a branch_code)
+router.get('/branch-options',           auth, requireTechnician, technicianController.getBranchOptions);
 // Older app versions only
 router.post('/profile/photo',           auth, requireTechnician, receivePhoto, technicianController.uploadProfilePhoto);
 router.delete('/profile/photo',         auth, requireTechnician, technicianController.removeProfilePhoto);

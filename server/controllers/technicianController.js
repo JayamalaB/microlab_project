@@ -15,7 +15,7 @@ const { forceTechnicianOffline, unassignAndRedispatch } = require('../socket/boo
 const dbLogger = require('../utils/dbLogger');
 const sessions = require('../services/userSessions');
 const technicianSync = require('../services/technicianSync');
-const { getTechnicianBranches } = require('../services/technicianBranches');
+const { getTechnicianBranches, clearTechnicianBranchCache } = require('../services/technicianBranches');
 const serviceChargeSvc = require('../services/serviceCharge');
 const { verifyRazorpayPayment } = require('../services/razorpayVerify');
 const { captureRazorpayPayment } = require('../services/razorpayCapture');
@@ -476,12 +476,28 @@ const PROFILE_EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 // three details; nothing is saved here unless ASMX answers "success". Without a
 // link, or before ASMX_TECHNICIAN_UPDATE_URL is set, it is saved here only.
 // `newPhotoUrl` is this request's uploaded file, deleted again if not saved.
+// The technician's branches as ASMX codes: { codes: ["25","03"], defaultCode: "25" }.
+// The default is always in the list. A technician with no default code yet
+// (local-fallback login) uses their own branch's code.
+function _currentBranchCodes(row) {
+  let codes = row?.branch_ids;
+  if (typeof codes === 'string') {
+    try { codes = JSON.parse(codes); } catch { codes = []; }
+  }
+  codes = (Array.isArray(codes) ? codes : []).map((c) => String(c ?? '').trim()).filter(Boolean);
+  const defaultCode = String(row?.default_branch_id ?? '').trim() || String(row?.own_branch_code ?? '').trim() || null;
+  if (defaultCode && !codes.includes(defaultCode)) codes.unshift(defaultCode);
+  return { codes, defaultCode };
+}
+
 async function _saveProfile(technicianId, change, newPhotoUrl = null) {
   const discardUpload = () => { if (newPhotoUrl) _deleteOwnPhotoFile(newPhotoUrl, technicianId); };
   let asmxSync = 'local';
   try {
     const [[current]] = await db.execute(
-      `SELECT u.user_name, u.user_email, u.user_mobile_no, t.technician_id_ref, t.tech_photo
+      `SELECT u.user_name, u.user_email, u.user_mobile_no, t.technician_id_ref, t.tech_photo,
+              t.branch_id, t.branch_ids, t.default_branch_id,
+              (SELECT b.branch_code FROM ip_branches b WHERE b.branch_id = t.branch_id LIMIT 1) AS own_branch_code
        FROM ip_technicians t JOIN ip_users u ON u.user_id = t.user_id
        WHERE t.technician_id = ? LIMIT 1`,
       [technicianId]
@@ -490,16 +506,23 @@ async function _saveProfile(technicianId, change, newPhotoUrl = null) {
       discardUpload();
       return { status: 404, body: { success: false, message: 'Phlebotomist not found' } };
     }
+    const { branches: branchChange, ...detailChange } = change;
     const next = {
       name:       current.user_name,
       email:      current.user_email,
       tech_photo: current.tech_photo,
-      ...change,
+      ...detailChange,
     };
+    // Branches always go to ASMX (the current ones when unchanged), so a
+    // name-only edit never sends empty branches.
+    const branchesNow = branchChange
+      ? { codes: branchChange.codes, defaultCode: branchChange.defaultCode }
+      : _currentBranchCodes(current);
 
     if (current.technician_id_ref && technicianSync.isConfigured()) {
       const asmx = await technicianSync.sendBeforeSave({
         technician_id_ref: current.technician_id_ref, mobile: current.user_mobile_no, ...next,
+        default_branch_code: branchesNow.defaultCode, branch_codes: branchesNow.codes,
       });
       if (!asmx.ok) {
         discardUpload();
@@ -511,19 +534,45 @@ async function _saveProfile(technicianId, change, newPhotoUrl = null) {
       asmxSync = 'synced';
     }
 
-    // One statement, so name, email and photo are saved together or not at all.
+    // One statement, so the details and branches are saved together or not at all.
     const columns = { name: 'u.user_name', email: 'u.user_email', tech_photo: 't.tech_photo' };
-    const fields  = Object.keys(change);
+    const sets    = [];
+    const values  = [];
+    for (const f of Object.keys(detailChange)) {
+      sets.push(`${columns[f]} = ?`);
+      values.push(detailChange[f]);
+    }
+    if (branchChange) {
+      // branch_ids / default_branch_id hold ASMX codes (same as login writes);
+      // branch_id is our id of the default branch.
+      sets.push('t.branch_ids = ?', 't.default_branch_id = ?', 't.branch_id = ?');
+      values.push(JSON.stringify(branchChange.codes), branchChange.defaultCode, branchChange.defaultBranchId);
+    }
     await db.execute(
       `UPDATE ip_users u
        JOIN ip_technicians t ON t.user_id = u.user_id
-       SET ${fields.map((f) => `${columns[f]} = ?`).join(', ')}, u.user_date_modified = NOW()
+       SET ${sets.join(', ')}, u.user_date_modified = NOW()
        WHERE t.technician_id = ?`,
-      [...fields.map((f) => change[f]), technicianId]
+      [...values, technicianId]
     );
-    if ('tech_photo' in change) _deleteOwnPhotoFile(current.tech_photo, technicianId);
+    if ('tech_photo' in detailChange) _deleteOwnPhotoFile(current.tech_photo, technicianId);
 
-    tlog(`[saveProfile] technician_id=${technicianId} saved ${fields.join(', ')} — asmx=${asmxSync}`);
+    let branches;
+    if (branchChange) {
+      // New bookings follow the new branches at once — no re-login needed.
+      clearTechnicianBranchCache();
+      try {
+        await require('../socket/bookingSocket').refreshTechnicianBranches?.(Number(technicianId), branchChange.defaultBranchId);
+      } catch (e) {
+        tlog(`[saveProfile] technician_id=${technicianId} live branch refresh failed — ${e.message}`);
+      }
+      try { branches = await getTechnicianBranches(technicianId); } catch (_) { /* optional */ }
+    }
+
+    const fields = [...Object.keys(detailChange), ...(branchChange ? ['branches'] : [])];
+    tlog(`[saveProfile] technician_id=${technicianId} saved ${fields.join(', ')}` +
+      (branchChange ? ` (default=${branchChange.defaultCode} branches=[${branchChange.codes.join(',')}])` : '') +
+      ` — asmx=${asmxSync}`);
     return {
       status: 200,
       body: {
@@ -535,6 +584,7 @@ async function _saveProfile(technicianId, change, newPhotoUrl = null) {
           user_email:    next.email || null,
           tech_photo:    next.tech_photo || null,
         },
+        ...(branches ? { branches } : {}),
         asmxSync,
       },
     };
@@ -554,10 +604,12 @@ function _uploadedPhotoUrl(file) {
   return `${baseUrl}/uploads/${file.filename}`;
 }
 
-// PUT /api/technicians/profile — name, email and photo in one call.
-// multipart/form-data: name, email, photo (file), remove_photo ("true").
-// JSON { name, email } also works (app versions before the single endpoint).
-// name is required unless the call only changes the photo.
+// PUT /api/technicians/profile — name, email, photo and branches in one call.
+// multipart/form-data: name, email, photo (file), remove_photo ("true"),
+//   branch_ids (our branch ids: JSON array, repeated field or "3,7"),
+//   default_branch_id (one of branch_ids).
+// JSON { name, email, branch_ids, default_branch_id } also works.
+// name is required unless the call only changes the photo and/or branches.
 exports.updateProfile = async (req, res) => {
   const technicianId = req.user.id;
   const body         = req.body ?? {};
@@ -571,7 +623,9 @@ exports.updateProfile = async (req, res) => {
   if (newPhotoUrl && removePhoto) return refuse('Send either a new photo or remove_photo, not both');
 
   const change = {};
-  if (body.name !== undefined || !(newPhotoUrl || removePhoto)) {
+  const branchesGiven = body.branch_ids !== undefined || body['branch_ids[]'] !== undefined
+    || body.default_branch_id !== undefined;
+  if (body.name !== undefined || !(newPhotoUrl || removePhoto || branchesGiven)) {
     change.name = String(body.name ?? '').trim().replace(/\s+/g, ' ');
     if (!PROFILE_NAME_RE.test(change.name)) {
       return refuse('Enter your full name (letters only, 2–100 characters)');
@@ -586,8 +640,92 @@ exports.updateProfile = async (req, res) => {
   }
   if (newPhotoUrl || removePhoto) change.tech_photo = newPhotoUrl;
 
+  // Branches: branch_ids (our ids, JSON array / repeated field / "3,7") and
+  // default_branch_id (one of them). Sent together or not at all.
+  if (branchesGiven) {
+    const ids = _parseIdList(body.branch_ids ?? body['branch_ids[]']);
+    const defaultId = Number(body.default_branch_id);
+    if (!ids || ids.length === 0) return refuse('Choose at least one branch');
+    if (ids.length > MAX_PROFILE_BRANCHES) return refuse(`Choose at most ${MAX_PROFILE_BRANCHES} branches`);
+    if (!Number.isInteger(defaultId) || !ids.includes(defaultId)) {
+      return refuse('Choose the default branch from your branches');
+    }
+    let rows;
+    try {
+      [rows] = await db.execute(
+        `SELECT branch_id, TRIM(branch_code) AS branch_code FROM ip_branches
+         WHERE branch_id IN (${ids.map(() => '?').join(', ')})
+           AND branch_active = 1 AND deleted_at IS NULL
+           AND branch_code IS NOT NULL AND TRIM(branch_code) <> ''`,
+        ids
+      );
+    } catch (e) {
+      tlog(`[updateProfile] technician_id=${technicianId} branch check failed — ${e.message}`);
+      if (newPhotoUrl) _deleteOwnPhotoFile(newPhotoUrl, technicianId);
+      return res.status(500).json({ success: false, message: 'Server error' });
+    }
+    const codeById = new Map((rows ?? []).map((r) => [Number(r.branch_id), String(r.branch_code)]));
+    if (ids.some((id) => !codeById.has(id))) return refuse('One of the chosen branches is not available');
+    // Default first, then the rest in the order chosen.
+    const ordered = [defaultId, ...ids.filter((id) => id !== defaultId)];
+    change.branches = {
+      codes:           ordered.map((id) => codeById.get(id)),
+      defaultCode:     codeById.get(defaultId),
+      defaultBranchId: defaultId,
+    };
+  }
+
   const r = await _saveProfile(technicianId, change, newPhotoUrl);
   res.status(r.status).json(r.body);
+};
+
+const MAX_PROFILE_BRANCHES = 20;
+
+// [3, 7] from [3,"7"], '[3,7]', '3,7' or a repeated form field; null when unreadable.
+function _parseIdList(v) {
+  let list = v;
+  if (typeof list === 'string') {
+    const s = list.trim();
+    if (s.startsWith('[')) {
+      try { list = JSON.parse(s); } catch { return null; }
+    } else {
+      list = s === '' ? [] : s.split(',');
+    }
+  }
+  if (!Array.isArray(list)) list = [list];
+  const ids = list.map((x) => Number(String(x).trim()));
+  if (ids.some((n) => !Number.isInteger(n) || n <= 0)) return null;
+  return [...new Set(ids)];
+}
+
+// GET /api/technicians/branch-options — branches a technician can choose on
+// their profile: active, and with a branch_code (ASMX knows branches only by
+// their code, so a branch without one can't be sent).
+exports.getBranchOptions = async (_req, res) => {
+  try {
+    const [rows] = await db.execute(
+      `SELECT branch_id, branch_name, TRIM(branch_code) AS branch_code,
+              branch_address, branch_city, branch_pincode
+       FROM ip_branches
+       WHERE branch_active = 1 AND deleted_at IS NULL
+         AND branch_code IS NOT NULL AND TRIM(branch_code) <> ''
+       ORDER BY branch_name ASC`
+    );
+    res.json({
+      success: true,
+      data: rows.map((r) => ({
+        branch_id:   Number(r.branch_id),
+        branch_name: r.branch_name,
+        branch_code: r.branch_code,
+        address:     r.branch_address ?? null,
+        city:        r.branch_city ?? null,
+        pincode:     r.branch_pincode ?? null,
+      })),
+    });
+  } catch (e) {
+    tlog(`[getBranchOptions] ERROR — ${e.message}`);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
 };
 
 // The two photo endpoints below are kept for app versions already installed;

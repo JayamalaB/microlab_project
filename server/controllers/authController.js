@@ -322,7 +322,7 @@ async function fetchFromRegistry(url, mobileNo, userType) {
   await logAsmx(endpoint, {
     mobileNo,
     request:  logRequest,
-    response: result.body,
+    response: _withoutPhotoBase64(result.body),
     httpStatus: result.httpStatus,
     success:  result.body != null && !_isSignatureError(result.body),
     errorMessage: result.body == null ? 'no response'
@@ -354,6 +354,86 @@ function _blankToNull(v) {
     return s === '' ? null : s;
   }
   return v;
+}
+
+// ── Registry photo (TechnicianLoginCheck tech_photo) ─────────────────────────
+// The ASMX sends tech_photo either as a link or as the photo itself in base64
+// (optionally with a "data:image/…;base64," prefix). ip_technicians.tech_photo
+// holds a link only (VARCHAR(500)), so a base64 photo is saved as
+// uploads/asmx_technician_<technician_id>.<jpg|png> and its link stored. The
+// name deliberately differs from an app upload (technician_<id>_…), which
+// always wins over the registry photo.
+const UPLOAD_DIR          = path.join(__dirname, '..', 'uploads');
+const MAX_REGISTRY_PHOTO  = 5 * 1024 * 1024; // same limit as an app upload
+const PHOTO_URL_MAX_LEN   = 500;             // ip_technicians.tech_photo
+const APP_UPLOADED_PHOTO_RE = /\/uploads\/technician_\d+_/;
+
+// A link: http(s)://… or a /uploads/… path. Not just "starts with /": JPEG
+// base64 always starts with "/9j/".
+function _isPhotoUrl(v) {
+  return typeof v === 'string' && /^(https?:\/\/|\/uploads\/)/i.test(v.trim());
+}
+
+// For log lines: a link as it is, base64 as its length only.
+function _photoLogLabel(v) {
+  if (v == null || v === '') return 'null';
+  if (_isPhotoUrl(v)) return String(v);
+  return `[base64 ${String(v).length} chars]`;
+}
+
+// base64 text → { buffer, ext } for a JPEG or PNG, else null.
+function _decodeBase64Photo(value) {
+  if (typeof value !== 'string') return null;
+  const b64 = value.trim()
+    .replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '')
+    .replace(/\s+/g, '');
+  if (b64 === '' || !/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) return null;
+  if (b64.length > Math.ceil(MAX_REGISTRY_PHOTO / 3) * 4) return null;
+  const buffer = Buffer.from(b64, 'base64');
+  if (buffer.length < 8) return null;
+  if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) return { buffer, ext: 'jpg' };
+  if (buffer.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))) {
+    return { buffer, ext: 'png' };
+  }
+  return null;
+}
+
+// The registry's tech_photo → the link to store, or null (keep the stored
+// photo). Never throws: a bad photo must not stop the login.
+async function _registryPhotoToUrl(value, technicianId) {
+  try {
+    if (value == null || String(value).trim() === '') return null;
+    if (_isPhotoUrl(value)) {
+      const url = String(value).trim();
+      return url.length <= PHOTO_URL_MAX_LEN ? url : null;
+    }
+    const photo = _decodeBase64Photo(value);
+    if (!photo || !Number.isInteger(Number(technicianId))) {
+      writeLog(`[verifyOtp] registry photo ignored — technician_id=${technicianId} not a valid JPEG/PNG base64 (${_photoLogLabel(value)})`);
+      return null;
+    }
+    const base = `asmx_technician_${Number(technicianId)}`;
+    await fs.promises.mkdir(UPLOAD_DIR, { recursive: true });
+    await fs.promises.writeFile(path.join(UPLOAD_DIR, `${base}.${photo.ext}`), photo.buffer);
+    // Only one registry photo per technician: drop the other format's file.
+    const other = photo.ext === 'jpg' ? 'png' : 'jpg';
+    await fs.promises.unlink(path.join(UPLOAD_DIR, `${base}.${other}`)).catch(() => {});
+    const baseUrl = process.env.BASE_URL || `http://localhost:${process.env.PORT || 3000}`;
+    const url = `${baseUrl}/uploads/${base}.${photo.ext}`;
+    writeLog(`[verifyOtp] registry photo saved — technician_id=${technicianId} file=${base}.${photo.ext} bytes=${photo.buffer.length}`);
+    return url;
+  } catch (err) {
+    writeLog(`[verifyOtp] registry photo not saved — technician_id=${technicianId} error=${err.message}`);
+    return null;
+  }
+}
+
+// A copy of an ASMX reply for ip_asmx_logs, with a base64 tech_photo
+// replaced by its length.
+function _withoutPhotoBase64(body) {
+  const photo = body?.technician?.tech_photo;
+  if (photo == null || photo === '' || _isPhotoUrl(photo)) return body;
+  return { ...body, technician: { ...body.technician, tech_photo: _photoLogLabel(photo) } };
 }
 
 // Turns the registry's technician object into the fields ip_technicians uses.
@@ -584,7 +664,7 @@ exports.verifyOtp = async (req, res) => {
         // ip_branches.branch_code. Unknown/missing → null, so the existing
         // branch is kept.
         const resolvedBranchId = await _resolveBranchIdFromCode(t.branchCode);
-        writeLog(`[verifyOtp] registry success — mobile=${mobile} external_technician_id=${t.externalId ?? 'none'} branch_codes=[${t.branchCodes.join(',')}] default_branch=${t.branchCode ?? 'none'} resolved_branch_id=${resolvedBranchId ?? 'none(keep existing)'} technician_code=${t.technician_code} specialization=${t.specialization} tech_photo=${t.tech_photo} tech_city=${t.tech_city} max_daily_bookings=${t.max_daily_bookings}`);
+        writeLog(`[verifyOtp] registry success — mobile=${mobile} external_technician_id=${t.externalId ?? 'none'} branch_codes=[${t.branchCodes.join(',')}] default_branch=${t.branchCode ?? 'none'} resolved_branch_id=${resolvedBranchId ?? 'none(keep existing)'} technician_code=${t.technician_code} specialization=${t.specialization} tech_photo=${_photoLogLabel(t.tech_photo)} tech_city=${t.tech_city} max_daily_bookings=${t.max_daily_bookings}`);
         t.branch_id = resolvedBranchId;
       } else {
         // Not found in Jayamala — fall back to local ip_users before rejecting.
@@ -606,7 +686,7 @@ exports.verifyOtp = async (req, res) => {
       let matchedBy = 'none';
       if (t?.externalId) {
         const [refRows] = await db.query(
-          `SELECT tech.user_id, tech.technician_id, tech.branch_id, tech.default_branch_id
+          `SELECT tech.user_id, tech.technician_id, tech.branch_id, tech.default_branch_id, tech.tech_photo
            FROM ip_technicians tech
            WHERE tech.technician_id_ref = ?
            LIMIT 1`,
@@ -629,7 +709,7 @@ exports.verifyOtp = async (req, res) => {
       }
       if (existingRows.length === 0) {
         [existingRows] = await db.query(
-          `SELECT u.user_id, tech.technician_id, tech.branch_id, tech.default_branch_id
+          `SELECT u.user_id, tech.technician_id, tech.branch_id, tech.default_branch_id, tech.tech_photo
            FROM ip_users u
            JOIN ip_technicians tech ON tech.user_id = u.user_id
            WHERE u.user_mobile_no = ? AND u.user_microlab_type = 'technician'
@@ -663,6 +743,13 @@ exports.verifyOtp = async (req, res) => {
             ?? (await _validBranchId(localTech?.user_branch_id));
         }
         const newTechCity = t?.tech_city ?? localTech?.user_city    ?? null;
+        // Registry photo → a link (base64 is saved as a file first). Skipped
+        // when the technician uploaded their own photo in the app: that one wins.
+        if (t) {
+          t.tech_photo = APP_UPLOADED_PHOTO_RE.test(String(existingRows[0].tech_photo ?? ''))
+            ? null
+            : await _registryPhotoToUrl(t.tech_photo, dbTechnicianId);
+        }
         writeLog(`[verifyOtp] refreshing ip_technicians technician_id=${dbTechnicianId} source=${t ? 'jayamala' : 'local_fallback'} newBranchId=${newBranchId} technician_code=${t?.technician_code ?? 'null(coalesce keeps existing)'} tech_photo=${t?.tech_photo ?? 'null(coalesce keeps existing)'} tech_city=${newTechCity} max_daily_bookings=${t?.max_daily_bookings ?? 'null(coalesce keeps existing)'}`);
         const [updResult] = await db.query(
           `UPDATE ip_technicians
@@ -704,6 +791,11 @@ exports.verifyOtp = async (req, res) => {
         // max_daily_bookings is left out when the registry doesn't send it,
         // so the schema default applies instead of NULL.
         const hasMax = t.max_daily_bookings != null;
+        // The file name needs our technician_id, known only after the insert:
+        // a link is inserted as it is, a base64 photo is saved just below.
+        const registryPhoto = t.tech_photo;
+        t.tech_photo = _isPhotoUrl(registryPhoto) && String(registryPhoto).trim().length <= PHOTO_URL_MAX_LEN
+          ? String(registryPhoto).trim() : null;
         const [techResult] = await db.query(
           `INSERT INTO ip_technicians
              (user_id, technician_id_ref, branch_id, branch_ids, default_branch_id, technician_code, specialization,
@@ -715,6 +807,12 @@ exports.verifyOtp = async (req, res) => {
         );
         dbTechnicianId = techResult.insertId;
         dbBranchId     = insertBranchId;
+        if (t.tech_photo == null && registryPhoto != null && !_isPhotoUrl(registryPhoto)) {
+          t.tech_photo = await _registryPhotoToUrl(registryPhoto, dbTechnicianId);
+          if (t.tech_photo) {
+            await db.query('UPDATE ip_technicians SET tech_photo = ? WHERE technician_id = ?', [t.tech_photo, dbTechnicianId]);
+          }
+        }
       } else {
         // Local-fallback insert. ip_technicians.branch_id is NOT NULL with no
         // schema default, so it must come from ip_users.user_branch_id — the
