@@ -103,6 +103,36 @@ function formatDob(d) {
 
 const _text = (v) => (v == null ? '' : String(v).trim());
 
+// Convert a patient photo URL to base64. Tries the local uploads directory
+// first; falls back to an HTTP fetch for external URLs.
+function _photoBase64(url) {
+  if (!url || typeof url !== 'string') return Promise.resolve('');
+  const m = /\/uploads\/([^/?#\s]+)$/.exec(url);
+  if (m) {
+    return fs.promises.readFile(path.join(__dirname, '..', 'uploads', m[1]))
+      .then((buf) => buf.toString('base64'))
+      .catch(() => _fetchPhotoBase64(url));
+  }
+  return _fetchPhotoBase64(url);
+}
+
+function _fetchPhotoBase64(url) {
+  return new Promise((resolve) => {
+    if (!/^https?:\/\//.test(url)) { resolve(''); return; }
+    let parsed;
+    try { parsed = new URL(url); } catch { resolve(''); return; }
+    const lib = parsed.protocol === 'https:' ? https : http;
+    const req = lib.get(url, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('base64')));
+      res.on('error', () => resolve(''));
+    });
+    req.setTimeout(8000, () => { req.destroy(); resolve(''); });
+    req.on('error', () => resolve(''));
+  });
+}
+
 // ip_patients row (or the same fields about to be saved) → patient_details.
 function buildPatientDetails(p) {
   return {
@@ -255,20 +285,26 @@ async function deliver(patient, mobileNo, label) {
   const param = process.env.ASMX_PATIENT_UPDATE_PARAM || DEFAULT_PARAM;
   const lines = [...head];
 
+  const photoBase64 = await _photoBase64(patient.patient_photo);
+  const patientWithPhoto = { ...patient, patient_photo: photoBase64 };
+
   const attempt = async (secret, note) => {
-    const payload = buildPayload(patient, mobileNo, secret);   // fresh timestamp each time
+    const payload = buildPayload(patientWithPhoto, mobileNo, secret);   // fresh timestamp each time
     const { httpStatus, raw, error } = await _post(url, payload, param);
     const reply = parseReply(raw);
     const ok = reply.json?.status === 'success';
     const errorMessage = ok ? null : _failureMessage(httpStatus, reply, error);
     await _logAttempt({ payload, httpStatus, raw, reply, ok, errorMessage });
+    const shown = JSON.parse(JSON.stringify(payload));
+    if (shown.patient_details?.photo?.length > 80)
+      shown.patient_details.photo = shown.patient_details.photo.slice(0, 80) + '…[base64]';
     lines.push(
       ...(note ? [note] : []),
       `  endpoint      : ${url} (form field "${param}")`,
       `  timestamp     : ${payload.timestamp}`,
       `  signed string : ${payload.mobile_no}|${payload.user_type}|${payload.timestamp}`,
       `  secure_id     : ${payload.secure_id}`,
-      `  payload       : ${JSON.stringify(payload)}`,
+      `  payload       : ${JSON.stringify(shown)}`,
       `RESPONSE  http:${httpStatus ?? '-'}${error ? `  error: ${error}` : ''}`,
       `  raw body      : ${raw == null ? '-' : raw}`,
       `  parsed        : ${ok ? 'success' : errorMessage}`,

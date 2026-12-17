@@ -1189,26 +1189,48 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                       decoration: BoxDecoration(
                         color: Colors.white,
                         borderRadius: CxRadius.lgAll,
-                        border: Border.all(color: CxColors.border),
+                        boxShadow: const [
+                          BoxShadow(
+                            color: Color(0x14000000),
+                            blurRadius: 10,
+                          ),
+                        ],
                       ),
                       clipBehavior: Clip.antiAlias,
-                      child: ListView.separated(
-                        shrinkWrap: true,
-                        physics: const NeverScrollableScrollPhysics(),
-                        padding: EdgeInsets.zero,
-                        itemCount: _filteredTests.length,
-                        separatorBuilder: (_, __) => const Divider(height: 1, color: CxColors.border),
-                        itemBuilder: (_, i) {
-                          final t = _filteredTests[i];
-                          final disabled = _isLabTest ? !t.availableForLab : !t.availableForHome;
-                          return _TestCard(
-                            test: t,
-                            inCart: _inCart(t),
-                            disabled: disabled,
-                            onAdd: disabled ? () {} : () => _toggleCart(t),
-                            onTap: () => _showTestDetail(t),
-                          );
-                        },
+                      child: Stack(
+                        children: [
+                          ListView.separated(
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            padding: EdgeInsets.zero,
+                            itemCount: _filteredTests.length,
+                            separatorBuilder: (_, __) => const Divider(height: 1, color: CxColors.border),
+                            itemBuilder: (_, i) {
+                              final t = _filteredTests[i];
+                              final disabled = _isLabTest ? !t.availableForLab : !t.availableForHome;
+                              return _TestCard(
+                                test: t,
+                                inCart: _inCart(t),
+                                disabled: disabled,
+                                onAdd: disabled ? () {} : () => _toggleCart(t),
+                                onTap: () => _showTestDetail(t),
+                              );
+                            },
+                          ),
+                          // Border rendered on top of content so it isn't
+                          // overdrawn by the white Material backgrounds.
+                          Positioned.fill(
+                            child: IgnorePointer(
+                              child: DecoratedBox(
+                                decoration: BoxDecoration(
+                                  borderRadius: CxRadius.lgAll,
+                                  border: Border.all(color: CxColors.border),
+                                ),
+                                position: DecorationPosition.foreground,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -3098,7 +3120,7 @@ class _TestCard extends StatelessWidget {
     final meta = [
       if ((test.paramCount ?? 0) > 0) '${test.paramCount} parameters',
       if (test.reportStatus.trim().isNotEmpty) 'Report within ${formatReportTat(test.reportStatus)}',
-    ].join(' · ');
+    ].join(' | ');
     return Semantics(
       button: !disabled,
       selected: inCart,
@@ -3147,21 +3169,32 @@ class _TestCard extends StatelessWidget {
                   ])),
                   if (meta.isNotEmpty || test.docRequired || disabled) ...[
                     const SizedBox(height: 3),
-                    Text.rich(
-                      TextSpan(children: [
-                        if (meta.isNotEmpty) TextSpan(text: meta),
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if ((test.paramCount ?? 0) > 0) ...[
+                          GestureDetector(
+                            onTap: onTap,
+                            child: Text(
+                              '${test.paramCount} parameter${test.paramCount! > 1 ? "s" : ""}',
+                              style: CxText.caption.copyWith(
+                                color: CxColors.brand,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (test.reportStatus.trim().isNotEmpty)
+                            Text(' | ', style: CxText.caption),
+                        ],
+                        if (test.reportStatus.trim().isNotEmpty)
+                          Text('Report within ${formatReportTat(test.reportStatus)}', style: CxText.caption),
                         if (test.docRequired)
-                          TextSpan(
-                            text: '${meta.isNotEmpty ? ' · ' : ''}⚠ Rx',
-                            style: const TextStyle(fontWeight: FontWeight.w700, color: CxColors.warning),
-                          ),
+                          Text('${meta.isNotEmpty ? ' · ' : ''}⚠ Rx',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w700, color: CxColors.warning)),
                         if (disabled)
-                          TextSpan(
-                            text: '${(meta.isNotEmpty || test.docRequired) ? ' · ' : ''}${!test.availableForHome ? 'Lab visit only' : 'Home collection only'}',
-                            style: const TextStyle(fontWeight: FontWeight.w600, color: CxColors.textHint),
-                          ),
-                      ]),
-                      style: CxText.caption,
+                          Text('${(meta.isNotEmpty || test.docRequired) ? ' · ' : ''}${!test.availableForHome ? 'Lab visit only' : 'Home collection only'}',
+                              style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: CxColors.textHint)),
+                      ],
                     ),
                   ],
                 ],
@@ -3189,15 +3222,6 @@ class _TestCard extends StatelessWidget {
                   ]),
                 ],
               ],
-            ),
-            // Info button — opens detail sheet without adding to cart
-            GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: onTap,
-              child: const Padding(
-                padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
-                child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
-              ),
             ),
           ],
         ),
@@ -3291,7 +3315,6 @@ class TestDetailSheetState extends State<TestDetailSheet> {
   bool _loading = false;
   List<Map<String, dynamic>> _sections = [];
   List<Map<String, dynamic>> _flatItems = [];
-  int _totalParams = 0;
   final Set<String> _expandedSections = {};
 
   @override
@@ -3314,9 +3337,8 @@ class TestDetailSheetState extends State<TestDetailSheet> {
     if (data != null) {
       debugPrint('[components] response  packageType=${data['packageType']}  sections=${(data['sections'] as List?)?.length ?? 0}  flatItems=${(data['flatItems'] as List?)?.length ?? 0}  totalParams=${data['totalParams']}');
       setState(() {
-        _sections   = List<Map<String, dynamic>>.from(data['sections'] ?? []);
-        _flatItems  = List<Map<String, dynamic>>.from(data['flatItems'] ?? []);
-        _totalParams = (data['totalParams'] as num?)?.toInt() ?? 0;
+        _sections  = List<Map<String, dynamic>>.from(data['sections'] ?? []);
+        _flatItems = List<Map<String, dynamic>>.from(data['flatItems'] ?? []);
       });
     } else {
       debugPrint('[components] API returned null — network error or server error');
@@ -3384,8 +3406,8 @@ class TestDetailSheetState extends State<TestDetailSheet> {
                               ),
                             ],
                           ]),
-                          if (_totalParams > 0)
-                            Text('$_totalParams parameters', style: CxText.caption),
+                          if ((widget.test.paramCount ?? 0) > 0)
+                            Text('${widget.test.paramCount} parameters', style: CxText.caption),
                         ],
                       ),
                     ),

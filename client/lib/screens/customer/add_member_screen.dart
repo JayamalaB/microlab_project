@@ -67,10 +67,10 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
     _mobileController.text = m.mobile;
     _locationController.text = m.location;
     _addressController.text = m.address;
-    _gender = _genders.firstWhere(
+    final genderMatches = _genders.where(
       (g) => g.toLowerCase() == m.gender.toLowerCase(),
-      orElse: () => m.gender,
-    );
+    ).toList();
+    _gender = genderMatches.isNotEmpty ? genderMatches.first : null;
     _emailController.text = m.email ?? '';
     final rel = m.relation ?? '';
     final matchedRelation = _relations.where(
