@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/models.dart';
+import 'package:microlab/services/api_service.dart';
 import 'customer_dashboard_screen.dart';
 
 class OffersScreen extends StatefulWidget {
@@ -15,18 +16,27 @@ class _OffersScreenState extends State<OffersScreen> {
   String _selectedTab = 'All';
   final List<String> _tabs = ['All', 'Tests', 'Packages'];
 
+  bool _loading = true;
+  List<TestModel> _offers = [];
+
   // Track items added to cart from this screen
   final List<TestModel> _cart = [];
 
-  // Mock offers — replace with GET /api/offers
-  final List<TestModel> _offers = [
-    TestModel.fromJson({'id': '1', 'name': 'HbA1c', 'type': 'single', 'category': 'Diabetes', 'description': '3-month average blood sugar control indicator', 'offer': 'yes', 'original_price': '600', 'offer_pct': '10', 'final_price': '540', 'doc_req': 'no', 'start_date': '28-04-2026', 'end_date': '30-05-2026', 'report_sts': '48 hrs'}),
-    TestModel.fromJson({'id': '3', 'name': 'Thyroid Profile (T3, T4, TSH)', 'type': 'single', 'category': 'Thyroid', 'description': 'Complete thyroid function evaluation', 'offer': 'yes', 'original_price': '900', 'offer_pct': '15', 'final_price': '765', 'doc_req': 'no', 'start_date': '01-05-2026', 'end_date': '31-05-2026', 'report_sts': '24 hrs'}),
-    TestModel.fromJson({'id': '5', 'name': 'Diabetes Care Package', 'type': 'package', 'category': 'Diabetes', 'description': 'HbA1c + Fasting glucose + Insulin + Lipid Profile', 'offer': 'yes', 'original_price': '1800', 'offer_pct': '20', 'final_price': '1440', 'doc_req': 'no', 'start_date': '01-05-2026', 'end_date': '31-05-2026', 'report_sts': '48 hrs'}),
-    TestModel.fromJson({'id': '6', 'name': 'Full Body Checkup', 'type': 'package', 'category': 'General', 'description': '60+ parameters — CBC, liver, kidney, thyroid, vitamins & more', 'offer': 'yes', 'original_price': '3500', 'offer_pct': '25', 'final_price': '2625', 'doc_req': 'yes', 'start_date': '01-05-2026', 'end_date': '31-05-2026', 'report_sts': '72 hrs'}),
-    TestModel.fromJson({'id': '9', 'name': 'Heart Health Package', 'type': 'package', 'category': 'Heart', 'description': 'Lipid profile + ECG + Cardiac enzymes', 'offer': 'yes', 'original_price': '2200', 'offer_pct': '18', 'final_price': '1804', 'doc_req': 'no', 'start_date': '01-05-2026', 'end_date': '15-05-2026', 'report_sts': '48 hrs'}),
-    TestModel.fromJson({'id': '10', 'name': "Women's Wellness Panel", 'type': 'package', 'category': 'Wellness', 'description': 'CBC + Thyroid + Iron + Vitamin D + B12 + Calcium', 'offer': 'yes', 'original_price': '2800', 'offer_pct': '22', 'final_price': '2184', 'doc_req': 'no', 'start_date': '01-05-2026', 'end_date': '31-05-2026', 'report_sts': '48 hrs'}),
-  ];
+  @override
+  void initState() {
+    super.initState();
+    _loadOffers();
+  }
+
+  Future<void> _loadOffers() async {
+    setState(() => _loading = true);
+    try {
+      final result = await ApiService.getPackagesPage(offersOnly: true, limit: 100);
+      if (mounted) setState(() { _offers = result.items; _loading = false; });
+    } catch (_) {
+      if (mounted) setState(() => _loading = false);
+    }
+  }
 
   List<TestModel> get _filtered {
     if (_selectedTab == 'Tests') return _offers.where((o) => o.type == 'single').toList();
@@ -62,9 +72,11 @@ class _OffersScreenState extends State<OffersScreen> {
   int _daysLeft(String? endDate) {
     if (endDate == null) return 0;
     try {
-      final parts = endDate.split('-');
-      final end = DateTime(int.parse(parts[2]), int.parse(parts[1]), int.parse(parts[0]));
-      return end.difference(DateTime.now()).inDays;
+      final end = DateTime.parse(endDate);
+      final today = DateTime.now();
+      return DateTime(end.year, end.month, end.day)
+          .difference(DateTime(today.year, today.month, today.day))
+          .inDays;
     } catch (_) { return 0; }
   }
 
@@ -142,7 +154,9 @@ class _OffersScreenState extends State<OffersScreen> {
         ),
       ),
 
-      body: _filtered.isEmpty
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _filtered.isEmpty
           ? const Center(
               child: Text('No offers available',
                   style: TextStyle(fontSize: 14, color: AppColors.textSecondary)))

@@ -57,6 +57,20 @@ const _text = (v) => (v == null ? '' : String(v).trim());
 
 const isConfigured = () => Boolean(process.env.ASMX_TECHNICIAN_UPDATE_URL);
 
+// Reads a locally-uploaded technician photo and returns its base64 string.
+// Returns '' if the URL is not a local upload or the file cannot be read.
+const _LOCAL_PHOTO_RE = /\/uploads\/(technician_\d+_[A-Za-z0-9_.-]+)$/;
+async function _photoBase64(techPhotoUrl) {
+  const m = _LOCAL_PHOTO_RE.exec(String(techPhotoUrl ?? ''));
+  if (!m) return '';
+  try {
+    const buf = await fs.promises.readFile(path.join(__dirname, '..', 'uploads', m[1]));
+    return buf.toString('base64');
+  } catch {
+    return '';
+  }
+}
+
 /** The signed request JSON. A fresh timestamp unless one is given (tests). */
 function buildPayload(tech, secret, timestamp = Math.floor(Date.now() / 1000)) {
   const ts     = String(timestamp);
@@ -68,11 +82,9 @@ function buildPayload(tech, secret, timestamp = Math.floor(Date.now() / 1000)) {
     secure_id:     buildSecureId(mobile, USER_TYPE, ts, secret),
     action:        'technician_update',
     technician_id: String(tech.technician_id_ref),   // text — keeps leading zeros
-    technician_details: {
-      name:       _text(tech.name),
-      email:      _text(tech.email),
-      tech_photo: _text(tech.tech_photo),
-    },
+    name:          _text(tech.name),
+    email:         _text(tech.email),
+    tech_photo:    _text(tech.tech_photo),            // base64 bytes or ''
   };
 }
 
@@ -91,11 +103,16 @@ async function _attempt(tech, secret, lines) {
     httpStatus, success: ok, errorMessage: message,
   });
   const { secure_id: _signature, ...shown } = payload;
+  // Truncate base64 photo in log — it can be hundreds of KB.
+  const photoVal = shown.tech_photo ?? '';
+  const shownLog = photoVal.length > 60
+    ? { ...shown, tech_photo: `[base64 ${photoVal.length} chars]` }
+    : shown;
   lines.push(
     `  endpoint      : ${url} (form field "${param}")`,
     `  timestamp     : ${payload.timestamp}`,
     `  signed string : ${payload.mobile_no}|${payload.user_type}|${payload.timestamp}`,
-    `  payload       : ${JSON.stringify(shown)}`,
+    `  payload       : ${JSON.stringify(shownLog)}`,
     `RESPONSE  http:${httpStatus ?? '-'}${error ? `  error: ${error}` : ''}`,
     `  raw body      : ${raw == null ? '-' : raw}`,
     `  parsed        : ${ok ? 'success' : message}`,
@@ -109,12 +126,14 @@ async function _attempt(tech, secret, lines) {
  * @returns {Promise<{ ok: boolean, kind: 'success'|'refused'|'down', message: string|null }>}
  */
 async function sendBeforeSave(tech) {
+  const photoBase64 = await _photoBase64(tech.tech_photo);
+  const techWithPhoto = { ...tech, tech_photo: photoBase64 };
   const lines = [`TECHNICIAN UPDATE  ref=${tech.technician_id_ref}  by=${USER_TYPE}:${tech.mobile}`];
   try {
-    let r = await _attempt(tech, await getSecret(), lines);
+    let r = await _attempt(techWithPhoto, await getSecret(), lines);
     if (!r.ok && isSignatureError(r.httpStatus, r.reply)) {
       lines.push('RETRY     signature refused - secret reloaded, new timestamp, resent once');
-      r = await _attempt(tech, await refreshSecret(), lines);
+      r = await _attempt(techWithPhoto, await refreshSecret(), lines);
     }
     const kind = r.ok ? 'success'
       : (r.httpStatus == null || r.httpStatus >= 500) ? 'down'
