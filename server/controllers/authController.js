@@ -1108,36 +1108,101 @@ exports.logout = async (req, res) => {
   }
 };
 
+// The patient side of the admin panel's "Deactivate" (MicroLab doc "fields to
+// update when deactivating an account"): ip_clients.client_active = 0 and the
+// Self patient's patient_active = 0. Family members stay active.
+async function _deactivatePatientRows(connection, clientId) {
+  if (clientId == null) return;
+  await connection.query(
+    'UPDATE ip_clients SET client_active = 0 WHERE client_id = ?', [clientId]);
+  await connection.query(
+    `UPDATE ip_patients SET patient_active = 0, updated_at = NOW()
+     WHERE client_id = ? AND patient_relation = 'Self'`,
+    [clientId]
+  );
+}
+
 exports.deleteAccount = async (req, res) => {
   try {
     const { user_id } = req.user;
 
-    // A number that is also a technician: close the customer side only, so
-    // the technician app keeps working. Deleting the whole ip_users row
-    // (below) would block the technician login too.
     const [[tech]] = await db.query(
       'SELECT technician_id FROM ip_technicians WHERE user_id = ? LIMIT 1', [user_id]);
-    if (tech && await sessions.closeCustomerSide(user_id, db)) {
-      writeLog(`[deleteAccount] user_id=${user_id} is also technician_id=${tech.technician_id} — customer side closed, technician login kept`);
-      try { emitForceLogout(user_id, 'customer'); } catch (_) {}
-      return res.json({ success: true, message: 'Account deleted' });
+    const [[me]] = await db.query(
+      'SELECT client_id FROM ip_users WHERE user_id = ? LIMIT 1', [user_id]);
+    const clientId = me?.client_id ?? null;
+
+    // A number that is also a technician: close the customer side and mark
+    // the patient rows inactive (same as the admin panel), but keep
+    // ip_users.user_active, so the technician app keeps working. In one
+    // transaction. Without ip_user_sessions (legacy) nothing is changed here
+    // and the whole account is deactivated below, as before.
+    if (tech) {
+      const conn = await db.getConnection();
+      let closed = false;
+      try {
+        await conn.beginTransaction();
+        closed = await sessions.closeCustomerSide(user_id, conn);
+        if (closed) {
+          await _deactivatePatientRows(conn, clientId);
+          await conn.commit();
+        } else {
+          await conn.rollback();
+        }
+      } catch (txErr) {
+        await conn.rollback();
+        throw txErr;
+      } finally {
+        conn.release();
+      }
+      if (closed) {
+        writeLog(`[deleteAccount] user_id=${user_id} is also technician_id=${tech.technician_id} — customer side closed, client_id=${clientId ?? '-'} client_active=0, Self patient_active=0, technician login kept`);
+        try { emitForceLogout(user_id, 'customer'); } catch (_) {}
+        return res.json({ success: true, message: 'Account deleted' });
+      }
     }
 
-    // Soft-delete: mark the account inactive (user_active = 0) and log it out.
-    // sendOtp / verifyOtp refuse inactive numbers, and the row is kept so no
-    // duplicate account is created. The admin team contacts the user and can
-    // reactivate the number from the admin panel (user_active = 1).
-    await db.query(
-      `UPDATE ip_users
-       SET user_active = 0, user_auth_token = NULL, user_token_expiry = NULL,
-           is_logged_in = 0, user_date_modified = NOW()
-       WHERE user_id = ?`,
-      [user_id]
-    );
+    // Soft-delete = the admin panel's "Deactivate" for a patient account
+    // (MicroLab doc "fields to update when deactivating an account"):
+    //   ip_clients.client_active = 0, the Self patient's patient_active = 0,
+    //   ip_users.user_active = 0 — in one transaction. Family members stay
+    //   active. Admin-panel logins (user_type 1 or 2) and active technicians
+    //   keep user_active, so their admin panel / technician app still work.
+    // sendOtp / verifyOtp and the per-request check refuse inactive numbers;
+    // the rows are kept, so the admin panel's Activate brings the account back.
+    const usersWhere = clientId != null ? 'client_id = ?' : 'user_id = ?';
+
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      await _deactivatePatientRows(connection, clientId);
+      await connection.query(
+        `UPDATE ip_users SET user_active = 0, user_date_modified = NOW()
+         WHERE ${usersWhere}
+           AND COALESCE(user_type, 0) NOT IN (1, 2)
+           AND NOT EXISTS (SELECT 1 FROM ip_technicians t
+                           WHERE t.user_id = ip_users.user_id AND t.technician_active = 1)`,
+        [clientId ?? user_id]
+      );
+      // This login ends either way.
+      await connection.query(
+        `UPDATE ip_users
+         SET user_auth_token = NULL, user_token_expiry = NULL,
+             is_logged_in = 0, user_date_modified = NOW()
+         WHERE user_id = ?`,
+        [user_id]
+      );
+      await connection.commit();
+    } catch (txErr) {
+      await connection.rollback();
+      throw txErr;
+    } finally {
+      connection.release();
+    }
     // Also end the customer session row, which is what the auth middleware checks.
     await sessions.clearLogin(user_id, 'customer', db);
     try { emitForceLogout(user_id, 'customer'); } catch (_) {}
-    writeLog(`[deleteAccount] user_id=${user_id} set inactive (user_active=0)`);
+    writeLog(`[deleteAccount] user_id=${user_id} client_id=${clientId ?? '-'} set inactive (client_active=0, Self patient_active=0, user_active=0)`);
     res.json({ success: true, message: 'Account deleted' });
   } catch (err) {
     console.error('deleteAccount error:', err);
