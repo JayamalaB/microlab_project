@@ -1,5 +1,7 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:microlab/utils/legal_links.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/services/api_service.dart';
 import 'package:microlab/utils/app_messages.dart';
@@ -115,10 +117,14 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  late final TapGestureRecognizer _privacyTap = TapGestureRecognizer()
+    ..onTap = () => openPrivacyPolicy(context);
+
   @override
   void dispose() {
     _mobileController.dispose();
     _mobileFocus.dispose();
+    _privacyTap.dispose();
     super.dispose();
   }
 
@@ -377,24 +383,27 @@ class _LoginScreenState extends State<LoginScreen> {
                 child: Center(
                   child: RichText(
                     textAlign: TextAlign.center,
-                    text: const TextSpan(
-                      style: TextStyle(
+                    text: TextSpan(
+                      style: const TextStyle(
                           fontSize: 10,
                           color: AppColors.textSecondary),
                       children: [
-                        TextSpan(text: 'By signing in, you accept our '),
-                        TextSpan(
+                        const TextSpan(text: 'By signing in, you accept our '),
+                        const TextSpan(
                           text: 'T&Cs',
                           style: TextStyle(
                               color: AppColors.brandGreen,
                               fontWeight: FontWeight.w500),
                         ),
-                        TextSpan(text: ' and '),
+                        const TextSpan(text: ' and '),
                         TextSpan(
                           text: 'Privacy Policy',
-                          style: TextStyle(
+                          recognizer: _privacyTap,
+                          style: const TextStyle(
                               color: AppColors.brandGreen,
-                              fontWeight: FontWeight.w500),
+                              fontWeight: FontWeight.w500,
+                              decoration: TextDecoration.underline,
+                              decorationColor: AppColors.brandGreen),
                         ),
                       ],
                     ),
