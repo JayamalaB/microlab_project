@@ -103,7 +103,7 @@ function isActive(loggedIn, token) {
 async function findUserForLogin(mobile, role, exec = db) {
   const r = roleOf(role);
   return _run(exec, 'query',
-    `SELECT u.user_id, u.client_id, u.user_microlab_type, u.deleted_at,
+    `SELECT u.user_id, u.client_id, u.user_microlab_type, u.deleted_at, u.user_active,
             s.auth_token AS user_auth_token, s.token_expiry AS user_token_expiry,
             s.is_logged_in, s.closed_at AS role_closed_at,
             o.is_logged_in AS other_is_logged_in, o.auth_token AS other_auth_token
@@ -112,7 +112,7 @@ async function findUserForLogin(mobile, role, exec = db) {
      LEFT JOIN ip_user_sessions o ON o.user_id = u.user_id AND o.role = ?
      WHERE u.user_mobile_no = ?`,
     [r, otherRoleOf(r), mobile],
-    'SELECT user_id, client_id, user_microlab_type, user_auth_token, user_token_expiry, is_logged_in, deleted_at FROM ip_users WHERE user_mobile_no = ?',
+    'SELECT user_id, client_id, user_microlab_type, user_auth_token, user_token_expiry, is_logged_in, deleted_at, user_active FROM ip_users WHERE user_mobile_no = ?',
     [mobile]);
 }
 

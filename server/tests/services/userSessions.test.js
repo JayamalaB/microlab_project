@@ -180,7 +180,7 @@ describe('deleteAccount on a number that is also a technician', () => {
     expect(db.query.mock.calls.some(c => /deleted_at = NOW\(\)/.test(c[0]))).toBe(false);
   });
 
-  test('a customer-only number is soft-deleted as before', async () => {
+  test('a customer-only number is set inactive (user_active = 0), not deleted — admin can reactivate', async () => {
     const token = customerToken({ userId: 43 });
     db.execute.mockResolvedValueOnce([[{ user_auth_token: token }]]);
     db.query.mockResolvedValueOnce([[]]); // not a technician
@@ -189,6 +189,7 @@ describe('deleteAccount on a number that is also a technician', () => {
       .set('Authorization', `Bearer ${token}`);
 
     expect(res.status).toBe(200);
-    expect(db.query.mock.calls.some(c => /deleted_at = NOW\(\)/.test(c[0]))).toBe(true);
+    expect(db.query.mock.calls.some(c => /SET user_active = 0/.test(c[0]))).toBe(true);
+    expect(db.query.mock.calls.some(c => /deleted_at = NOW\(\)/.test(c[0]))).toBe(false);
   });
 });
