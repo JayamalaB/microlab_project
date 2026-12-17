@@ -31,6 +31,22 @@ async function logAsmx(endpoint, {
       const { secure_id: _s, ...rest } = logRequest;
       logRequest = rest;
     }
+    // Strip base64 blobs anywhere in the payload before storing — proof_photo,
+    // patient photo and tech_photo can be several MB each, causing the INSERT
+    // to exceed max_allowed_packet and silently drop the entire log row.
+    if (logRequest && typeof logRequest === 'object') {
+      const _strip = (val) => {
+        if (typeof val === 'string') return val.length > 200 ? `[base64 ${val.length} chars]` : val;
+        if (Array.isArray(val))      return val.map(_strip);
+        if (val && typeof val === 'object') {
+          const out = {};
+          for (const k of Object.keys(val)) out[k] = _strip(val[k]);
+          return out;
+        }
+        return val;
+      };
+      logRequest = _strip(logRequest);
+    }
     await db.execute(
       `INSERT INTO ip_asmx_logs
          (endpoint, booking_ref, booking_id, mobile_no,
