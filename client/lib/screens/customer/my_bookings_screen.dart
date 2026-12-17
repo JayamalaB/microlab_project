@@ -3552,10 +3552,18 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
                                         const SizedBox(height: 2),
                                         Row(children: [
                                           if (t.paramCount != null && t.paramCount! > 0) ...[
-                                            Text('${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
-                                                style: CxText.caption),
+                                            GestureDetector(
+                                              onTap: () => _showTestDetail(t, selected),
+                                              child: Text(
+                                                '${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
+                                                style: CxText.caption.copyWith(
+                                                  color: CxColors.brand,
+                                                  fontWeight: FontWeight.w600,
+                                                ),
+                                              ),
+                                            ),
                                             if (t.reportStatus.isNotEmpty)
-                                              const Text(' · ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                                              const Text(' | ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
                                           ],
                                           if (t.reportStatus.isNotEmpty)
                                             Text('Report within ${t.reportStatus}', style: CxText.caption),
@@ -3568,15 +3576,25 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
                                       ],
                                     ),
                                   ),
-                                  Text('₹${t.finalPrice.toInt()}',
-                                      style: CxText.price.copyWith(fontSize: 15)),
-                                  GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: () => _showTestDetail(t, selected),
-                                    child: const Padding(
-                                      padding: EdgeInsets.fromLTRB(8, 0, 0, 0),
-                                      child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
-                                    ),
+                                  Column(
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    children: [
+                                      Text('₹${t.finalPrice.toInt()}',
+                                          style: CxText.price.copyWith(fontSize: 15)),
+                                      if (t.hasOffer) ...[
+                                        Text('₹${t.originalPrice.toInt()}',
+                                            style: const TextStyle(fontSize: 11, color: CxColors.textHint, decoration: TextDecoration.lineThrough)),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            color: const Color(0xFFE65100).withValues(alpha: 0.1),
+                                            borderRadius: BorderRadius.circular(4),
+                                          ),
+                                          child: Text('${(t.offerPercent ?? 0).toInt()}% OFF',
+                                              style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFFE65100))),
+                                        ),
+                                      ],
+                                    ],
                                   ),
                                 ],
                               ),

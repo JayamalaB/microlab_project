@@ -1639,7 +1639,13 @@ exports.getItems = async (req, res) => {
               bi.final_price                                      AS price,
               CASE WHEN p.document_required IN (1, '1', 'yes') THEN 1 ELSE 0 END AS doc_required,
               bi.item_status,
-              bi.collected_at                                     AS collected_at
+              bi.collected_at                                     AS collected_at,
+              CASE WHEN p.offer IN ('yes', '1')
+                        AND (p.offer_start_date IS NULL OR p.offer_start_date <= CURDATE())
+                        AND (p.offer_end_date   IS NULL OR p.offer_end_date   >= CURDATE())
+                   THEN 'yes' ELSE 'no' END                      AS offer,
+              p.product_price                                     AS original_price,
+              p.discount_percent                                  AS offer_pct
        FROM ip_booking_items bi
        LEFT JOIN ip_products p ON p.product_id = bi.product_id
        WHERE bi.booking_id = ?
@@ -1813,7 +1819,8 @@ exports.addItem = async (req, res) => {
   try {
     // Get product details
     const [[product]] = await db.execute(
-      `SELECT product_id, product_name, product_category, product_price, document_required
+      `SELECT product_id, product_name, product_category, product_price, document_required,
+              offer, offer_start_date, offer_end_date, discount_percent
        FROM ip_products WHERE product_id = ? AND product_active = 1 LIMIT 1`,
       [productId]
     );
@@ -1828,12 +1835,21 @@ exports.addItem = async (req, res) => {
     if (!booking) {
       return res.status(404).json({ success: false, message: 'Booking not found' });
     }
-    const price = parseFloat(product.product_price ?? 0) || 0;
+    const unitPrice   = parseFloat(product.product_price ?? 0) || 0;
+    const today       = new Date().toISOString().slice(0, 10);
+    const flaggedOff  = product.offer === 'yes' || product.offer === '1' || product.offer == 1;
+    const afterStart  = !product.offer_start_date || product.offer_start_date <= today;
+    const beforeEnd   = !product.offer_end_date   || product.offer_end_date   >= today;
+    const hasOffer    = flaggedOff && afterStart && beforeEnd;
+    const discountPct = hasOffer ? (parseFloat(product.discount_percent) || 0) : 0;
+    const finalPrice  = hasOffer && discountPct > 0
+      ? Math.round(unitPrice * (1 - discountPct / 100) * 100) / 100
+      : unitPrice;
     const [result] = await db.execute(
       `INSERT INTO ip_booking_items
          (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
        VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-      [bookingId, product.product_id, product.product_name, booking.patient_id, price, price]
+      [bookingId, product.product_id, product.product_name, booking.patient_id, unitPrice, finalPrice]
     );
     // Keep the booking's stored total in sync — otherwise it stays frozen at
     // whatever it was before this item was added, and everything downstream
@@ -1843,7 +1859,7 @@ exports.addItem = async (req, res) => {
       `UPDATE ip_bookings
        SET total_amount = total_amount + ?, amount_due = amount_due + ?, updated_at = NOW()
        WHERE booking_id = ?`,
-      [price, price, bookingId]
+      [finalPrice, finalPrice, bookingId]
     );
     // No individual Jayamala sync here — a newly added package now reaches
     // the client server only once, in the consolidated visit_completed
@@ -1858,7 +1874,7 @@ exports.addItem = async (req, res) => {
         productId:     product.product_id,
         name:          product.product_name,
         category:      product.product_category ?? 'General',
-        price:         price,
+        price:         finalPrice,
       },
     });
   } catch (err) {

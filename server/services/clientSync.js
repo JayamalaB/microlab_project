@@ -14,6 +14,36 @@ const userSessions = require('./userSessions');
 
 const LOG_FILE = path.join(__dirname, '..', 'logs', 'client_sync.log');
 
+// Convert a photo URL to base64. Tries the local uploads directory first
+// (patient photos are stored on this server); falls back to an HTTP fetch.
+function _photoBase64(url) {
+  if (!url || typeof url !== 'string') return Promise.resolve('');
+  const m = /\/uploads\/([^/?#\s]+)$/.exec(url);
+  if (m) {
+    return fs.promises.readFile(path.join(__dirname, '..', 'uploads', m[1]))
+      .then((buf) => buf.toString('base64'))
+      .catch(() => _fetchPhotoBase64(url));
+  }
+  return _fetchPhotoBase64(url);
+}
+
+function _fetchPhotoBase64(url) {
+  return new Promise((resolve) => {
+    if (!/^https?:\/\//.test(url)) { resolve(''); return; }
+    let parsed;
+    try { parsed = new URL(url); } catch { resolve(''); return; }
+    const lib = parsed.protocol === 'https:' ? https : http;
+    const req = lib.get(url, (res) => {
+      const chunks = [];
+      res.on('data', (c) => chunks.push(c));
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('base64')));
+      res.on('error', () => resolve(''));
+    });
+    req.setTimeout(8000, () => { req.destroy(); resolve(''); });
+    req.on('error', () => resolve(''));
+  });
+}
+
 function writeLog(msg) {
   const ist = new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', hour12: false }).replace(',', '') + ' IST';
   const line = `[${ist}] ${msg}\n`;
@@ -299,13 +329,13 @@ async function _fetchPatientTestsPayment(booking) {
     age:              patient.patient_age,
     relation:         patient.patient_relation,
     health_condition: patient.health_conditions,
-    photo:            patient.patient_photo,
+    photo:            await _photoBase64(patient.patient_photo),
   };
 
   return {
     patient, tests, payment, isNewPatient,
     bloodTestList, paymentDetails, patientDetails,
-    proofPhoto: proofRow?.file_path ?? null,
+    proofPhoto: await _photoBase64(proofRow?.file_path),
   };
 }
 

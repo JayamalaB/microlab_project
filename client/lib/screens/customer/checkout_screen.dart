@@ -3565,9 +3565,16 @@ class _AddTestToCartSheetState extends State<_AddTestToCartSheet> {
                       ])),
                       Row(children: [
                         if (t.paramCount != null && t.paramCount! > 0) ...[
-                          Flexible(child: Text('${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}', style: CxText.caption, overflow: TextOverflow.ellipsis)),
+                          GestureDetector(
+                            onTap: () => _showDetail(t),
+                            child: Flexible(child: Text(
+                              '${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
+                              style: CxText.caption.copyWith(color: CxColors.brand, fontWeight: FontWeight.w600),
+                              overflow: TextOverflow.ellipsis,
+                            )),
+                          ),
                           if (t.reportStatus.isNotEmpty)
-                            const Text(' · ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                            const Text(' | ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
                         ],
                         if (t.reportStatus.isNotEmpty)
                           Flexible(child: Text('Report within ${t.reportStatus}', style: CxText.caption, overflow: TextOverflow.ellipsis)),
@@ -3584,14 +3591,24 @@ class _AddTestToCartSheetState extends State<_AddTestToCartSheet> {
                     ]),
                   ),
                   const SizedBox(width: 8),
-                  Text('₹${t.finalPrice.toInt()}', style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
-                  GestureDetector(
-                    behavior: HitTestBehavior.opaque,
-                    onTap: () => _showDetail(t),
-                    child: const Padding(
-                      padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
-                      child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
-                    ),
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Text('₹${t.finalPrice.toInt()}', style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
+                      if (t.hasOffer) ...[
+                        Text('₹${t.originalPrice.toInt()}',
+                            style: const TextStyle(fontSize: 11, color: CxColors.textHint, decoration: TextDecoration.lineThrough)),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFFE65100).withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                          child: Text('${(t.offerPercent ?? 0).toInt()}% OFF',
+                              style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFFE65100))),
+                        ),
+                      ],
+                    ],
                   ),
                 ]),
               ),
@@ -4581,10 +4598,15 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
                     ])),
                     Row(children: [
                       if (t.paramCount != null && t.paramCount! > 0) ...[
-                        Text('${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
-                            style: CxText.caption),
+                        GestureDetector(
+                          onTap: () => _showTestDetail(t),
+                          child: Text(
+                            '${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
+                            style: CxText.caption.copyWith(color: CxColors.brand, fontWeight: FontWeight.w600),
+                          ),
+                        ),
                         if (t.reportStatus.isNotEmpty)
-                          const Text(' · ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
+                          const Text(' | ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
                       ],
                       if (t.reportStatus.isNotEmpty)
                         Text('Report within ${t.reportStatus}', style: CxText.caption),
@@ -4600,15 +4622,25 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
                   ]),
                 ),
                 const SizedBox(width: 8),
-                Text('₹${t.finalPrice.toInt()}',
-                    style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _showTestDetail(t),
-                  child: const Padding(
-                    padding: EdgeInsets.fromLTRB(8, 8, 0, 8),
-                    child: Icon(Icons.info_outline_rounded, size: 18, color: CxColors.textSecondary),
-                  ),
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Text('₹${t.finalPrice.toInt()}',
+                        style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
+                    if (t.hasOffer) ...[
+                      Text('₹${t.originalPrice.toInt()}',
+                          style: const TextStyle(fontSize: 11, color: CxColors.textHint, decoration: TextDecoration.lineThrough)),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFE65100).withValues(alpha: 0.1),
+                          borderRadius: BorderRadius.circular(4),
+                        ),
+                        child: Text('${(t.offerPercent ?? 0).toInt()}% OFF',
+                            style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFFE65100))),
+                      ),
+                    ],
+                  ],
                 ),
               ]),
             ),

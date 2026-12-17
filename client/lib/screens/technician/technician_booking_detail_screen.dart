@@ -188,6 +188,7 @@ class _TechnicianBookingDetailScreenState
   List<({int id, String name})> _techCategories = [];
   bool _showAddTest = false;
   int? _selectedCategoryId;
+  bool _techOffersOnly = false;
   final Map<String, Map<String, String>> _pendingTests = {};
   bool _addingTests = false;
   final stt.SpeechToText _speech = stt.SpeechToText();
@@ -1145,6 +1146,9 @@ class _TechnicianBookingDetailScreenState
           // admin-owned item_status column, so its lowercase vocabulary
           // ('completed'/'pending') is used as-is, no true/false translation.
           'collected':     i['item_status']?.toString() ?? 'pending',
+          'offer':         i['offer']?.toString() ?? 'no',
+          'original_price': double.tryParse(i['original_price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
+          'offer_pct':     double.tryParse(i['offer_pct']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
         }).toList();
         _originalItemIds = items.map((i) => i['product_id']?.toString() ?? '').toSet();
         _techCategories  = categories;
@@ -1204,6 +1208,9 @@ class _TechnicianBookingDetailScreenState
           'category':      i['category']?.toString() ?? 'General',
           'price':         double.tryParse(i['price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
           'collected':     i['item_status']?.toString() ?? 'pending',
+          'offer':         i['offer']?.toString() ?? 'no',
+          'original_price': double.tryParse(i['original_price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
+          'offer_pct':     double.tryParse(i['offer_pct']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
         }).toList();
         if (mounted) {
           setState(() {
@@ -2109,6 +2116,7 @@ void _resumeJourney() {
     final Map<String, Map<String, String>> pendingTests = {};
     bool adding = false;
     int? familyCategoryId;
+    bool familyOffersOnly = false;
     bool sheetListening = false;
     final sheetSearchCtrl = TextEditingController();
     final familyPager = PackagePager();
@@ -2200,12 +2208,25 @@ void _resumeJourney() {
                         scrollDirection: Axis.horizontal,
                         children: [
                           _TechCategoryChip(
-                            label: 'All',
-                            selected: familyCategoryId == null,
+                            label: 'Offers',
+                            selected: familyOffersOnly,
                             onTap: () {
-                              setSheet(() => familyCategoryId = null);
-                              familyPager.setCategory(null);
+                              setSheet(() { familyOffersOnly = !familyOffersOnly; familyCategoryId = null; });
+                              familyPager.setOffers(familyOffersOnly);
+                              if (familyOffersOnly) familyPager.setCategory(null);
                             },
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: _TechCategoryChip(
+                              label: 'All',
+                              selected: familyCategoryId == null && !familyOffersOnly,
+                              onTap: () {
+                                setSheet(() { familyCategoryId = null; familyOffersOnly = false; });
+                                familyPager.setOffers(false);
+                                familyPager.setCategory(null);
+                              },
+                            ),
                           ),
                           ..._techCategories.map((cat) => Padding(
                             padding: const EdgeInsets.only(left: 6),
@@ -2214,7 +2235,8 @@ void _resumeJourney() {
                               selected: familyCategoryId == cat.id,
                               onTap: () {
                                 final next = familyCategoryId == cat.id ? null : cat.id;
-                                setSheet(() => familyCategoryId = next);
+                                setSheet(() { familyCategoryId = next; familyOffersOnly = false; });
+                                familyPager.setOffers(false);
                                 familyPager.setCategory(next);
                               },
                             ),
@@ -2308,7 +2330,6 @@ void _resumeJourney() {
                         onPressed: adding ? null : () {
                           if (sheetListening) _speech.stop();
                           sheetSearchCtrl.dispose();
-                          familyPager.dispose();
                           Navigator.pop(ctx);
                         },
                       ),
@@ -2328,7 +2349,6 @@ void _resumeJourney() {
                             await _addFamilyTest(t, familyBookingId);
                           }
                           sheetSearchCtrl.dispose();
-                          familyPager.dispose();
                           if (ctx.mounted) Navigator.pop(ctx);
                         },
                       ),
@@ -2340,7 +2360,7 @@ void _resumeJourney() {
           );
         },
       ),
-    );
+    ).whenComplete(() => familyPager.dispose());
   }
 
   Future<void> _addTest(Map<String, String> t) async {
@@ -2479,8 +2499,15 @@ void _resumeJourney() {
   }
 
   void _setCategoryFilter(int? categoryId) {
-    setState(() { _selectedCategoryId = categoryId; _pendingTests.clear(); });
+    setState(() { _selectedCategoryId = categoryId; _techOffersOnly = false; _pendingTests.clear(); });
+    _techPager.setOffers(false);
     _techPager.setCategory(categoryId);
+  }
+
+  void _setTechOffersFilter() {
+    setState(() { _techOffersOnly = !_techOffersOnly; _selectedCategoryId = null; _pendingTests.clear(); });
+    _techPager.setOffers(_techOffersOnly);
+    if (_techOffersOnly) _techPager.setCategory(null);
   }
 
   // ── Sample-collection proof photo (optional) ─────────────────
@@ -4424,9 +4451,17 @@ void _resumeJourney() {
                         scrollDirection: Axis.horizontal,
                         children: [
                           _TechCategoryChip(
-                            label: 'All',
-                            selected: _selectedCategoryId == null,
-                            onTap: () => _setCategoryFilter(null),
+                            label: 'Offers',
+                            selected: _techOffersOnly,
+                            onTap: _setTechOffersFilter,
+                          ),
+                          Padding(
+                            padding: const EdgeInsets.only(left: 6),
+                            child: _TechCategoryChip(
+                              label: 'All',
+                              selected: _selectedCategoryId == null && !_techOffersOnly,
+                              onTap: () => _setCategoryFilter(null),
+                            ),
                           ),
                           ..._techCategories.map((cat) => Padding(
                             padding: const EdgeInsets.only(left: 6),
@@ -4732,17 +4767,6 @@ void _resumeJourney() {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                // Info banner
-                TechBanner(
-                  tone: _paymentDone ? TechTone.success : TechTone.info,
-                  message: _paymentDone
-                      ? (_livePaymentStatus == 'paid'
-                          ? 'Service charge ₹${_inr(_serviceCharge)} paid at booking. All tests also paid.'
-                          : 'All dues collected — service charge ₹${_inr(_serviceCharge)} + tests.')
-                      : _livePaymentStatus == 'paid'
-                          ? 'Original booking (₹${_inr(_liveAmountPaid)}) paid. Collect ${_additionalCharge > 0 ? 'balance due' : 'additional tests'}: ₹${_inr(_amountDue)}'
-                          : 'Service charge ₹${_inr(_serviceCharge)} not yet paid. Collect total due: ₹${_inr(_amountDue)}',
-                ),
                 const SizedBox(height: TechSpace.md),
 
                 // Charges added on site — charge packages, plus any charge typed
@@ -5306,7 +5330,6 @@ class _CompactTestRow extends StatelessWidget {
   final bool collected;
   final VoidCallback? onToggle;
   final VoidCallback? onRemove; // null → no ✕ (e.g. finalized)
-
   const _CompactTestRow({
     required this.name,
     required this.price,
@@ -5482,11 +5505,29 @@ class _PickTestRow extends StatelessWidget {
                   const SizedBox(height: 2),
                   Row(children: [
                     if (paramCount != null && paramCount! > 0) ...[
-                      Flexible(child: Text('$paramCount parameter${paramCount! > 1 ? "s" : ""}',
-                          style: const TextStyle(fontSize: 11, color: TechColors.textSecondary),
-                          overflow: TextOverflow.ellipsis)),
+                      GestureDetector(
+                        onTap: infoTest == null ? null : () => showModalBottomSheet(
+                          context: context,
+                          isScrollControlled: true,
+                          backgroundColor: Colors.transparent,
+                          builder: (_) => TestDetailSheet(
+                            test: infoTest!,
+                            inCart: selected,
+                            onToggleCart: onTap ?? () {},
+                          ),
+                        ),
+                        child: Flexible(child: Text(
+                          '$paramCount parameter${paramCount! > 1 ? "s" : ""}',
+                          style: TextStyle(
+                            fontSize: 11,
+                            color: infoTest != null ? TechColors.brand : TechColors.textSecondary,
+                            fontWeight: infoTest != null ? FontWeight.w600 : FontWeight.normal,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        )),
+                      ),
                       if (reportStatus.isNotEmpty)
-                        const Text(' · ', style: TextStyle(fontSize: 11, color: TechColors.textSecondary)),
+                        const Text(' | ', style: TextStyle(fontSize: 11, color: TechColors.textSecondary)),
                     ],
                     if (reportStatus.isNotEmpty)
                       Flexible(child: Text('Report within $reportStatus',
@@ -5505,26 +5546,26 @@ class _PickTestRow extends StatelessWidget {
                 ]),
               ),
               const SizedBox(width: 8),
-              Text('₹$price',
-                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: TechColors.textPrimary)),
-              if (infoTest != null)
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => showModalBottomSheet(
-                    context: context,
-                    isScrollControlled: true,
-                    backgroundColor: Colors.transparent,
-                    builder: (_) => TestDetailSheet(
-                      test: infoTest!,
-                      inCart: selected,
-                      onToggleCart: onTap ?? () {},
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text('₹$price',
+                      style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: TechColors.textPrimary)),
+                  if (infoTest != null && infoTest!.hasOffer) ...[
+                    Text('₹${infoTest!.originalPrice.toInt()}',
+                        style: const TextStyle(fontSize: 11, color: TechColors.textHint, decoration: TextDecoration.lineThrough)),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE65100).withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text('${(infoTest!.offerPercent ?? 0).toInt()}% OFF',
+                          style: const TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700, color: Color(0xFFE65100))),
                     ),
-                  ),
-                  child: const Padding(
-                    padding: EdgeInsets.fromLTRB(8, 0, 0, 0),
-                    child: Icon(Icons.info_outline_rounded, size: 18, color: TechColors.textSecondary),
-                  ),
-                ),
+                  ],
+                ],
+              ),
             ]),
           ),
         ),
@@ -6451,6 +6492,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   // ── Test selection ───────────────────────────────────────────────────────
   final Map<String, Map<String, String>> _selectedTestData = {};
   int? _testCategoryId;
+  bool _testOffersOnly = false;
   final PackagePager _testPager = PackagePager();
   final TextEditingController _testSearchCtrl = TextEditingController();
   List<({int id, String name})> _memberCategories = [];
@@ -6556,8 +6598,15 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
       .fold(0.0, (s, m) => s + ((m['total'] as num?)?.toDouble() ?? 0.0));
 
   void _setTestCategory(int? categoryId) {
-    setState(() { _testCategoryId = categoryId; _selectedTestData.clear(); });
+    setState(() { _testCategoryId = categoryId; _testOffersOnly = false; _selectedTestData.clear(); });
+    _testPager.setOffers(false);
     _testPager.setCategory(categoryId);
+  }
+
+  void _setTestOffersFilter() {
+    setState(() { _testOffersOnly = !_testOffersOnly; _testCategoryId = null; _selectedTestData.clear(); });
+    _testPager.setOffers(_testOffersOnly);
+    if (_testOffersOnly) _testPager.setCategory(null);
   }
 
   void _selectFamilyMember(Map<String, dynamic> m) {
@@ -7125,27 +7174,6 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
       controller: scroll,
       padding: const EdgeInsets.fromLTRB(16, 14, 16, 0),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        // Customer this member will be added under (read-only — no mobile entry).
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          decoration: BoxDecoration(
-            color: TechColors.brandSurface,
-            borderRadius: BorderRadius.circular(10),
-          ),
-          child: Row(children: [
-            const Icon(Icons.family_restroom_rounded, size: 18, color: TechColors.brand),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                'Will be added under ${widget.customerName}'
-                '${widget.customerMobile.isNotEmpty ? ' · ${widget.customerMobile}' : ''}',
-                style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: TechColors.brand),
-              ),
-            ),
-          ]),
-        ),
-        gap,
-
         // Full name
         TextField(
           controller: _nameCtrl,
@@ -7340,9 +7368,17 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
                 scrollDirection: Axis.horizontal,
                 children: [
                   _TechCategoryChip(
-                    label: 'All',
-                    selected: _testCategoryId == null,
-                    onTap: () => _setTestCategory(null),
+                    label: 'Offers',
+                    selected: _testOffersOnly,
+                    onTap: _setTestOffersFilter,
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(left: 6),
+                    child: _TechCategoryChip(
+                      label: 'All',
+                      selected: _testCategoryId == null && !_testOffersOnly,
+                      onTap: () => _setTestCategory(null),
+                    ),
                   ),
                   ..._memberCategories.map((cat) => Padding(
                     padding: const EdgeInsets.only(left: 6),

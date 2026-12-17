@@ -2359,21 +2359,30 @@ exports.addCustomerBooking = async (req, res) => {
 
     // 4. Resolve products and add as items under the PARENT booking
     let totalAmount = 0;
+    const today = new Date().toISOString().slice(0, 10);
     for (const t of tests) {
       if (!t.productId) continue;
       const [[prod]] = await conn.execute(
-        `SELECT product_id, product_name, product_price FROM ip_products
-         WHERE product_id = ? AND product_active = 1 LIMIT 1`,
+        `SELECT product_id, product_name, product_price, offer, offer_start_date, offer_end_date, discount_percent
+         FROM ip_products WHERE product_id = ? AND product_active = 1 LIMIT 1`,
         [t.productId]
       );
       if (prod) {
-        const price = parseFloat(prod.product_price ?? 0) || 0;
-        totalAmount += price;
+        const unitPrice   = parseFloat(prod.product_price ?? 0) || 0;
+        const flaggedOff  = prod.offer === 'yes' || prod.offer === '1' || prod.offer == 1;
+        const afterStart  = !prod.offer_start_date || prod.offer_start_date <= today;
+        const beforeEnd   = !prod.offer_end_date   || prod.offer_end_date   >= today;
+        const hasOffer    = flaggedOff && afterStart && beforeEnd;
+        const discountPct = hasOffer ? (parseFloat(prod.discount_percent) || 0) : 0;
+        const finalPrice  = hasOffer && discountPct > 0
+          ? Math.round(unitPrice * (1 - discountPct / 100) * 100) / 100
+          : unitPrice;
+        totalAmount += finalPrice;
         await conn.execute(
           `INSERT INTO ip_booking_items
              (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
            VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-          [parentBookingId, prod.product_id, prod.product_name, patientId, price, price]
+          [parentBookingId, prod.product_id, prod.product_name, patientId, unitPrice, finalPrice]
         );
       }
     }
@@ -2573,6 +2582,7 @@ exports.addVisitMember = async (req, res) => {
       // Resolve products and compute total
       let totalAmount = 0;
       const resolvedProducts = [];
+      const today = new Date().toISOString().slice(0, 10);
       for (const t of tests) {
         if (!t.productId) continue;
         const [[prod]] = await conn.execute(
@@ -2586,7 +2596,10 @@ exports.addVisitMember = async (req, res) => {
             price = parseFloat(t.price);
           } else {
             const original    = parseFloat(prod.product_price ?? 0) || 0;
-            const hasOffer    = prod.offer === 'yes' || prod.offer === '1' || prod.offer == 1;
+            const flaggedOff  = prod.offer === 'yes' || prod.offer === '1' || prod.offer == 1;
+            const afterStart  = !prod.offer_start_date || prod.offer_start_date <= today;
+            const beforeEnd   = !prod.offer_end_date   || prod.offer_end_date   >= today;
+            const hasOffer    = flaggedOff && afterStart && beforeEnd;
             const discountPct = hasOffer ? (parseFloat(prod.discount_percent) || 0) : 0;
             price = hasOffer && discountPct > 0
               ? Math.round(original * (1 - discountPct / 100) * 100) / 100
