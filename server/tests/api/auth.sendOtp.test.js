@@ -139,6 +139,25 @@ describe('POST /api/auth/send-otp', () => {
     expect(db.query).toHaveBeenCalledTimes(1);
   });
 
+  // An inactive account ("Delete account" in the app, or switched off by an
+  // admin) is refused before an OTP is sent, and no new account is created.
+  test('an inactive account is rejected before an OTP is ever sent', async () => {
+    db.query.mockResolvedValueOnce([[{
+      user_id: 42, client_id: 10, user_microlab_type: 'patient_user',
+      user_auth_token: null, user_token_expiry: null,
+      deleted_at: null, user_active: 0,
+    }]]);
+
+    const res = await request(app)
+      .post('/api/auth/send-otp')
+      .send({ mobile: '9876543210', role: 'customer' });
+
+    expect(res.status).toBe(403);
+    expect(res.body.success).toBe(false);
+    expect(res.body.message).toMatch(/inactive/i);
+    expect(db.query).toHaveBeenCalledTimes(1);
+  });
+
   // TC-AUTH-04 — an existing number with an unexpired session on file (a
   // real device logged in elsewhere, or an uninstalled app whose session
   // never got cleared) still gets a fresh OTP sent — this is the actual

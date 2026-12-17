@@ -391,6 +391,22 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     if (ok) {
       SocketService.instance.disconnect();
       await AuthService.logout();
+      if (!mounted) return;
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (ctx) => CxDialog(
+          icon: Icons.check_circle_outline_rounded,
+          tone: CxTone.success,
+          title: 'Account Deleted',
+          message: 'Your account has been deleted and you have been logged out.\n\n'
+              'Our admin team will reach out to you shortly to confirm '
+              'and complete the deletion of your data.',
+          actions: [
+            CxButton(label: 'OK', compact: true, onPressed: () => Navigator.pop(ctx)),
+          ],
+        ),
+      );
       if (mounted) {
         Navigator.of(context).pushAndRemoveUntil(
           MaterialPageRoute(builder: (_) => const OnboardingScreen()),

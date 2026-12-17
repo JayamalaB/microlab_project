@@ -21,8 +21,12 @@ Future<void> _confirmDeleteAccount(BuildContext context, VoidCallback onDelete) 
     context,
     icon: Icons.delete_forever_rounded,
     title: 'Delete Account?',
-    message: 'This will permanently delete your account. You will not be able to log in with this number again. This action cannot be undone.',
-    confirmLabel: 'Delete',
+    message: 'Your account will be deleted and you will be logged out. '
+        'You will not be able to log in with this number again.\n\n'
+        'Medical reports and payment records are kept only as long as '
+        'the law requires.\n\n'
+        'Our team will reach out to you to complete the deletion.',
+    confirmLabel: 'Delete Account',
     destructive: true,
   );
   if (confirmed == true) onDelete();
