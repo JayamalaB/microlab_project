@@ -117,6 +117,19 @@ exports.sendOtp = async (req, res) => {
       });
     }
 
+    // Inactive account: "Delete account" in the app (see deleteAccount) or an
+    // admin set user_active = 0. verifyOtp already refuses these, so stop here
+    // instead of sending an OTP that can never work. The admin panel's
+    // Active switch (user_active = 1) lets the number log in again.
+    if (existing.length > 0 && existing[0].user_active !== undefined
+        && Number(existing[0].user_active) !== 1) {
+      writeLog(`[sendOtp] rejected — mobile=${mobile} account is inactive (user_active=${existing[0].user_active})`);
+      return res.status(403).json({
+        success: false,
+        message: 'Your account is inactive. Please contact support to reactivate it.',
+      });
+    }
+
     // Customer side closed by "Delete account" on a number that is also a
     // technician (see deleteAccount) — the technician login still works.
     if (role !== 'technician' && existing.length > 0 && existing[0].role_closed_at) {
@@ -1110,15 +1123,21 @@ exports.deleteAccount = async (req, res) => {
       return res.json({ success: true, message: 'Account deleted' });
     }
 
-    // Soft-delete: set deleted_at so the number cannot log in again.
-    // The existing sendOtp check at the top of this controller blocks re-registration.
+    // Soft-delete: mark the account inactive (user_active = 0) and log it out.
+    // sendOtp / verifyOtp refuse inactive numbers, and the row is kept so no
+    // duplicate account is created. The admin team contacts the user and can
+    // reactivate the number from the admin panel (user_active = 1).
     await db.query(
       `UPDATE ip_users
-       SET deleted_at = NOW(), user_auth_token = NULL, user_token_expiry = NULL,
+       SET user_active = 0, user_auth_token = NULL, user_token_expiry = NULL,
            is_logged_in = 0, user_date_modified = NOW()
        WHERE user_id = ?`,
       [user_id]
     );
+    // Also end the customer session row, which is what the auth middleware checks.
+    await sessions.clearLogin(user_id, 'customer', db);
+    try { emitForceLogout(user_id, 'customer'); } catch (_) {}
+    writeLog(`[deleteAccount] user_id=${user_id} set inactive (user_active=0)`);
     res.json({ success: true, message: 'Account deleted' });
   } catch (err) {
     console.error('deleteAccount error:', err);
