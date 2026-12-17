@@ -471,10 +471,12 @@ class _OtpScreenState extends State<OtpScreen> {
                               const Icon(Icons.error_outline,
                                   size: 13, color: Color(0xFFD32F2F)),
                               const SizedBox(width: 4),
-                              Text(
-                                _errorMsg,
-                                style: const TextStyle(
-                                    fontSize: 12, color: Color(0xFFD32F2F)),
+                              Expanded(
+                                child: Text(
+                                  _errorMsg,
+                                  style: const TextStyle(
+                                      fontSize: 12, color: Color(0xFFD32F2F)),
+                                ),
                               ),
                             ],
                           ),
