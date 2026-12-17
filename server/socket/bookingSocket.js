@@ -807,6 +807,25 @@ async function _isOwnBooking(technicianId, bookingId) {
   }
 }
 
+// Booking requests go only to technicians with technician_active = 1 (the
+// admin panel's Deactivate sets it to 0). A technician with no row, or a
+// failed lookup, is not blocked — dispatch carries on as before.
+async function _isInactiveTechnician(technicianId) {
+  if (technicianId == null) return false;
+  try {
+    const [rows] = await db.execute(
+      'SELECT technician_active FROM ip_technicians WHERE technician_id = ? LIMIT 1',
+      [technicianId]
+    );
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row || row.technician_active === undefined) return false;
+    return Number(row.technician_active) !== 1;
+  } catch (err) {
+    console.error(`[inactiveTech] check failed technician=${technicianId}: ${err.message}`);
+    return false;
+  }
+}
+
 function dispatchAttempt(io, bookingId) {
   return _dispatchAttempt(io, bookingId).catch((e) => {
     console.error(`❌ [dispatchAttempt] booking=${bookingId}: ${e.message}`);
@@ -1053,6 +1072,22 @@ async function _dispatchAttempt(io, bookingId) {
         `${actor.name} (ID: ${actor.id}) [${why}] skipped → next: ${
           nextAfterSkip ? `${nextAfterSkip.name} (ID: ${nextAfterSkip.id})` : 'none — expanding queue'
         }`);
+      continue;
+    }
+
+    // Deactivated technician (technician_active = 0): never sent a request.
+    // Looked up once per technician per dispatch, like the own-booking check.
+    const inactive = dispatch.inactiveTechs ?? (dispatch.inactiveTechs = new Map());
+    if (!inactive.has(actor.id)) {
+      inactive.set(actor.id, await _isInactiveTechnician(actor.id));
+      continue;
+    }
+    if (inactive.get(actor.id)) {
+      dispatch.triedIds.add(actor.id);
+      dispatch.techIdx++;
+      dispatch.attemptNum = 1;
+      log('⚠️', 'ACTOR_SKIPPED', bookingId,
+        `${actor.name} (ID: ${actor.id}) [inactive — technician_active != 1] skipped`);
       continue;
     }
 
@@ -2501,6 +2536,27 @@ module.exports = function bookingSocket(io, socket) {
       acceptedBookings.delete(bookingId);
       dlog(bookingId, 'ACCEPT_REFUSED', `${actorName}(${actorId}) -- own booking (same customer account)`);
       socket.emit('booking_cancelled', { bookingId });
+      return;
+    }
+
+    // Deactivated after the offer reached their phone (technician_active != 1):
+    // refuse the accept, close the offer on their phone, and move the search
+    // straight on to the next technician instead of retrying this one.
+    if (technicianId && !driverId && await _isInactiveTechnician(technicianId)) {
+      acceptedBookings.delete(bookingId);
+      dlog(bookingId, 'ACCEPT_REFUSED', `${actorName}(${actorId}) -- technician inactive (technician_active != 1)`);
+      socket.emit('booking_cancelled', { bookingId });
+      const running = dispatchQueues.get(bookingId);
+      if (running && !running._claiming) {
+        (running.inactiveTechs ?? (running.inactiveTechs = new Map())).set(technicianId, true);
+        running.triedIds.add(technicianId);
+        if (Number(running.queue[running.techIdx]?.id) === Number(technicianId)) {
+          if (running.handle) { clearTimeout(running.handle); running.handle = null; }
+          running.techIdx++;
+          running.attemptNum = 1;
+          dispatchAttempt(io, bookingId);
+        }
+      }
       return;
     }
 

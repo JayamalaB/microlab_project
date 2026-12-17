@@ -142,19 +142,34 @@ async function sessionState(userId, role, exec = db) {
 async function isCurrentToken(decoded, token, exec = db) {
   const userId = decoded.userId ?? decoded.user_id;
   const [[row]] = await _run(exec, 'execute',
-    `SELECT auth_token AS user_auth_token
+    `SELECT auth_token AS user_auth_token,
+            (SELECT u.user_active FROM ip_users u WHERE u.user_id = ip_user_sessions.user_id) AS user_active,
+            (SELECT u.deleted_at  FROM ip_users u WHERE u.user_id = ip_user_sessions.user_id) AS deleted_at
      FROM ip_user_sessions WHERE user_id = ? AND role = ? LIMIT 1`,
     [userId, roleOfToken(decoded)],
-    'SELECT user_auth_token FROM ip_users WHERE user_id = ? LIMIT 1',
+    'SELECT user_auth_token, user_active, deleted_at FROM ip_users WHERE user_id = ? LIMIT 1',
     [userId]);
-  if (row) return row.user_auth_token === token;
+  if (row) return row.user_auth_token === token && isAccountActive(row);
 
   // No session row for this role (e.g. a login made in the moments between
   // deploying and running the migration): fall back to the ip_users column.
   if (!dualRoleEnabled()) return false;
   const [[legacy]] = await exec.execute(
-    'SELECT user_auth_token FROM ip_users WHERE user_id = ? LIMIT 1', [userId]);
-  return !!legacy && legacy.user_auth_token === token;
+    'SELECT user_auth_token, user_active, deleted_at FROM ip_users WHERE user_id = ? LIMIT 1', [userId]);
+  return !!legacy && legacy.user_auth_token === token && isAccountActive(legacy);
+}
+
+/**
+ * Whether the ip_users account behind a login may still be used: the admin
+ * panel's Deactivate (and the app's Delete account) set user_active = 0, so
+ * people already logged in are stopped on their next request, not only at
+ * the next login. A row without the column (old schema) counts as active.
+ */
+function isAccountActive(row) {
+  if (!row) return false;
+  if (row.deleted_at) return false;
+  if (row.user_active === undefined) return true;
+  return Number(row.user_active) === 1;
 }
 
 /** Stores a new login for [role]. ip_users is updated separately by the caller. */
