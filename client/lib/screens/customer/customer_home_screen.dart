@@ -612,52 +612,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                                             fontWeight: FontWeight.w700),
                                         overflow: TextOverflow.ellipsis,
                                       ),
-                                      const SizedBox(height: 4),
-                                      Semantics(
-                                        button: true,
-                                        label: 'Change who this booking is for',
-                                        child: Material(
-                                        color: Colors.white.withValues(alpha: 0.26),
-                                        shape: StadiumBorder(
-                                          side: BorderSide(color: Colors.white.withValues(alpha: 0.65), width: 1.2),
-                                        ),
-                                        clipBehavior: Clip.antiAlias,
-                                        child: InkWell(
-                                        onTap: _pickBookingFor,
-                                        child: Container(
-                                          padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Icon(
-                                                _loadingPatients || _bookingFor == null || _bookingFor!.id == _selfMember?.id
-                                                    ? Icons.person_rounded
-                                                    : Icons.people_rounded,
-                                                color: Colors.white,
-                                                size: 17,
-                                              ),
-                                              const SizedBox(width: 6),
-                                              Flexible(
-                                                child: Text(
-                                                  _loadingPatients
-                                                      ? 'Booking for: …'
-                                                      : 'Booking for: ${_bookingFor == null ? 'Add member' : _bookingFor!.id == _selfMember?.id ? 'Self' : _firstName(_bookingFor!.name)}',
-                                                  style: const TextStyle(
-                                                      color: Colors.white,
-                                                      fontSize: 14,
-                                                      fontWeight: FontWeight.w700),
-                                                  overflow: TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                              const SizedBox(width: 4),
-                                              const Icon(Icons.keyboard_arrow_down_rounded,
-                                                  color: Colors.white, size: 22),
-                                            ],
-                                          ),
-                                        ),
-                                        ),
-                                        ),
-                                      ),
                                     ],
                                   ),
                                 ),
@@ -882,6 +836,73 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
 
   // Search, Recent Bookings and Quick Actions.
   List<Widget> _homeSections() => [
+          // Booking-for card — tappable, sits above the search bar
+          Semantics(
+            button: true,
+            label: 'Change who this booking is for',
+            child: GestureDetector(
+              onTap: _pickBookingFor,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.07), blurRadius: 8, offset: const Offset(0, 2))],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: const BoxDecoration(
+                        color: AppColors.brandGreenSurface,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        _loadingPatients || _bookingFor == null || _bookingFor!.id == _selfMember?.id
+                            ? Icons.person_rounded
+                            : Icons.people_rounded,
+                        color: AppColors.brandGreen,
+                        size: 21,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            const TextSpan(
+                              text: 'Booking for  ',
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w400,
+                                  color: AppColors.textSecondary),
+                            ),
+                            TextSpan(
+                              text: _loadingPatients
+                                  ? '…'
+                                  : _bookingFor == null
+                                      ? 'Add member'
+                                      : _bookingFor!.name,
+                              style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary),
+                            ),
+                          ],
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const Icon(Icons.keyboard_arrow_down_rounded,
+                        color: AppColors.brandGreen, size: 24),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: CxSpace.sm),
+
           // Search bar — tapping opens the booking / test-search flow
           GestureDetector(
             onTap: _startBooking,
