@@ -14,6 +14,9 @@
 // member. A Lab Visit needs no technician: it moves to 'pending', the status
 // a same-day Lab Visit has, and is not dispatched.
 //
+// A booking a technician already holds (ip_technician_collection row, e.g.
+// assigned by admin) is skipped, whatever its status.
+//
 // A same-day booking is normally dispatched by the customer's app the moment
 // it is created. If the app closed first, this picks it up a couple of minutes
 // later, once.
@@ -54,6 +57,11 @@ module.exports = function initDispatchScheduler(io) {
          WHERE b.status       = 'scheduled'
            AND b.booking_date = CURDATE()
            AND b.deleted_at IS NULL
+           -- A technician already holds it (e.g. assigned by admin while the
+           -- booking stayed 'scheduled'): never send it out to others.
+           AND NOT EXISTS (SELECT 1 FROM ip_technician_collection tc
+                           WHERE tc.booking_id = b.booking_id
+                             AND tc.collection_status <> 'cancelled')
            AND (
              ias.slot_time IS NULL
              OR TIMESTAMPDIFF(MINUTE, NOW(),

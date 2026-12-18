@@ -11,7 +11,7 @@ jest.mock('../../services/clientSync', () => ({
 }));
 jest.mock('../../socket/bookingSocket', () => ({
   triggerScheduledDispatch: jest.fn(), freeTechnician: jest.fn(), unassignAndRedispatch: jest.fn(),
-  stopDispatch: jest.fn(), redispatchBooking: jest.fn(), forceTechnicianOffline: jest.fn(),
+  stopDispatch: jest.fn(), endSearch: jest.fn(() => false), redispatchBooking: jest.fn(), forceTechnicianOffline: jest.fn(),
 }));
 jest.mock('../../services/technicianPush', () => ({ sendToTechnician: jest.fn().mockResolvedValue({ sent: true }) }));
 jest.mock('../../services/customerPush', () => ({
@@ -29,7 +29,7 @@ jest.mock('../../utils/dbLogger');
 const db = require('../../config/db');
 const { sendToTechnician } = require('../../services/technicianPush');
 const { sendToBookingOwner } = require('../../services/customerPush');
-const { freeTechnician } = require('../../socket/bookingSocket');
+const { freeTechnician, endSearch, stopDispatch } = require('../../socket/bookingSocket');
 const bookingController = require('../../controllers/bookingController');
 
 const mockRes = () => ({ json: jest.fn(), status: jest.fn().mockReturnThis() });
@@ -113,4 +113,16 @@ test('other admin statuses send no technician push', async () => {
   await bookingController.updateAdminStatus({ params: { bookingId: '500' }, body: { status: 'en_route' } }, mockRes());
   await flush();
   expect(sendToTechnician).not.toHaveBeenCalled();
+});
+
+test('assigning ends a dispatch search still running, and keeps the booking going (not a cancel)', async () => {
+  wireDb({ current: null, after: 9 });
+  endSearch.mockReturnValueOnce(true);
+  const res = mockRes();
+  await bookingController.updateAdminStatus(assignReq(9), res);
+  await flush();
+
+  expect(endSearch).toHaveBeenCalledWith(500);
+  expect(stopDispatch).not.toHaveBeenCalled(); // the cancel path, which also drops the customer's room
+  expect(res.json).toHaveBeenCalledWith({ success: true, status: 'technician_assigned' });
 });

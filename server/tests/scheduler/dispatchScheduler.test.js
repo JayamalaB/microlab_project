@@ -102,3 +102,11 @@ test('a same-day booking the app never dispatched is picked up, once', async () 
   expect(redispatchBooking).toHaveBeenCalledTimes(1);
   expect(redispatchBooking).toHaveBeenCalledWith(950, { reason: 'app_did_not_start_dispatch' });
 });
+
+test('a booking a technician already holds is not picked up (admin assigned, status left scheduled)', async () => {
+  wireDb([]);
+  await tick();
+  const due = db.execute.mock.calls.find(c => /WHERE b\.status\s+= 'scheduled'/.test(c[0]))[0];
+  expect(due).toMatch(/NOT EXISTS \(SELECT 1 FROM ip_technician_collection tc\s+WHERE tc\.booking_id = b\.booking_id\s+AND tc\.collection_status <> 'cancelled'\)/);
+  expect(triggerScheduledDispatch).not.toHaveBeenCalled();
+});

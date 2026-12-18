@@ -55,7 +55,7 @@ function blog(msg) {
   process.stdout.write(line);
   fs.appendFileSync(BOOKING_LOG, line, 'utf8');
 }
-const { triggerScheduledDispatch, freeTechnician, unassignAndRedispatch, stopDispatch, redispatchBooking } = require('../socket/bookingSocket');
+const { triggerScheduledDispatch, freeTechnician, unassignAndRedispatch, stopDispatch, endSearch, redispatchBooking } = require('../socket/bookingSocket');
 const { recordServingBranch, technicianBranchId, formatDifference } = require('../services/dispatchDistance');
 const serviceCharge = require('../services/serviceCharge');
 const { checkItemPrices } = require('../services/itemPrices');
@@ -2298,6 +2298,13 @@ exports.updateAdminStatus = async (req, res) => {
       const assignedTechId = tc?.technician_id ?? technicianId;
 
       if (assignedTechId) {
+        // A search still running for this booking ends here — otherwise other
+        // technicians keep getting the offer and one could accept it. The
+        // customer's room stays (endSearch, unlike a cancel).
+        if (typeof endSearch === 'function' && endSearch(Number(bookingId))) {
+          blog(`🛑 [ADMIN ASSIGN] booking_id=${bookingId} running dispatch search stopped — tech=${assignedTechId}`);
+        }
+
         // Fetch technician display name to keep ip_booking_requests consistent with socket inserts
         const [[techRow]] = await db.execute(
           `SELECT u.user_name FROM ip_technicians t

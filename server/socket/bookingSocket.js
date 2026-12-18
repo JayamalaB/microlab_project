@@ -306,7 +306,9 @@ async function _saveChosenTime(bookingId, { branchId, slotId, appointmentTime })
 
 // Stops a running search and dismisses the offer on the technician holding it.
 // Returns whether a search was actually running.
-function _stopDispatch(io, bookingId) {
+// keepRoom: the booking goes on (e.g. admin assigned a technician), so the
+// customer's room — tracking and notifications — stays.
+function _stopDispatch(io, bookingId, { keepRoom = false } = {}) {
   const dispatch = dispatchQueues.get(bookingId);
   if (dispatch) {
     clearTimeout(dispatch.handle); // stop the 40s retry timer immediately
@@ -322,7 +324,7 @@ function _stopDispatch(io, bookingId) {
     }
   }
   dispatchQueues.delete(bookingId);
-  bookingRooms.delete(bookingId);
+  if (!keepRoom) bookingRooms.delete(bookingId);
   return !!dispatch;
 }
 
@@ -804,6 +806,28 @@ async function _isOwnBooking(technicianId, bookingId) {
   } catch (err) {
     console.error(`[ownBooking] check failed technician=${technicianId} booking=${bookingId}: ${err.message}`);
     return false;
+  }
+}
+
+// The technician who already holds this booking: its ip_technician_collection
+// row, unless cancelled. Admin assignments write that row without passing
+// through dispatch, and a restart empties acceptedBookings, so this is the
+// check that survives both. Null when nobody holds it, or the lookup failed
+// (a failed lookup never stalls dispatch).
+async function _bookingHolder(bookingId) {
+  if (bookingId == null) return null;
+  try {
+    const [rows] = await db.execute(
+      `SELECT technician_id, technician_name FROM ip_technician_collection
+       WHERE booking_id = ? AND collection_status <> 'cancelled' LIMIT 1`,
+      [bookingId]
+    );
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row || row.technician_id == null) return null;
+    return { technicianId: Number(row.technician_id), technicianName: row.technician_name ?? '' };
+  } catch (err) {
+    console.error(`[bookingHolder] check failed booking=${bookingId}: ${err.message}`);
+    return null;
   }
 }
 
@@ -1536,6 +1560,13 @@ async function _handleBookingRequest(io, socket, data = {}) {
     // An accepted booking is never moved to another time from here.
     if (acceptedBookings.has(data.bookingId)) {
       dlog(data.bookingId, 'ALREADY_ASSIGNED', 'booking already accepted -> request ignored');
+      return;
+    }
+    // Same, from the DB: assigned by admin, or accepted before a restart.
+    const holder = await _bookingHolder(data.bookingId);
+    if (holder) {
+      dlog(data.bookingId, 'ALREADY_HELD',
+        `tech ${holder.technicianId}${holder.technicianName ? ` (${holder.technicianName})` : ''} holds this booking -> dispatch not started`);
       return;
     }
     if (data.slotChanged && data.slotId != null && !dispatchQueues.has(data.bookingId)) {
@@ -2560,6 +2591,31 @@ module.exports = function bookingSocket(io, socket) {
       return;
     }
 
+    // Another technician already holds it (assigned by admin, or accepted
+    // before a restart): refuse instead of overwriting their job, close the
+    // offer on this phone, and stop any search still running for it. The
+    // holder accepting again goes through as before.
+    if (technicianId && !driverId) {
+      const holder = await _bookingHolder(bookingId);
+      if (holder && holder.technicianId !== Number(technicianId)) {
+        acceptedBookings.delete(bookingId);
+        dlog(bookingId, 'ACCEPT_REFUSED', `${actorName}(${actorId}) -- held by tech ${holder.technicianId}`);
+        socket.emit('booking_cancelled', { bookingId });
+        const running = dispatchQueues.get(bookingId);
+        if (running && !running._claiming) {
+          if (running.handle) clearTimeout(running.handle);
+          dispatchQueues.delete(bookingId);
+          dlog(bookingId, 'SEARCH_STOPPED', `held by tech ${holder.technicianId}`);
+        }
+        dbRun(
+          `UPDATE ip_booking_requests SET request_status = 'expired', updated_at = NOW()
+           WHERE booking_id = ? AND technician_id = ? AND request_status = 'pending'`,
+          [bookingId, technicianId]
+        );
+        return;
+      }
+    }
+
     const dispatch        = dispatchQueues.get(bookingId);
     const queuedActors    = dispatch?.queue          ?? [];
     if (dispatch?.handle) clearTimeout(dispatch.handle);
@@ -2644,6 +2700,11 @@ module.exports = function bookingSocket(io, socket) {
                LEFT JOIN ip_patient_bookings pb ON pb.booking_id = b.booking_id
                WHERE b.visit_group_id = ? AND b.booking_id != ?
                  AND b.deleted_at IS NULL AND b.status != 'cancelled'
+                 -- a member another technician holds stays theirs
+                 AND NOT EXISTS (SELECT 1 FROM ip_technician_collection held
+                                 WHERE held.booking_id = b.booking_id
+                                   AND held.technician_id <> ?
+                                   AND held.collection_status <> 'cancelled')
                ON DUPLICATE KEY UPDATE
                  technician_id     = VALUES(technician_id),
                  technician_name   = VALUES(technician_name),
@@ -2653,7 +2714,7 @@ module.exports = function bookingSocket(io, socket) {
               [actorId, actorName || null,
                bd.patientAddress ?? null, bd.patientLat ?? null, bd.patientLng ?? null,
                bd.slotId ? Number(bd.slotId) : null,
-               vgId, bookingId]
+               vgId, bookingId, actorId]
             );
             // Same branch as the main booking (set below): the branch whose
             // technician accepted. COALESCE keeps the existing branch when the
@@ -3749,6 +3810,9 @@ module.exports.refreshTechnicianBranches = async function (technicianId, default
 
 module.exports.freeTechnician = _freeTechnician;
 module.exports.stopDispatch =(bookingId) => (_io ? _stopDispatch(_io, bookingId) : false);
+// Ends a running search because a technician now holds the booking (admin
+// assign). The customer's room stays: the booking goes on.
+module.exports.endSearch = (bookingId) => (_io ? _stopDispatch(_io, bookingId, { keepRoom: true }) : false);
 module.exports.forceTechnicianOffline = _forceTechnicianOffline;
 module.exports.markTechnicianOfflineStale = _markTechnicianOfflineStale;
 
