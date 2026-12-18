@@ -1955,8 +1955,10 @@ class _LocationSheetState extends State<_LocationSheet> with WidgetsBindingObser
       return a.name.compareTo(b.name);
     });
 
+    final matching = ranked.where((b) => rank(b) < 2).toList();
+
     setState(() {
-      _filteredBranches = ranked;
+      _filteredBranches = matching.isNotEmpty ? matching : ranked;
       final best = ranked.isNotEmpty && rank(ranked.first) < 2 ? ranked.first : null;
       if (autoSelect && best != null) {
         _branch = best;

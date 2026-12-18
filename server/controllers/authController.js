@@ -152,6 +152,9 @@ exports.sendOtp = async (req, res) => {
       });
     }
 
+
+
+
     // Single-active-session guard at send-OTP — one device per number, across
     // both apps: a login to this app OR the other app (customer ↔
     // technician) on another device blocks, and the message names the other

@@ -612,43 +612,6 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                                             fontWeight: FontWeight.w700),
                                         overflow: TextOverflow.ellipsis,
                                       ),
-                                      const SizedBox(height: 4),
-                                      Semantics(
-                                        button: true,
-                                        label: 'Change who this booking is for',
-                                        child: Material(
-                                        color: Colors.white.withValues(alpha: 0.16),
-                                        shape: StadiumBorder(
-                                          side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
-                                        ),
-                                        clipBehavior: Clip.antiAlias,
-                                        child: InkWell(
-                                        onTap: _pickBookingFor,
-                                        child: Container(
-                                          padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
-                                          child: Row(
-                                            mainAxisSize: MainAxisSize.min,
-                                            children: [
-                                              Flexible(
-                                                child: Text(
-                                                  _loadingPatients
-                                                      ? 'Booking for: …'
-                                                      : 'Booking for: ${_bookingFor == null ? 'Add member' : _bookingFor!.id == _selfMember?.id ? 'Self' : _firstName(_bookingFor!.name)}',
-                                                  style: const TextStyle(
-                                                      color: Colors.white,
-                                                      fontSize: 13,
-                                                      fontWeight: FontWeight.w600),
-                                                  overflow: TextOverflow.ellipsis,
-                                                ),
-                                              ),
-                                              const Icon(Icons.keyboard_arrow_down_rounded,
-                                                  color: Colors.white, size: 20),
-                                            ],
-                                          ),
-                                        ),
-                                        ),
-                                        ),
-                                      ),
                                     ],
                                   ),
                                 ),
@@ -858,12 +821,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
           SliverFillRemaining(
             hasScrollBody: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, CxSpace.md),
-              child: Column(children: [
-                const Spacer(),
-                Align(alignment: Alignment.centerRight, child: _ChatWithUsButton(onTap: _openSupportChatbot)),
-                const Spacer(),
-              ]),
+              padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, 36),
+              // Bottom-right corner of the page, just above the Profile tab.
+              child: Align(
+                alignment: Alignment.bottomRight,
+                child: _ChatWithUsButton(onTap: _openSupportChatbot),
+              ),
             ),
           ),
         ],
@@ -873,6 +836,73 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
 
   // Search, Recent Bookings and Quick Actions.
   List<Widget> _homeSections() => [
+          // Booking-for card — tappable, sits above the search bar
+          Semantics(
+            button: true,
+            label: 'Change who this booking is for',
+            child: GestureDetector(
+              onTap: _pickBookingFor,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(14),
+                  boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.07), blurRadius: 8, offset: const Offset(0, 2))],
+                ),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 38,
+                      height: 38,
+                      decoration: const BoxDecoration(
+                        color: AppColors.brandGreenSurface,
+                        shape: BoxShape.circle,
+                      ),
+                      child: Icon(
+                        _loadingPatients || _bookingFor == null || _bookingFor!.id == _selfMember?.id
+                            ? Icons.person_rounded
+                            : Icons.people_rounded,
+                        color: AppColors.brandGreen,
+                        size: 21,
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text.rich(
+                        TextSpan(
+                          children: [
+                            const TextSpan(
+                              text: 'Booking for  ',
+                              style: TextStyle(
+                                  fontSize: 14,
+                                  fontWeight: FontWeight.w400,
+                                  color: AppColors.textSecondary),
+                            ),
+                            TextSpan(
+                              text: _loadingPatients
+                                  ? '…'
+                                  : _bookingFor == null
+                                      ? 'Add member'
+                                      : _bookingFor!.name,
+                              style: const TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  color: AppColors.textPrimary),
+                            ),
+                          ],
+                        ),
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const Icon(Icons.keyboard_arrow_down_rounded,
+                        color: AppColors.brandGreen, size: 24),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: CxSpace.sm),
+
           // Search bar — tapping opens the booking / test-search flow
           GestureDetector(
             onTap: _startBooking,
@@ -1465,9 +1495,22 @@ class _NearestBranchSheetState extends State<_NearestBranchSheet> {
     setState(() { _loading = true; _error = null; });
     try {
       _allBranches ??= await ApiService.getBranches();
-      final branches = _allBranches!;
 
       final addr = _addrCtrl.text.trim();
+
+      // Filter by city or pincode when the user typed something.
+      // Pincode = all digits; city = text match against branch_city.
+      // Falls back to the full list when nothing matches (graceful degradation).
+      List<BranchModel> branches = _allBranches!;
+      if (addr.isNotEmpty) {
+        final lower = addr.toLowerCase();
+        final isPincode = RegExp(r'^\d+$').hasMatch(addr);
+        final filtered = isPincode
+            ? branches.where((b) => b.pincode == addr).toList()
+            : branches.where((b) => b.location?.toLowerCase().contains(lower) == true).toList();
+        if (filtered.isNotEmpty) branches = filtered;
+      }
+
       double? refLat, refLng;
 
       if (addr.isNotEmpty) {
