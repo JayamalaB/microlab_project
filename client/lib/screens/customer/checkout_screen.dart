@@ -3688,22 +3688,35 @@ class _AddTestToCartSheetState extends State<_AddTestToCartSheet> {
 
     Widget list = isLoading
         ? const Center(child: CircularProgressIndicator())
-        : tests.isEmpty
-            ? const Center(child: Text('No tests found', style: TextStyle(color: CxColors.textSecondary)))
-            : ListView.separated(
-                padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter, vertical: 4),
-                itemCount: tests.length + (canLoadMore ? 1 : 0),
-                separatorBuilder: (_, __) => const Divider(height: 1),
-                itemBuilder: (_, i) {
-                  if (i == tests.length) {
-                    return TextButton(
-                      onPressed: () => _pager.loadMore(),
-                      child: const Text('Load more'),
-                    );
-                  }
-                  return _buildTile(tests[i]);
-                },
-              );
+        : _pager.failed
+            ? Center(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  const Icon(Icons.wifi_off_rounded, size: 40, color: CxColors.textHint),
+                  const SizedBox(height: 10),
+                  const Text('Could not load tests', style: TextStyle(color: CxColors.textSecondary)),
+                  const SizedBox(height: 12),
+                  FilledButton.tonal(
+                    onPressed: () => _pager.refresh(),
+                    child: const Text('Retry'),
+                  ),
+                ]),
+              )
+            : tests.isEmpty
+                ? const Center(child: Text('No tests found', style: TextStyle(color: CxColors.textSecondary)))
+                : ListView.separated(
+                    padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter, vertical: 4),
+                    itemCount: tests.length + (canLoadMore ? 1 : 0),
+                    separatorBuilder: (_, __) => const Divider(height: 1),
+                    itemBuilder: (_, i) {
+                      if (i == tests.length) {
+                        return TextButton(
+                          onPressed: () => _pager.loadMore(),
+                          child: const Text('Load more'),
+                        );
+                      }
+                      return _buildTile(tests[i]);
+                    },
+                  );
 
     final newCount = _selectedTests.length;
     final newTotal = _selectedTests.values.fold(0.0, (s, t) => s + t.finalPrice);
