@@ -842,12 +842,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
           SliverFillRemaining(
             hasScrollBody: false,
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, CxSpace.md),
-              child: Column(children: [
-                const Spacer(),
-                Align(alignment: Alignment.centerRight, child: _ChatWithUsButton(onTap: _openSupportChatbot)),
-                const Spacer(),
-              ]),
+              padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, 36),
+              // Bottom-right corner of the page, just above the Profile tab.
+              child: Align(
+                alignment: Alignment.bottomRight,
+                child: _ChatWithUsButton(onTap: _openSupportChatbot),
+              ),
             ),
           ),
         ],
