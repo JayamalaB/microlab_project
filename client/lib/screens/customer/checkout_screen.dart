@@ -37,6 +37,12 @@ class _FamilyMember {
   void dispose() => doctorCtrl.dispose();
 }
 
+class _MemberTestGroup {
+  final String name;
+  final List<TestModel> tests;
+  const _MemberTestGroup({required this.name, required this.tests});
+}
+
 // ─── Prescription doc model ───────────────────────────────────────────────────
 
 class _CheckoutDoc {
@@ -911,11 +917,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       Navigator.pushReplacement(
         context,
         MaterialPageRoute(builder: (_) => isScheduled
-            ? _BookingScheduledScreen(booking: booking)
+            ? _BookingScheduledScreen(
+                booking:       booking,
+                familyMembers: _familyMembers.map((m) => _MemberTestGroup(name: m.patient.name, tests: List<TestModel>.from(m.tests))).toList(),
+              )
             : _BookingSuccessScreen(
                 booking:           booking,
                 onBookingComplete: widget.onBookingComplete,
-                familyCount:       _familyMembers.length,
+                familyMembers:     _familyMembers.map((m) => _MemberTestGroup(name: m.patient.name, tests: List<TestModel>.from(m.tests))).toList(),
               )),
       );
     }
@@ -1198,7 +1207,6 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               : _BookingSuccessScreen(
                   booking:           booking,
                   onBookingComplete: widget.onBookingComplete,
-                  familyCount:       0,
                 ),
         ),
       );
@@ -2759,19 +2767,71 @@ Widget _testsBookedList(List<TestModel> tests) => Column(
       )).toList(),
     );
 
+Widget _testsBookedGrouped(BookingModel booking, List<_MemberTestGroup> familyMembers) {
+  if (familyMembers.isEmpty) return _testsBookedList(booking.tests);
+  final allMembers = [
+    _MemberTestGroup(name: booking.member.name, tests: booking.tests),
+    ...familyMembers,
+  ];
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      for (int i = 0; i < allMembers.length; i++) ...[
+        if (i > 0) const Divider(height: 20),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Row(
+            children: [
+              const Icon(Icons.person_outline, size: 13, color: AppColors.textSecondary),
+              const SizedBox(width: 4),
+              Text(
+                allMembers[i].name,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        ...allMembers[i].tests.map((t) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            children: [
+              CxIconBadge(
+                icon: t.type == 'package' ? Icons.inventory_2_outlined : Icons.science_outlined,
+                tone: t.type == 'package' ? CxTone.brand : CxTone.info,
+                size: 32,
+              ),
+              const SizedBox(width: 10),
+              Expanded(child: Text(t.name, style: CxText.body)),
+              Text('₹${t.finalPrice.toInt()}',
+                  style: CxText.body.copyWith(fontWeight: FontWeight.w700)),
+            ],
+          ),
+        )),
+      ],
+    ],
+  );
+}
+
 // ─── Booking Success (Lab Test / static) ─────────────────────────────────────
 
 class _BookingSuccessScreen extends StatelessWidget {
   final BookingModel booking;
   final VoidCallback? onBookingComplete;
-  final int familyCount;
-  const _BookingSuccessScreen({required this.booking, this.onBookingComplete, this.familyCount = 0});
+  final List<_MemberTestGroup> familyMembers;
+  const _BookingSuccessScreen({required this.booking, this.onBookingComplete, this.familyMembers = const []});
 
   String _formatDate(DateTime d) {
     const months = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
     const days = ['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
     return '${days[d.weekday - 1]}, ${d.day} ${months[d.month]} ${d.year}';
   }
+
+  double get _combinedTestsTotal => booking.testsTotal +
+      familyMembers.fold(0.0, (s, m) => s + m.tests.fold(0.0, (s2, t) => s2 + t.finalPrice));
 
   @override
   Widget build(BuildContext context) {
@@ -2797,12 +2857,12 @@ class _BookingSuccessScreen extends StatelessWidget {
                     footer: BookingStatusBadge(status: booking.status),
                   ),
 
-                  if (familyCount > 0) ...[
+                  if (familyMembers.isNotEmpty) ...[
                     const SizedBox(height: CxSpace.md),
                     CxBanner(
                       tone: CxTone.brand,
                       icon: Icons.group_outlined,
-                      message: '$familyCount more family member${familyCount == 1 ? '' : 's'} added to this visit',
+                      message: '${familyMembers.length} more family member${familyMembers.length == 1 ? '' : 's'} added to this visit',
                     ),
                   ],
 
@@ -2846,7 +2906,7 @@ class _BookingSuccessScreen extends StatelessWidget {
                   _SectionCard(
                     title: 'Tests Booked',
                     icon: Icons.science_outlined,
-                    child: _testsBookedList(booking.tests),
+                    child: _testsBookedGrouped(booking, familyMembers),
                   ),
 
                   const SizedBox(height: CxSpace.md),
@@ -2856,7 +2916,7 @@ class _BookingSuccessScreen extends StatelessWidget {
                     icon: Icons.payment_outlined,
                     child: Column(
                       children: [
-                        _ConfirmRow(Icons.receipt_outlined, 'Tests Total', '₹${booking.testsTotal.toInt()}'),
+                        _ConfirmRow(Icons.receipt_outlined, 'Tests Total', '₹${_combinedTestsTotal.toInt()}'),
                         if (booking.serviceCharge > 0)
                           _ConfirmRow(Icons.add_circle_outline, 'Service Charge', '+ ₹${booking.serviceCharge.toInt()}'),
                         _ConfirmRow(Icons.calculate_outlined, 'Grand Total', '₹${booking.grandTotal.toInt()}'),
@@ -2920,7 +2980,8 @@ class _BookingSuccessScreen extends StatelessWidget {
 
 class _BookingScheduledScreen extends StatelessWidget {
   final BookingModel booking;
-  const _BookingScheduledScreen({required this.booking});
+  final List<_MemberTestGroup> familyMembers;
+  const _BookingScheduledScreen({required this.booking, this.familyMembers = const []});
 
   String _formatDate(DateTime d) {
     const months = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
@@ -2975,7 +3036,7 @@ class _BookingScheduledScreen extends StatelessWidget {
                   _SectionCard(
                     title: 'Tests Booked',
                     icon: Icons.science_outlined,
-                    child: _testsBookedList(booking.tests),
+                    child: _testsBookedGrouped(booking, familyMembers),
                   ),
 
                   const SizedBox(height: CxSpace.md),

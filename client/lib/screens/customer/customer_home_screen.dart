@@ -617,18 +617,26 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                                         button: true,
                                         label: 'Change who this booking is for',
                                         child: Material(
-                                        color: Colors.white.withValues(alpha: 0.16),
+                                        color: Colors.white.withValues(alpha: 0.26),
                                         shape: StadiumBorder(
-                                          side: BorderSide(color: Colors.white.withValues(alpha: 0.35)),
+                                          side: BorderSide(color: Colors.white.withValues(alpha: 0.65), width: 1.2),
                                         ),
                                         clipBehavior: Clip.antiAlias,
                                         child: InkWell(
                                         onTap: _pickBookingFor,
                                         child: Container(
-                                          padding: const EdgeInsets.fromLTRB(12, 4, 8, 4),
+                                          padding: const EdgeInsets.fromLTRB(10, 7, 10, 7),
                                           child: Row(
                                             mainAxisSize: MainAxisSize.min,
                                             children: [
+                                              Icon(
+                                                _loadingPatients || _bookingFor == null || _bookingFor!.id == _selfMember?.id
+                                                    ? Icons.person_rounded
+                                                    : Icons.people_rounded,
+                                                color: Colors.white,
+                                                size: 17,
+                                              ),
+                                              const SizedBox(width: 6),
                                               Flexible(
                                                 child: Text(
                                                   _loadingPatients
@@ -636,13 +644,14 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                                                       : 'Booking for: ${_bookingFor == null ? 'Add member' : _bookingFor!.id == _selfMember?.id ? 'Self' : _firstName(_bookingFor!.name)}',
                                                   style: const TextStyle(
                                                       color: Colors.white,
-                                                      fontSize: 13,
-                                                      fontWeight: FontWeight.w600),
+                                                      fontSize: 14,
+                                                      fontWeight: FontWeight.w700),
                                                   overflow: TextOverflow.ellipsis,
                                                 ),
                                               ),
+                                              const SizedBox(width: 4),
                                               const Icon(Icons.keyboard_arrow_down_rounded,
-                                                  color: Colors.white, size: 20),
+                                                  color: Colors.white, size: 22),
                                             ],
                                           ),
                                         ),
@@ -1465,9 +1474,22 @@ class _NearestBranchSheetState extends State<_NearestBranchSheet> {
     setState(() { _loading = true; _error = null; });
     try {
       _allBranches ??= await ApiService.getBranches();
-      final branches = _allBranches!;
 
       final addr = _addrCtrl.text.trim();
+
+      // Filter by city or pincode when the user typed something.
+      // Pincode = all digits; city = text match against branch_city.
+      // Falls back to the full list when nothing matches (graceful degradation).
+      List<BranchModel> branches = _allBranches!;
+      if (addr.isNotEmpty) {
+        final lower = addr.toLowerCase();
+        final isPincode = RegExp(r'^\d+$').hasMatch(addr);
+        final filtered = isPincode
+            ? branches.where((b) => b.pincode == addr).toList()
+            : branches.where((b) => b.location?.toLowerCase().contains(lower) == true).toList();
+        if (filtered.isNotEmpty) branches = filtered;
+      }
+
       double? refLat, refLng;
 
       if (addr.isNotEmpty) {
