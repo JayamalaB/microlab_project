@@ -3626,14 +3626,16 @@ class _AddTestToCartSheetState extends State<_AddTestToCartSheet> {
                       ])),
                       Row(children: [
                         if (t.paramCount != null && t.paramCount! > 0) ...[
-                          GestureDetector(
+                          // Flexible must be the Row's direct child — inside the
+                          // GestureDetector it throws (grey box in release).
+                          Flexible(child: GestureDetector(
                             onTap: () => _showDetail(t),
-                            child: Flexible(child: Text(
+                            child: Text(
                               '${t.paramCount} parameter${t.paramCount! > 1 ? "s" : ""}',
                               style: CxText.caption.copyWith(color: CxColors.brand, fontWeight: FontWeight.w600),
                               overflow: TextOverflow.ellipsis,
-                            )),
-                          ),
+                            ),
+                          )),
                           if (t.reportStatus.isNotEmpty)
                             const Text(' | ', style: TextStyle(fontSize: 11, color: CxColors.textSecondary)),
                         ],

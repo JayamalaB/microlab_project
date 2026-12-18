@@ -5505,7 +5505,9 @@ class _PickTestRow extends StatelessWidget {
                   const SizedBox(height: 2),
                   Row(children: [
                     if (paramCount != null && paramCount! > 0) ...[
-                      GestureDetector(
+                      // Flexible must be the Row's direct child — inside the
+                      // GestureDetector it throws (grey box in release).
+                      Flexible(child: GestureDetector(
                         onTap: infoTest == null ? null : () => showModalBottomSheet(
                           context: context,
                           isScrollControlled: true,
@@ -5516,7 +5518,7 @@ class _PickTestRow extends StatelessWidget {
                             onToggleCart: onTap ?? () {},
                           ),
                         ),
-                        child: Flexible(child: Text(
+                        child: Text(
                           '$paramCount parameter${paramCount! > 1 ? "s" : ""}',
                           style: TextStyle(
                             fontSize: 11,
@@ -5524,8 +5526,8 @@ class _PickTestRow extends StatelessWidget {
                             fontWeight: infoTest != null ? FontWeight.w600 : FontWeight.normal,
                           ),
                           overflow: TextOverflow.ellipsis,
-                        )),
-                      ),
+                        ),
+                      )),
                       if (reportStatus.isNotEmpty)
                         const Text(' | ', style: TextStyle(fontSize: 11, color: TechColors.textSecondary)),
                     ],
