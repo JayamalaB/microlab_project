@@ -831,6 +831,36 @@ async function _bookingHolder(bookingId) {
   }
 }
 
+// Checked from the DB before EVERY offer of a running search (not memory):
+// the admin panel assigns or cancels by writing the DB directly, which the
+// in-memory search never hears about. Returns
+//   { held: { technicianId, technicianName } } — a technician holds it
+//   { cancelled: true }                         — cancelled or deleted
+//   null — free to offer, booking not found, or the lookup failed (a DB
+//          problem never stalls dispatch).
+async function _dispatchDbState(bookingId) {
+  try {
+    const [rows] = await db.execute(
+      `SELECT b.status, b.deleted_at, tc.technician_id, tc.technician_name
+       FROM ip_bookings b
+       LEFT JOIN ip_technician_collection tc
+              ON tc.booking_id = b.booking_id AND tc.collection_status <> 'cancelled'
+       WHERE b.booking_id = ? LIMIT 1`,
+      [bookingId]
+    );
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row) return null;
+    if (row.status === 'cancelled' || row.deleted_at != null) return { cancelled: true };
+    if (row.technician_id != null) {
+      return { held: { technicianId: Number(row.technician_id), technicianName: row.technician_name ?? '' } };
+    }
+    return null;
+  } catch (err) {
+    console.error(`[dispatchDbState] check failed booking=${bookingId}: ${err.message} — offering anyway`);
+    return null;
+  }
+}
+
 // Booking requests go only to technicians with technician_active = 1 (the
 // admin panel's Deactivate sets it to 0). A technician with no row, or a
 // failed lookup, is not blocked — dispatch carries on as before.
@@ -857,6 +887,31 @@ function dispatchAttempt(io, bookingId) {
 }
 
 async function _dispatchAttempt(io, bookingId) {
+  // Every offer and retry comes through here: ask the DB first whether the
+  // booking is still free. Once per attempt — the loop below only skips
+  // actors it can't offer to, within the same moment.
+  if (!bookingRooms.has(bookingId)) return;
+  const running = dispatchQueues.get(bookingId);
+  if (!running || running._claiming) return;
+  const dbState = await _dispatchDbState(bookingId);
+  // The search may have ended or been claimed during the query.
+  if (dispatchQueues.get(bookingId) !== running || running._claiming) return;
+  if (dbState?.held) {
+    const h = dbState.held;
+    // Quiet stop: no "no technician" to the customer, the request row is
+    // left as written (e.g. the admin's "accepted"), and the customer's room
+    // stays for tracking.
+    _stopDispatch(io, bookingId, { keepRoom: true });
+    dlog(bookingId, 'ALREADY_HELD',
+      `tech ${h.technicianId}${h.technicianName ? ` (${h.technicianName})` : ''} holds this booking -> search stopped`);
+    return;
+  }
+  if (dbState?.cancelled) {
+    _stopDispatch(io, bookingId);
+    dlog(bookingId, 'SEARCH_STOPPED', 'booking cancelled/deleted in DB -> search stopped');
+    return;
+  }
+
   while (true) {
     if (!bookingRooms.has(bookingId)) return; // patient cancelled
     const dispatch = dispatchQueues.get(bookingId);

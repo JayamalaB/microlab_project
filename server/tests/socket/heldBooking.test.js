@@ -23,6 +23,8 @@ const flush = () => new Promise(resolve => setTimeout(resolve, 20));
 
 let holders;     // booking_id → technician_id holding it
 let visitGroup;  // booking_id → visit_group_id
+let cancelledIds; // bookings cancelled in the DB
+let dbStateFails; // the per-attempt DB check throws
 let sent;        // [socketId, event] sent through io.to()
 const brought  = new Set();
 const bookings = new Set();
@@ -33,6 +35,12 @@ function wireDb() {
     if (/SELECT technician_id, technician_name FROM ip_technician_collection/.test(sql)) {
       const t = holders.get(Number(params[0]));
       return [t ? [{ technician_id: t, technician_name: `Tech ${t}` }] : []];
+    }
+    if (/SELECT b\.status, b\.deleted_at, tc\.technician_id/.test(sql)) {
+      if (dbStateFails) throw new Error("db down");
+      const id = Number(params[0]); const t = holders.get(id);
+      return [[{ status: cancelledIds.has(id) ? "cancelled" : "pending", deleted_at: null,
+        technician_id: t ?? null, technician_name: t ? `Tech ${t}` : null }]];
     }
     if (/SELECT technician_active FROM ip_technicians/.test(sql)) return [[{ technician_active: 1 }]];
     if (/SELECT visit_group_id FROM ip_bookings/.test(sql)) {
@@ -86,7 +94,7 @@ beforeAll(() => {
   jest.spyOn(console, 'error').mockImplementation(() => {});
   jest.spyOn(process.stdout, 'write').mockImplementation(() => true);
 });
-beforeEach(() => { holders = new Map(); visitGroup = new Map(); sent = []; wireDb(); });
+beforeEach(() => { holders = new Map(); visitGroup = new Map(); cancelledIds = new Set(); dbStateFails = false; sent = []; wireDb(); });
 afterEach(() => {
   const { handlers } = connect('cleanup');
   for (const technicianId of brought) handlers.technician_offline({ technicianId });
@@ -195,4 +203,58 @@ test('endSearch ends a running search and leaves the booking going', async () =>
   await request(73031);
   expect(bookingSocket.endSearch(73031)).toBe(true);
   expect(bookingSocket.endSearch(73031)).toBe(false);
+});
+
+// Every offer of a running search checks the DB first (the admin panel
+// assigns/cancels by writing the DB, which the in-memory search never hears).
+describe('each dispatch attempt checks the DB before offering', () => {
+  const decline = async (tech, bookingId, technicianId) => {
+    tech.handlers.booking_rejected({ bookingId, technicianId });
+    await flush();
+  };
+  const requestRowFor = (bookingId, technicianId) => db.execute.mock.calls.some(([sql, p]) =>
+    /INSERT INTO ip_booking_requests/.test(sql) && p[0] === bookingId && p[1] === technicianId);
+
+  test('assigned in the DB mid-search: no further offer, quiet stop, request row untouched', async () => {
+    const first = await online('s-d-1', 4301, 13.05);
+    await online('s-d-2', 4302, 13.06);
+    await request(73041);
+    expect(offersTo('s-d-1')).toBe(1);
+
+    holders.set(73041, 4399);               // admin panel assigns 4399 straight in the DB
+    await decline(first, 73041, 4301);      // the search moves on to its next attempt
+
+    expect(offersTo('s-d-2')).toBe(0);                         // nobody else offered
+    expect(requestRowFor(73041, 4302)).toBe(false);            // admin's request row not overwritten
+    expect(sent.some(([, e]) => e === 'booking_timeout')).toBe(false); // no "no technician" to the customer
+    expect(bookingSocket.stopDispatch(73041)).toBe(false);     // search is gone
+  });
+
+  test('cancelled in the DB mid-search: the search stops', async () => {
+    const first = await online('s-d-3', 4301, 13.05);
+    await online('s-d-4', 4302, 13.06);
+    await request(73042);
+
+    cancelledIds.add(73042);
+    await decline(first, 73042, 4301);
+
+    expect(offersTo('s-d-4')).toBe(0);
+    expect(bookingSocket.stopDispatch(73042)).toBe(false);
+  });
+
+  test('still free: the next technician is offered as before', async () => {
+    const first = await online('s-d-5', 4301, 13.05);
+    await online('s-d-6', 4302, 13.06);
+    await request(73043);
+
+    await decline(first, 73043, 4301);
+    expect(offersTo('s-d-6')).toBe(1);
+  });
+
+  test('the DB check fails: offers carry on (dispatch never stalls on it)', async () => {
+    dbStateFails = true;
+    await online('s-d-7', 4301, 13.05);
+    await request(73044);
+    expect(offersTo('s-d-7')).toBe(1);
+  });
 });
