@@ -298,6 +298,28 @@ describe('declineOffer (notification Decline, REST)', () => {
     expect(r).toEqual({ found: false, moved: false });
   });
 
+  test('declined from the notification: that app is told to close its popup', async () => {
+    await online('s-x-7', 4301, 13.05);
+    await online('s-x-8', 4302, 13.06);
+    await request(73055);
+
+    await bookingSocket.declineOffer('73055', 4301, { fromNotification: true });
+    await flush();
+
+    expect(sent).toContainEqual(['s-x-7', 'booking_cancelled']);
+    expect(sent).not.toContainEqual(['s-x-8', 'booking_cancelled']);
+    expect(offersTo('s-x-8')).toBe(1);
+  });
+
+  test('in-app Decline sends no booking_cancelled back (the popup closes itself)', async () => {
+    const first = await online('s-x-9', 4301, 13.05);
+    await online('s-x-10', 4302, 13.06);
+    await request(73056);
+    first.handlers.booking_rejected({ bookingId: 73056, technicianId: 4301 });
+    await flush();
+    expect(sent).not.toContainEqual(['s-x-9', 'booking_cancelled']);
+  });
+
   test('in-app Decline (socket booking_rejected) still moves the search on', async () => {
     const first = await online('s-x-5', 4301, 13.05);
     await online('s-x-6', 4302, 13.06);

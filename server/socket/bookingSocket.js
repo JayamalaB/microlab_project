@@ -888,7 +888,7 @@ async function _isInactiveTechnician(technicianId) {
 // on, must not skip the next person. Returns:
 //   { found }  — they had a request row for this booking
 //   { moved }  — the search moved on because of this decline
-async function _declineOffer(io, bookingId, technicianId) {
+async function _declineOffer(io, bookingId, technicianId, { fromNotification = false } = {}) {
   const [res] = await db.execute(
     `UPDATE ip_booking_requests
      SET request_status = 'rejected',
@@ -898,6 +898,18 @@ async function _declineOffer(io, bookingId, technicianId) {
     [bookingId, technicianId]
   );
   const found = Number(res?.affectedRows ?? 0) > 0;
+
+  // Declined from the notification while the app is still running in the
+  // background: the app wasn't told, so its request popup would stay up.
+  // booking_cancelled closes it and clears the pending request. (An in-app
+  // Decline closes its own popup — no echo there.)
+  if (found && fromNotification) {
+    const entry = onlineTechnicians.get(Number(technicianId)) ?? onlineTechnicians.get(String(technicianId));
+    if (entry?.socketId) {
+      io.to(entry.socketId).emit('booking_cancelled', { bookingId: Number(bookingId) });
+      dlog(bookingId, 'CANCEL_SENT', `-> tech ${technicianId} (declined from notification)`);
+    }
+  }
 
   // Socket ids arrive as numbers, REST ones as strings.
   const key = dispatchQueues.has(bookingId) ? bookingId : Number(bookingId);
@@ -3883,8 +3895,8 @@ module.exports.stopDispatch =(bookingId) => (_io ? _stopDispatch(_io, bookingId)
 // assign). The customer's room stays: the booking goes on.
 module.exports.endSearch = (bookingId) => (_io ? _stopDispatch(_io, bookingId, { keepRoom: true }) : false);
 // Decline from the notification without opening the app (REST).
-module.exports.declineOffer = (bookingId, technicianId) =>
-  (_io ? _declineOffer(_io, bookingId, technicianId) : Promise.resolve({ found: false, moved: false }));
+module.exports.declineOffer = (bookingId, technicianId, opts) =>
+  (_io ? _declineOffer(_io, bookingId, technicianId, opts) : Promise.resolve({ found: false, moved: false }));
 module.exports.forceTechnicianOffline = _forceTechnicianOffline;
 module.exports.markTechnicianOfflineStale = _markTechnicianOfflineStale;
 

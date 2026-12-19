@@ -23,7 +23,7 @@ test('declines for the logged-in technician and reports whether the search moved
   declineOffer.mockResolvedValue({ found: true, moved: true });
   const res = mockRes();
   await technicianController.declineBookingRequest(req('73051'), res);
-  expect(declineOffer).toHaveBeenCalledWith(73051, 4301);
+  expect(declineOffer).toHaveBeenCalledWith(73051, 4301, { fromNotification: true });
   expect(res.json).toHaveBeenCalledWith({ success: true, moved: true });
 });
 

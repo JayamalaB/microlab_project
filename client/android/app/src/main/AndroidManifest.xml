@@ -101,6 +101,14 @@
             android:foregroundServiceType="dataSync"
             android:exported="false"/>
 
+        <!-- flutter_local_notifications: handles notification buttons that
+             don't open the app (booking request "Decline"). The plugin does
+             not declare it itself — without this the press is dropped: the
+             notification stays and the decline never reaches the server. -->
+        <receiver
+            android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"
+            android:exported="false"/>
+
         <!-- Required for image_picker on Android 11+ -->
         <provider
             android:name="androidx.core.content.FileProvider"

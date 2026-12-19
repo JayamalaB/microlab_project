@@ -401,7 +401,7 @@ exports.declineBookingRequest = async (req, res) => {
   }
   try {
     const { declineOffer } = require('../socket/bookingSocket');
-    const { found, moved } = await declineOffer(bookingId, technicianId);
+    const { found, moved } = await declineOffer(bookingId, technicianId, { fromNotification: true });
     tlog(`[declineBookingRequest] technician_id=${technicianId} booking_id=${bookingId} found=${found} moved=${moved} (from notification)`);
     if (!found) {
       return res.status(404).json({ success: false, message: 'No booking request for you on this booking' });
