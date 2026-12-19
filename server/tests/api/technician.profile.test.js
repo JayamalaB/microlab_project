@@ -81,6 +81,7 @@ describe('summary date ranges (IST, weeks Mon–Sun)', () => {
   test.each([
     ['all',        '2000-01-01', '2999-12-31'],
     ['today',      '2026-11-18', '2026-11-18'],
+    ['yesterday',  '2026-11-17', '2026-11-17'],
     ['this_week',  '2026-11-16', '2026-11-18'],
     ['last_week',  '2026-11-09', '2026-11-15'],
     ['this_month', '2026-11-01', '2026-11-18'],
@@ -99,5 +100,12 @@ describe('summary date ranges (IST, weeks Mon–Sun)', () => {
     // 20:00 UTC on Sun 22 Nov = 01:30 IST Mon 23 Nov
     expect(technicianController._summaryRange('today', new Date('2026-11-22T20:00:00Z')))
       .toEqual({ from: '2026-11-23', to: '2026-11-23' });
+  });
+});
+
+describe('yesterday', () => {
+  test('on the 1st of a month it is the last day of the previous month', () => {
+    expect(technicianController._summaryRange('yesterday', new Date('2027-01-01T06:00:00Z')))
+      .toEqual({ from: '2026-12-31', to: '2026-12-31' });
   });
 });

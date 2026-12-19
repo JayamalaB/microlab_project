@@ -68,7 +68,7 @@ const HISTORY_DONE_STATUSES = ['handed_to_lab', 'handed_to_lab_pending', 'comple
 // Summary period → inclusive IST date range "YYYY-MM-DD". Weeks run Mon–Sun.
 // Unknown / missing → today. 'all' → no limit (future dates too: a job the
 // technician moved ahead is still theirs).
-const SUMMARY_PERIODS = ['all', 'today', 'this_week', 'last_week', 'this_month', 'last_month'];
+const SUMMARY_PERIODS = ['all', 'today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month'];
 function _summaryRange(period, now = new Date()) {
   if (period === 'all') return { from: '2000-01-01', to: '2999-12-31' };
   const ist = new Date(now.getTime() + (5 * 60 + 30) * 60 * 1000); // read with getUTC*
@@ -76,6 +76,7 @@ function _summaryRange(period, now = new Date()) {
   const y = ist.getUTCFullYear(), m = ist.getUTCMonth(), d = ist.getUTCDate();
   const mondayOffset = (ist.getUTCDay() + 6) % 7; // 0 = Monday
   switch (period) {
+    case 'yesterday':  return { from: day(y, m, d - 1), to: day(y, m, d - 1) };
     case 'this_week':  return { from: day(y, m, d - mondayOffset), to: day(y, m, d) };
     case 'last_week':  return { from: day(y, m, d - mondayOffset - 7), to: day(y, m, d - mondayOffset - 1) };
     case 'this_month': return { from: day(y, m, 1), to: day(y, m, d) };

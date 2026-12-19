@@ -8,9 +8,47 @@ import 'package:microlab/widgets/tech/tech_widgets.dart';
 
 /// Summary cards (Assigned / Completed / Pending / Rescheduled) with a period
 /// filter for the technician Home screen. Bump [refreshTick] to reload.
+///
+/// The period is owned by the parent ([period] / [onPeriodChanged]) because the
+/// same filter also picks the booking cards under the summary.
 class TechSummaryCards extends StatefulWidget {
   final int refreshTick;
-  const TechSummaryCards({super.key, this.refreshTick = 0});
+  final String period;
+  final ValueChanged<String> onPeriodChanged;
+  const TechSummaryCards({
+    super.key,
+    this.refreshTick = 0,
+    required this.period,
+    required this.onPeriodChanged,
+  });
+
+  static const periods = {
+    'all':        'All Time',
+    'today':      'Today',
+    'yesterday':  'Yesterday',
+    'this_week':  'This Week',
+    'last_week':  'Last Week',
+    'this_month': 'This Month',
+    'last_month': 'Last Month',
+  };
+
+  /// Inclusive date range of [period] (dates only, device = IST), the same
+  /// rules as the server's summary: weeks run Mon–Sun. null = All Time.
+  static DateTimeRange? rangeOf(String period, [DateTime? now]) {
+    final t = now ?? DateTime.now();
+    final y = t.year, m = t.month, d = t.day;
+    final monday = d - (t.weekday - 1);
+    DateTimeRange r(DateTime from, DateTime to) => DateTimeRange(start: from, end: to);
+    switch (period) {
+      case 'all':        return null;
+      case 'yesterday':  return r(DateTime(y, m, d - 1), DateTime(y, m, d - 1));
+      case 'this_week':  return r(DateTime(y, m, monday), DateTime(y, m, d));
+      case 'last_week':  return r(DateTime(y, m, monday - 7), DateTime(y, m, monday - 1));
+      case 'this_month': return r(DateTime(y, m, 1), DateTime(y, m, d));
+      case 'last_month': return r(DateTime(y, m - 1, 1), DateTime(y, m, 0));
+      default:           return r(DateTime(y, m, d), DateTime(y, m, d));
+    }
+  }
 
   @override
   State<TechSummaryCards> createState() => _TechSummaryCardsState();
@@ -19,16 +57,10 @@ class TechSummaryCards extends StatefulWidget {
 class _TechSummaryCardsState extends State<TechSummaryCards> {
   bool _loading = true;
   int _assigned = 0, _completed = 0, _pending = 0, _rescheduled = 0, _totalDone = 0;
+  int _loadSeq = 0; // a slow answer for an older period must not overwrite
 
-  String _period = 'today';
-  static const _periods = {
-    'all':        'All Time',
-    'today':      'Today',
-    'this_week':  'This Week',
-    'last_week':  'Last Week',
-    'this_month': 'This Month',
-    'last_month': 'Last Month',
-  };
+  String get _period => widget.period;
+  static const _periods = TechSummaryCards.periods;
 
   @override
   void initState() {
@@ -39,16 +71,20 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
   @override
   void didUpdateWidget(covariant TechSummaryCards old) {
     super.didUpdateWidget(old);
-    if (old.refreshTick != widget.refreshTick) _load();
+    if (old.period != widget.period) {
+      setState(() => _loading = true);
+      _load();
+    } else if (old.refreshTick != widget.refreshTick) {
+      _load();
+    }
   }
 
-  Future<void> _setPeriod(String p) async {
-    if (p == _period) return;
-    setState(() { _period = p; _loading = true; });
-    await _load();
+  void _setPeriod(String p) {
+    if (p != _period) widget.onPeriodChanged(p);
   }
 
   Future<void> _load() async {
+    final seq = ++_loadSeq;
     try {
       final prefs = await SharedPreferences.getInstance();
       final techId = prefs.getInt('user_id') ?? 0;
@@ -60,7 +96,7 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 8));
-      if (!mounted) return;
+      if (!mounted || seq != _loadSeq) return;
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body) as Map<String, dynamic>;
         final s = body['stats'] as Map<String, dynamic>? ?? {};
@@ -76,7 +112,7 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
     } catch (_) {
       // keep last numbers
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && seq == _loadSeq) setState(() => _loading = false);
     }
   }
 

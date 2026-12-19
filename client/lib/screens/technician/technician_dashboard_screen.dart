@@ -56,6 +56,9 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
   bool _isTogglingOnline = false;
   bool _isRefreshing = false;
   int _summaryTick = 0;
+  // Summary filter (Today / Yesterday / This Week …) — picks both the summary
+  // counts and the booking cards below them.
+  String _period = 'today';
   String _photoUrl = ''; // tech_photo saved at login, shown in the header avatar
   StreamSubscription<Position>? _locationSub;
   Timer? _refreshTimer;
@@ -470,6 +473,8 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
 
       if (rows.isEmpty) {
         debugPrint('   ℹ️  0 active bookings in DB for techId=$techId');
+        // Clear the cards too — the last job may have just been finished.
+        if (mounted) setState(() { _bookings = []; _cachedPending = null; });
         return;
       }
 
@@ -1046,15 +1051,44 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     });
   }
 
-  // ✅ FIXED: Cached getter to avoid rebuilding list on every access
+  // Every unfinished job, any date (the offline wall only shows when none).
+  List<TechnicianBooking> get _allPending => _bookings
+      .where((b) => !['Completed','Cancelled'].contains(b.status))
+      .toList();
+
+  // The cards on Home: unfinished jobs whose appointment date falls in the
+  // summary filter's period, earliest appointment (date, then time) first.
   List<TechnicianBooking> get _pending {
     if (_cachedPending != null) return _cachedPending!;
-    _cachedPending = _bookings
-        .where((b) => !['Completed','Cancelled'].contains(b.status))
-        .toList()
-      ..sort((a, b) => a.date.compareTo(b.date));
+    final range = TechSummaryCards.rangeOf(_period);
+    bool inRange(DateTime d) {
+      if (range == null) return true;
+      final day = DateTime(d.year, d.month, d.day);
+      return !day.isBefore(range.start) && !day.isAfter(range.end);
+    }
+    _cachedPending = _allPending.where((b) => inRange(b.date)).toList()
+      ..sort((a, b) {
+        final da = DateTime(a.date.year, a.date.month, a.date.day);
+        final db = DateTime(b.date.year, b.date.month, b.date.day);
+        final byDay = da.compareTo(db);
+        return byDay != 0 ? byDay : _slotMinutes(a.timeSlot).compareTo(_slotMinutes(b.timeSlot));
+      });
     return _cachedPending!;
   }
+
+  // "06:15 PM" → minutes after midnight; anything else sorts last that day.
+  static int _slotMinutes(String slot) {
+    final m = RegExp(r'(\d{1,2}):(\d{2})\s*([AaPp][Mm])').firstMatch(slot);
+    if (m == null) return 24 * 60;
+    var h = int.parse(m.group(1)!) % 12;
+    if (m.group(3)!.toUpperCase() == 'PM') h += 12;
+    return h * 60 + int.parse(m.group(2)!);
+  }
+
+  void _setPeriod(String p) => setState(() {
+        _period = p;
+        _cachedPending = null;
+      });
 
   void _callCustomer(String phone) {
     launchUrl(Uri.parse('tel:+91$phone'));
@@ -1216,7 +1250,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                 // Show offline wall only when there are no pending jobs.
               // If the technician has pre-assigned bookings, show them with a
               // slim banner — new requests are still blocked while offline.
-              !_isOnline && _pending.isEmpty
+              !_isOnline && _allPending.isEmpty
                     ? _pullToRefresh(_offlineState())
                     : Column(
                         children: [
@@ -1226,9 +1260,9 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                                 ? Column(children: [
                                     Padding(
                                       padding: const EdgeInsets.fromLTRB(TechSpace.lg, TechSpace.lg, TechSpace.lg, 0),
-                                      child: TechSummaryCards(refreshTick: _summaryTick),
+                                      child: _summaryCards(),
                                     ),
-                                    Expanded(child: _pullToRefresh(_emptyState('No pending bookings', Icons.calendar_today_outlined))),
+                                    Expanded(child: _pullToRefresh(_emptyState(_emptyListMessage(), Icons.calendar_today_outlined))),
                                   ])
                                 : RefreshIndicator(
                                     onRefresh: _manualRefresh,
@@ -1240,7 +1274,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                                         if (idx == 0) {
                                           return Padding(
                                             padding: const EdgeInsets.only(bottom: TechSpace.lg),
-                                            child: TechSummaryCards(refreshTick: _summaryTick),
+                                            child: _summaryCards(),
                                           );
                                         }
                                         final i = idx - 1;
@@ -1374,11 +1408,32 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
         ),
       );
 
-  Widget _emptyState(String msg, IconData icon) => TechEmptyState(
-        icon: icon,
-        title: msg,
-        message: 'New bookings assigned to you will appear here.',
+  Widget _emptyState(String msg, IconData icon) {
+    // Jobs hidden by the filter: say so, so they aren't mistaken for gone.
+    final elsewhere = _allPending.length - _pending.length;
+    return TechEmptyState(
+      icon: icon,
+      title: msg,
+      message: elsewhere > 0
+          ? '$elsewhere pending ${elsewhere == 1 ? 'booking is' : 'bookings are'} on other dates — '
+            'choose All Time in the filter to see ${elsewhere == 1 ? 'it' : 'them'}.'
+          : 'New bookings assigned to you will appear here.',
+    );
+  }
+
+  // Same widget in the empty and the list layout — the period lives here, so
+  // switching between them keeps the chosen filter.
+  Widget _summaryCards() => TechSummaryCards(
+        refreshTick: _summaryTick,
+        period: _period,
+        onPeriodChanged: _setPeriod,
       );
+
+  String _emptyListMessage() {
+    if (_allPending.isEmpty) return 'No pending bookings';
+    final label = TechSummaryCards.periods[_period] ?? 'Today';
+    return _period == 'all' ? 'No pending bookings' : 'No bookings for $label';
+  }
 
   Widget _offlineBanner() => Container(
         width: double.infinity,
