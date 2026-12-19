@@ -64,6 +64,9 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
   String? _optionsError;
   final Set<int> _editBranchIds = {};
   int? _editDefaultId;
+  // Search box in the branch card.
+  final _branchSearchCtrl = TextEditingController();
+  String _branchQuery = '';
 
   late TextEditingController _nameCtrl;
   late TextEditingController _emailCtrl;
@@ -174,6 +177,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     WidgetsBinding.instance.removeObserver(this);
     _nameCtrl.dispose();
     _emailCtrl.dispose();
+    _branchSearchCtrl.dispose();
     super.dispose();
   }
 
@@ -206,6 +210,8 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     setState(() {
       _isEditing = true;
       _resetBranchEdit();
+      _branchSearchCtrl.clear();
+      _branchQuery = '';
     });
     if (_branchOptions.isEmpty) _loadBranchOptions();
   }
@@ -441,66 +447,169 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     if (_branchOptions.isEmpty) {
       return const TechBanner(tone: TechTone.warning, message: 'No branches available to choose.');
     }
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      const Padding(
-        padding: EdgeInsets.only(bottom: 8),
-        child: Text('Tick the branches you work at and set one as default.', style: TechText.caption),
+    // One card: chosen branches as chips, a search box, and the full list in
+    // its own scroll area — the page no longer grows with every branch.
+    String nameOf(Map<String, dynamic> o) => (o['branch_name'] as String? ?? '—').trim();
+    String placeOf(Map<String, dynamic> o) => [o['city'], o['pincode']]
+        .map((v) => (v ?? '').toString().trim())
+        .where((v) => v.isNotEmpty)
+        .join(' - ');
+    int idOf(Map<String, dynamic> o) => (o['branch_id'] as num).toInt();
+
+    // Chosen first (default at the top), then the rest A–Z.
+    final sorted = [..._branchOptions]..sort((a, b) {
+        int rank(Map<String, dynamic> o) {
+          final id = idOf(o);
+          if (id == _editDefaultId && _editBranchIds.contains(id)) return 0;
+          return _editBranchIds.contains(id) ? 1 : 2;
+        }
+        final r = rank(a).compareTo(rank(b));
+        return r != 0 ? r : nameOf(a).toLowerCase().compareTo(nameOf(b).toLowerCase());
+      });
+    final q = _branchQuery.trim().toLowerCase();
+    final shown = q.isEmpty
+        ? sorted
+        : sorted.where((o) => '${nameOf(o)} ${placeOf(o)}'.toLowerCase().contains(q)).toList();
+    final chosen = sorted.where((o) => _editBranchIds.contains(idOf(o))).toList();
+
+    const rowHeight = 56.0;
+    final listHeight = (shown.isEmpty ? 1 : shown.length).clamp(1, 5) * rowHeight;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: TechRadius.mdAll,
+        border: Border.all(color: TechColors.border),
       ),
-      ..._branchOptions.map((o) {
-        final id        = (o['branch_id'] as num).toInt();
-        final ticked    = _editBranchIds.contains(id);
-        final isDefault = ticked && _editDefaultId == id;
-        final place     = [o['city'], o['pincode']]
-            .map((v) => (v ?? '').toString().trim())
-            .where((v) => v.isNotEmpty)
-            .join(' - ');
-        return Padding(
-          padding: const EdgeInsets.only(bottom: TechSpace.sm),
-          child: Material(
-            color: Colors.white,
-            shape: RoundedRectangleBorder(
-              borderRadius: TechRadius.mdAll,
-              side: BorderSide(color: ticked ? TechColors.brand : TechColors.border, width: ticked ? 1.4 : 1),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: _saving ? null : () => _toggleBranch(id, !ticked),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(minHeight: 52),
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 6, 8, 6),
-                  child: Row(children: [
-                    Checkbox(
-                      value: ticked,
-                      activeColor: AppColors.brandGreen,
-                      onChanged: _saving ? null : (v) => _toggleBranch(id, v == true),
-                    ),
-                    Expanded(
-                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                        Text(o['branch_name'] as String? ?? '—',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700,
-                                color: AppColors.textPrimary)),
-                        if (place.isNotEmpty)
-                          Text(place, style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                      ]),
-                    ),
-                    if (isDefault)
-                      const TechStatusChip(label: 'Default', tone: TechTone.brand)
-                    else if (ticked)
-                      TextButton(
-                        onPressed: _saving ? null : () => setState(() => _editDefaultId = id),
-                        child: const Text('Set default', style: TextStyle(fontSize: 12.5)),
-                      ),
-                  ]),
-                ),
-              ),
-            ),
+      padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Row(children: [
+          const Expanded(
+            child: Text('Tick the branches you work at and set one as default.', style: TechText.caption),
           ),
-        );
-      }),
-    ]);
+          const SizedBox(width: 8),
+          TechStatusChip(label: '${_editBranchIds.length} selected', tone: TechTone.brand),
+        ]),
+        if (chosen.isNotEmpty) ...[
+          const SizedBox(height: 10),
+          Wrap(spacing: 6, runSpacing: 6, children: [
+            for (final o in chosen)
+              InputChip(
+                label: Text(nameOf(o), style: const TextStyle(fontSize: 12.5)),
+                avatar: idOf(o) == _editDefaultId
+                    ? const Icon(Icons.star_rounded, size: 16, color: AppColors.brandGreen)
+                    : null,
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                backgroundColor: TechColors.brandSurface,
+                side: BorderSide(color: idOf(o) == _editDefaultId ? TechColors.brand : TechColors.border),
+                onDeleted: _saving ? null : () => _toggleBranch(idOf(o), false),
+              ),
+          ]),
+        ],
+        const SizedBox(height: 10),
+        TextField(
+          controller: _branchSearchCtrl,
+          onChanged: (v) => setState(() => _branchQuery = v),
+          textInputAction: TextInputAction.search,
+          style: const TextStyle(fontSize: 13.5),
+          decoration: InputDecoration(
+            isDense: true,
+            hintText: 'Search branch or city',
+            prefixIcon: const Icon(Icons.search_rounded, size: 20),
+            suffixIcon: _branchQuery.isEmpty
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 18),
+                    onPressed: () => setState(() { _branchSearchCtrl.clear(); _branchQuery = ''; }),
+                  ),
+            border: const OutlineInputBorder(borderRadius: TechRadius.mdAll),
+            contentPadding: const EdgeInsets.symmetric(vertical: 10),
+          ),
+        ),
+        const SizedBox(height: 8),
+        Container(
+          height: listHeight,
+          decoration: BoxDecoration(
+            borderRadius: TechRadius.mdAll,
+            border: Border.all(color: TechColors.border),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: shown.isEmpty
+              ? const Center(child: Text('No branch matches your search', style: TechText.caption))
+              : Scrollbar(
+                  child: ListView.separated(
+                    padding: EdgeInsets.zero,
+                    itemCount: shown.length,
+                    separatorBuilder: (_, __) => const Divider(height: 1, color: TechColors.border),
+                    itemBuilder: (_, i) {
+                      final o         = shown[i];
+                      final id        = idOf(o);
+                      final ticked    = _editBranchIds.contains(id);
+                      final isDefault = ticked && _editDefaultId == id;
+                      final place     = placeOf(o);
+                      return Material(
+                        color: ticked ? TechColors.brandSurface : Colors.white,
+                        child: InkWell(
+                          onTap: _saving ? null : () => _toggleBranch(id, !ticked),
+                          child: SizedBox(
+                            height: rowHeight,
+                            child: Row(children: [
+                              Checkbox(
+                                value: ticked,
+                                activeColor: AppColors.brandGreen,
+                                visualDensity: VisualDensity.compact,
+                                onChanged: _saving ? null : (v) => _toggleBranch(id, v == true),
+                              ),
+                              Expanded(
+                                child: Column(
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(nameOf(o),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700,
+                                            color: AppColors.textPrimary)),
+                                    if (place.isNotEmpty)
+                                      Text(place,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                                  ],
+                                ),
+                              ),
+                              Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: isDefault
+                                    ? const TechStatusChip(label: 'Default', tone: TechTone.brand)
+                                    : ticked
+                                        ? TextButton(
+                                            onPressed: _saving ? null : () => setState(() => _editDefaultId = id),
+                                            style: TextButton.styleFrom(
+                                              visualDensity: VisualDensity.compact,
+                                              padding: const EdgeInsets.symmetric(horizontal: 8),
+                                            ),
+                                            child: const Text('Set default', style: TextStyle(fontSize: 12.5)),
+                                          )
+                                        : const SizedBox.shrink(),
+                              ),
+                            ]),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+        ),
+        if (shown.length > 5)
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text('Scroll the list for all ${shown.length} branches',
+                textAlign: TextAlign.center, style: TechText.caption),
+          ),
+      ]),
+    );
   }
 
   @override
