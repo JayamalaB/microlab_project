@@ -711,6 +711,9 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
               _addressAutoApplied = false;
               _addressConfirmed   = false;
             });
+            // Re-apply the default saved address so the next booking starts
+            // with it pre-selected (initState only runs once on first open).
+            if (_mode == 'Home Collection') _useSavedAddressOnOpen();
             widget.onBack?.call();
           },
         ),
