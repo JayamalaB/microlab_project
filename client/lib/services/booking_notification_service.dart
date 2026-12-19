@@ -1,16 +1,55 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show DartPluginRegistrant;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../constants/app_constants.dart';
 import 'socket_service.dart';
 
-@pragma('vm:keep')
-void onBackgroundNotificationAction(NotificationResponse response) {}
+// A notification button pressed WITHOUT opening the app (Android Decline —
+// showsUserInterface: false). Runs in a background isolate: no socket, no app
+// state — so the decline goes to the server over REST with the saved login
+// token. If it fails (no network), the offer just times out after 40 s and
+// moves to the next technician, as before.
+@pragma('vm:entry-point')
+Future<void> onBackgroundNotificationAction(NotificationResponse response) async {
+  if (response.actionId != 'decline_booking') return;
+  try {
+    DartPluginRegistrant.ensureInitialized();
+    int bookingId = response.id ?? 0;
+    if (response.payload?.isNotEmpty == true) {
+      final data = jsonDecode(response.payload!) as Map<String, dynamic>;
+      bookingId = int.tryParse('${data['bookingId']}') ?? bookingId;
+    }
+    if (bookingId <= 0) return;
+
+    final prefs = await SharedPreferences.getInstance();
+    // Don't show this request again when the app is next opened.
+    final pending = prefs.getString('pending_fcm_booking');
+    if (pending != null && pending.isNotEmpty) {
+      final p = jsonDecode(pending) as Map<String, dynamic>;
+      if (int.tryParse('${p['bookingId']}') == bookingId) {
+        await prefs.remove('pending_fcm_booking');
+      }
+    }
+
+    final token = prefs.getString('auth_token');
+    if (token == null || token.isEmpty) return;
+    await http
+        .post(
+          Uri.parse('${AppConstants.serverUrl}/api/technicians/bookings/$bookingId/decline'),
+          headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        )
+        .timeout(const Duration(seconds: 15));
+  } catch (_) {
+    // Nothing else to do here — the offer times out and moves on.
+  }
+}
 
 // ─── BookingNotificationService ───────────────────────────────────────────────
 
@@ -59,14 +98,17 @@ class BookingNotificationService {
   Stream<SocketBooking> get onAccepted => _acceptedCtrl.stream;
 
   // ── Preferred assignment stream ────────────────────────────────────────────
-  // Fires bookingId when the server assigns a booking directly (no Accept needed).
-  final _preferredAssignmentCtrl = StreamController<int>.broadcast();
-  Stream<int> get onPreferredAssignment => _preferredAssignmentCtrl.stream;
+  // Fires the number to show ("#…") when the server assigns a booking directly
+  // (no Accept needed). [refLabel] is the push's "Ref No. 183114" /
+  // "Admin No. 10000325"; the internal bookingId is only the last resort.
+  final _preferredAssignmentCtrl = StreamController<String>.broadcast();
+  Stream<String> get onPreferredAssignment => _preferredAssignmentCtrl.stream;
 
-  void firePreferredAssignment(int bookingId) {
+  void firePreferredAssignment(int bookingId, [String refLabel = '']) {
     _log('Preferred assignment received — #$bookingId');
+    final no = refLabel.trim().replaceFirst(RegExp(r'^(Ref|Admin|Booking) No\.\s*'), '').trim();
     if (_preferredAssignmentCtrl.hasListener) {
-      _preferredAssignmentCtrl.add(bookingId);
+      _preferredAssignmentCtrl.add(no.isNotEmpty ? no : bookingId.toString());
     }
   }
 
@@ -268,7 +310,10 @@ class BookingNotificationService {
             AndroidNotificationAction(
               _actionDecline,
               'Decline',
-              showsUserInterface: true,
+              // Doesn't bring the app up. While the app is running the press
+              // still reaches handleNotificationAction (socket decline);
+              // otherwise onBackgroundNotificationAction (REST decline).
+              showsUserInterface: false,
               cancelNotification: true,
             ),
           ],

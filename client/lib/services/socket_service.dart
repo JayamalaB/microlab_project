@@ -40,6 +40,16 @@ class SocketBooking {
     return null;
   }
 
+  // The bare number shown as "#…": reference_no, else booking_ref, and the
+  // internal booking_id only when neither is known.
+  String get displayNo {
+    final ref = referenceNo?.trim() ?? '';
+    if (ref.isNotEmpty) return ref;
+    final admin = bookingRef?.trim() ?? '';
+    if (admin.isNotEmpty) return admin;
+    return bookingId.toString();
+  }
+
   SocketBooking({
     required this.bookingId,
     required this.patientId,

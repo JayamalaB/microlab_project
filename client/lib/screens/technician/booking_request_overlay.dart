@@ -740,7 +740,7 @@ class _BookingRequestOverlayState extends State<BookingRequestOverlay>
                     _DetailRow(
                       icon: Icons.tag_rounded,
                       label: 'Booking ID',
-                      value: '#${widget.booking.referenceNo ?? widget.booking.bookingId}',
+                      value: '#${widget.booking.displayNo}',
                     ),
                         ],
                       ),

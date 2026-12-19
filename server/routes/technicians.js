@@ -52,6 +52,8 @@ router.post('/remove-visit-member',     auth, requireTechnician, technicianContr
 router.get('/patient-lookup',           auth, requireTechnician, technicianController.lookupPatient);
 router.get('/booking-family',           auth, requireTechnician, technicianController.getBookingFamily);
 router.post('/cancel-booking',          auth, requireTechnician, technicianController.cancelAssignedBooking);
+// Decline a booking request from the notification without opening the app
+router.post('/bookings/:bookingId/decline', auth, requireTechnician, technicianController.declineBookingRequest);
 // Name, email, photo and branches in one call (multipart; JSON without a photo also works)
 router.put('/profile',                  auth, requireTechnician, receivePhoto, technicianController.updateProfile);
 // Branches a technician can pick on their profile (active, with a branch_code)

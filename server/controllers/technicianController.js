@@ -387,6 +387,32 @@ exports.logoutTechnician = async (req, res) => {
   }
 };
 
+// ── POST /api/technicians/bookings/:bookingId/decline ─────────────────────────
+// The Decline button on the booking-request notification, pressed without
+// opening the app (the app's background handler calls this). Same as the
+// socket's booking_rejected: the request is marked rejected and, if this
+// technician holds the current offer, the search moves on to the next one.
+// 404 when this technician has no request for the booking.
+exports.declineBookingRequest = async (req, res) => {
+  const technicianId = req.user.id;
+  const bookingId    = Number(req.params.bookingId);
+  if (!Number.isInteger(bookingId) || bookingId <= 0) {
+    return res.status(400).json({ success: false, message: 'bookingId is required' });
+  }
+  try {
+    const { declineOffer } = require('../socket/bookingSocket');
+    const { found, moved } = await declineOffer(bookingId, technicianId);
+    tlog(`[declineBookingRequest] technician_id=${technicianId} booking_id=${bookingId} found=${found} moved=${moved} (from notification)`);
+    if (!found) {
+      return res.status(404).json({ success: false, message: 'No booking request for you on this booking' });
+    }
+    res.json({ success: true, moved });
+  } catch (e) {
+    tlog(`[declineBookingRequest] ERROR — technician_id=${technicianId} booking_id=${bookingId} — ${e.message}`);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
 // ── POST /api/technicians/cancel-booking ──────────────────────────────────────
 // Technician-initiated hand-off of an already-accepted job, back before they've
 // started traveling (collection_status='assigned' only — mirrors the same gate

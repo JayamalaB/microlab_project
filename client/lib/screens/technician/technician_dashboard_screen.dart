@@ -47,7 +47,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
   StreamSubscription<SocketBooking>? _bookingRequestSub;
   StreamSubscription<SocketBooking>? _bookingNotifAcceptSub;
   StreamSubscription<int>? _iosBookingTapSub;
-  StreamSubscription<int>? _preferredAssignmentSub;
+  StreamSubscription<String>? _preferredAssignmentSub;
   bool _overlayOpen = false;
   int  _sessionRequestCount = 0;
 
@@ -304,10 +304,10 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     // Preferred assignment: booking already confirmed in DB — skip overlay,
     // just refresh the active bookings list and show a success banner.
     _preferredAssignmentSub =
-        BookingNotificationService.instance.onPreferredAssignment.listen((bookingId) {
+        BookingNotificationService.instance.onPreferredAssignment.listen((displayNo) {
       if (!mounted) return;
       _loadActiveBookings();
-      AppMessages.success(context, 'Booking #$bookingId assigned to you',
+      AppMessages.success(context, 'Booking #$displayNo assigned to you',
           duration: const Duration(seconds: 4));
     });
 
@@ -354,7 +354,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
       });
     }
     if (!mounted) return;
-    AppMessages.success(context, 'Booking #${booking.bookingId} accepted — start when ready',
+    AppMessages.success(context, 'Booking #${booking.displayNo} accepted — start when ready',
         duration: const Duration(seconds: 3));
   }
 

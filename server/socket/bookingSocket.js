@@ -880,6 +880,46 @@ async function _isInactiveTechnician(technicianId) {
   }
 }
 
+// A technician declines the offer — from the app (socket booking_rejected) or
+// from the notification's Decline button without opening the app (REST
+// POST /api/technicians/bookings/:bookingId/decline). Marks their request row
+// rejected; when they hold the current offer, the search moves straight on to
+// the next technician. A Decline tapped late, on an offer that already moved
+// on, must not skip the next person. Returns:
+//   { found }  — they had a request row for this booking
+//   { moved }  — the search moved on because of this decline
+async function _declineOffer(io, bookingId, technicianId) {
+  const [res] = await db.execute(
+    `UPDATE ip_booking_requests
+     SET request_status = 'rejected',
+         responded_at   = NOW(),
+         updated_at     = NOW()
+     WHERE booking_id = ? AND technician_id = ?`,
+    [bookingId, technicianId]
+  );
+  const found = Number(res?.affectedRows ?? 0) > 0;
+
+  // Socket ids arrive as numbers, REST ones as strings.
+  const key = dispatchQueues.has(bookingId) ? bookingId : Number(bookingId);
+  const dispatch = dispatchQueues.get(key);
+  const holdsOffer = dispatch && !dispatch._claiming
+    && Number(dispatch.queue[dispatch.techIdx]?.id) === Number(technicianId);
+  if (!holdsOffer) return { found, moved: false };
+
+  if (dispatch.handle) { clearTimeout(dispatch.handle); dispatch.handle = null; }
+  const rejectedName = dispatch.queue[dispatch.techIdx]?.name ?? `ID: ${technicianId}`;
+  dispatch.techIdx++;
+  dispatch.attemptNum = 1;
+  const nextAfterReject = dispatch.queue[dispatch.techIdx];
+  dlog(key, 'DECLINED', `${rejectedName}(${technicianId}) -> next: ${nextAfterReject ? `${nextAfterReject.name}(${nextAfterReject.id})` : 'queue exhausted -- expanding'}`);
+  log('❌', 'TECH_REJECTED', key,
+    `${rejectedName} (ID: ${technicianId}) declined → next: ${
+      nextAfterReject ? `${nextAfterReject.name} (ID: ${nextAfterReject.id})` : 'expanding queue'
+    }`);
+  dispatchAttempt(io, key);
+  return { found: true, moved: true };
+}
+
 function dispatchAttempt(io, bookingId) {
   return _dispatchAttempt(io, bookingId).catch((e) => {
     console.error(`❌ [dispatchAttempt] booking=${bookingId}: ${e.message}`);
@@ -2979,34 +3019,8 @@ module.exports = function bookingSocket(io, socket) {
     const { bookingId, technicianId } = data;
     dlog(bookingId, 'REJECT_RECV', `techId=${technicianId} -> moving to next`);
     if (!bookingId || !technicianId) return;
-
-    dbRun(
-      `UPDATE ip_booking_requests
-       SET request_status = 'rejected',
-           responded_at   = NOW(),
-           updated_at     = NOW()
-       WHERE booking_id = ? AND technician_id = ?`,
-      [bookingId, technicianId]
-    );
-
-    // Only the technician holding the offer moves dispatch on. A Decline tapped
-    // late, on an offer that already moved on, must not skip the next person.
-    const dispatch = dispatchQueues.get(bookingId);
-    const holdsOffer = dispatch && !dispatch._claiming
-      && Number(dispatch.queue[dispatch.techIdx]?.id) === Number(technicianId);
-    if (holdsOffer) {
-      if (dispatch.handle) { clearTimeout(dispatch.handle); dispatch.handle = null; }
-      const rejectedName = dispatch.queue[dispatch.techIdx]?.name ?? `ID: ${technicianId}`;
-      dispatch.techIdx++;
-      dispatch.attemptNum = 1;
-      const nextAfterReject = dispatch.queue[dispatch.techIdx];
-      dlog(bookingId, 'DECLINED', `${rejectedName}(${technicianId}) -> next: ${nextAfterReject ? `${nextAfterReject.name}(${nextAfterReject.id})` : 'queue exhausted -- expanding'}`);
-      log('❌', 'TECH_REJECTED', bookingId,
-        `${rejectedName} (ID: ${technicianId}) declined → next: ${
-          nextAfterReject ? `${nextAfterReject.name} (ID: ${nextAfterReject.id})` : 'expanding queue'
-        }`);
-      dispatchAttempt(io, bookingId);
-    }
+    _declineOffer(io, bookingId, technicianId).catch((e) =>
+      console.error(`❌ [booking_rejected] booking=${bookingId}: ${e.message}`));
   });
 
   // ── Journey milestones (lab) ─────────────────────────────────────────────────
@@ -3868,6 +3882,9 @@ module.exports.stopDispatch =(bookingId) => (_io ? _stopDispatch(_io, bookingId)
 // Ends a running search because a technician now holds the booking (admin
 // assign). The customer's room stays: the booking goes on.
 module.exports.endSearch = (bookingId) => (_io ? _stopDispatch(_io, bookingId, { keepRoom: true }) : false);
+// Decline from the notification without opening the app (REST).
+module.exports.declineOffer = (bookingId, technicianId) =>
+  (_io ? _declineOffer(_io, bookingId, technicianId) : Promise.resolve({ found: false, moved: false }));
 module.exports.forceTechnicianOffline = _forceTechnicianOffline;
 module.exports.markTechnicianOfflineStale = _markTechnicianOfflineStale;
 

@@ -139,7 +139,9 @@ Future<void> firebaseMessagingBackgroundHandler(RemoteMessage message) async {
           AndroidNotificationAction(
             'decline_booking',
             'Decline',
-            showsUserInterface: true,
+            // Declines without opening the app — handled in the background
+            // by onBackgroundNotificationAction (REST decline).
+            showsUserInterface: false,
             cancelNotification: true,
           ),
         ],
@@ -231,8 +233,9 @@ class NotificationService {
       onDidReceiveNotificationResponse: (response) {
         BookingNotificationService.instance.handleNotificationAction(response);
       },
-      // Required parameter — actions with showsUserInterface: true bring the app
-      // to the foreground, so the main-isolate callback above handles everything.
+      // Accept opens the app (main-isolate callback above). Decline doesn't
+      // (showsUserInterface: false on Android): when the app isn't running it
+      // lands here, in a background isolate, and declines over REST.
       onDidReceiveBackgroundNotificationResponse: onBackgroundNotificationAction,
     );
 
@@ -346,7 +349,7 @@ class NotificationService {
         ),
       );
       // Trigger dashboard to refresh active bookings list immediately.
-      BookingNotificationService.instance.firePreferredAssignment(bookingId);
+      BookingNotificationService.instance.firePreferredAssignment(bookingId, ref);
       return;
     }
 

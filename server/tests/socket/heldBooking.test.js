@@ -258,3 +258,52 @@ describe('each dispatch attempt checks the DB before offering', () => {
     expect(offersTo('s-d-7')).toBe(1);
   });
 });
+
+// Decline from the notification without opening the app goes through the
+// same code as the in-app decline (socket booking_rejected).
+describe('declineOffer (notification Decline, REST)', () => {
+  test('the technician holding the offer declines: the next one is offered at once', async () => {
+    await online('s-x-1', 4301, 13.05);
+    await online('s-x-2', 4302, 13.06);
+    await request(73051);
+    expect(offersTo('s-x-1')).toBe(1);
+
+    const r = await bookingSocket.declineOffer('73051', 4301);   // REST passes a string id
+    await flush();
+
+    expect(r).toEqual({ found: true, moved: true });
+    expect(offersTo('s-x-2')).toBe(1);
+    expect(db.execute.mock.calls.some(([sql, p]) =>
+      /SET request_status = 'rejected'/.test(sql) && String(p[0]) === '73051' && p[1] === 4301)).toBe(true);
+  });
+
+  test('a late decline (offer already moved on) does not skip the next technician', async () => {
+    await online('s-x-3', 4301, 13.05);
+    const second = await online('s-x-4', 4302, 13.06);
+    await request(73052);
+    second.handlers.booking_rejected({ bookingId: 73052, technicianId: 4301 }); // 4301 (holding it) declines in the app
+    await flush();
+    expect(offersTo('s-x-4')).toBe(1);   // now 4302 holds the offer
+
+    const r = await bookingSocket.declineOffer(73052, 4301); // 4301 again, too late
+    await flush();
+    expect(r.moved).toBe(false);
+    expect(offersTo('s-x-4')).toBe(1);   // still on 4302, not skipped
+  });
+
+  test('no request row for this technician: found=false', async () => {
+    db.execute.mockImplementation(async (sql) =>
+      (/SET request_status = 'rejected'/.test(sql) ? [{ affectedRows: 0 }] : [[]]));
+    const r = await bookingSocket.declineOffer(73053, 4301);
+    expect(r).toEqual({ found: false, moved: false });
+  });
+
+  test('in-app Decline (socket booking_rejected) still moves the search on', async () => {
+    const first = await online('s-x-5', 4301, 13.05);
+    await online('s-x-6', 4302, 13.06);
+    await request(73054);
+    first.handlers.booking_rejected({ bookingId: 73054, technicianId: 4301 });
+    await flush();
+    expect(offersTo('s-x-6')).toBe(1);
+  });
+});
