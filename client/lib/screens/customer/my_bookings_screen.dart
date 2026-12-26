@@ -14,6 +14,7 @@ import 'package:printing/printing.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/services/api_service.dart';
@@ -34,7 +35,9 @@ class MyBookingsScreen extends StatefulWidget {
   final BookingModel? initialBooking;
   final bool embedded;
   final ValueNotifier<int>? refreshTrigger;
-  const MyBookingsScreen({super.key, this.initialBooking, this.embedded = false, this.refreshTrigger});
+  // When embedded in a tab stack: whether this tab is the one on screen.
+  final bool Function()? isActive;
+  const MyBookingsScreen({super.key, this.initialBooking, this.embedded = false, this.refreshTrigger, this.isActive});
 
   @override
   State<MyBookingsScreen> createState() => _MyBookingsScreenState();
@@ -62,6 +65,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
   StreamSubscription<int>? _arrivedSub;
   StreamSubscription<int>? _collectedSub;
   StreamSubscription<bool>? _connectedSub;
+  StreamSubscription<int>? _handedSub;
 
   @override
   void initState() {
@@ -75,6 +79,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
     _arrivedSub   = SocketService.instance.onTechnicianArrived.listen((_) => _loadBookings());
     _collectedSub = SocketService.instance.onCollectionCompleted.listen((_) => _loadBookings());
     _connectedSub = SocketService.instance.onConnected.listen((_) => _loadBookings());
+    _handedSub    = SocketService.instance.onHandedToLab.listen((_) => _loadBookings());
   }
 
   Future<void> _loadBookings() async {
@@ -96,6 +101,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
       }
       debugPrint('[MyBookings] mapped ${mapped.length} booking(s)');
       setState(() { _bookings = mapped; _isLoading = false; });
+      _maybePromptFeedback();
     } catch (e, st) {
       debugPrint('[MyBookings] _loadBookings error: $e\n$st');
       setState(() { _error = 'Could not load bookings'; _isLoading = false; });
@@ -338,7 +344,44 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
     _arrivedSub?.cancel();
     _collectedSub?.cancel();
     _connectedSub?.cancel();
+    _handedSub?.cancel();
     super.dispose();
+  }
+
+  // Bookings already offered the automatic rating popup, so it opens once per
+  // booking; the card's "Rate your experience" button stays for later.
+  static const _feedbackPromptedKey = 'feedback_prompted_booking_ids';
+  bool _feedbackPromptOpen = false;
+
+  Future<void> _maybePromptFeedback() async {
+    if (_feedbackPromptOpen || !mounted) return;
+    final cutoff = DateTime.now().subtract(const Duration(days: 7));
+    final candidates = _bookings.where((b) =>
+        (b.status == 'Handed to Lab' || b.status == 'Completed') &&
+        b.rating == null &&
+        b.bookingIdNum != null &&
+        b.date.isAfter(cutoff)).toList();
+    if (candidates.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    final prompted = prefs.getStringList(_feedbackPromptedKey) ?? <String>[];
+    BookingModel? pick;
+    for (final b in candidates) {
+      if (!prompted.contains('${b.bookingIdNum}')) { pick = b; break; }
+    }
+    if (pick == null || !mounted || _feedbackPromptOpen) return;
+    // Only over this screen itself: not on a hidden tab or under another sheet.
+    if (!(widget.isActive?.call() ?? true)) return;
+    if (ModalRoute.of(context)?.isCurrent == false) return;
+    prompted.add('${pick.bookingIdNum}');
+    await prefs.setStringList(_feedbackPromptedKey,
+        prompted.length > 50 ? prompted.sublist(prompted.length - 50) : prompted);
+    _feedbackPromptOpen = true;
+    try {
+      if (!mounted) return;
+      await _showFeedback(context, pick, onRefresh: _loadBookings, autoPrompt: true);
+    } finally {
+      _feedbackPromptOpen = false;
+    }
   }
 
   @override
@@ -628,13 +671,15 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
   }
 }
 
-void _showFeedback(BuildContext context, BookingModel booking, {VoidCallback? onRefresh}) {
-  showModalBottomSheet(
+Future<void> _showFeedback(BuildContext context, BookingModel booking,
+    {VoidCallback? onRefresh, bool autoPrompt = false}) {
+  return showModalBottomSheet<void>(
     context: context,
     isScrollControlled: true,
     backgroundColor: Colors.transparent,
     builder: (_) => _FeedbackSheet(
       booking: booking,
+      autoPrompt: autoPrompt,
       onSubmit: (rating, comment) async {
         final result = await ApiService.submitFeedback(
           booking.bookingIdNum!, rating, comment);
@@ -1730,10 +1775,106 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
     return null;
   }
 
+  // The technician's sample-collection proof photo (home collection only).
+  String?   _proofUrl;
+  DateTime? _proofAt;
+
+  Future<void> _loadCollectionProof() async {
+    final id = widget.booking.bookingIdNum;
+    if (id == null || widget.booking.mode != 'Home Collection') return;
+    final doc = await ApiService.getCollectionProofPhoto(id);
+    final url = doc?['file_path']?.toString();
+    if (!mounted || url == null || url.isEmpty) return;
+    setState(() {
+      _proofUrl = url;
+      _proofAt  = DateTime.tryParse(doc?['created_at']?.toString() ?? '')?.toLocal();
+    });
+  }
+
+  String _proofTime(DateTime d) {
+    const months = ['','Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+    final h = d.hour % 12 == 0 ? 12 : d.hour % 12;
+    final m = d.minute.toString().padLeft(2, '0');
+    return '${d.day} ${months[d.month]}, $h:$m ${d.hour < 12 ? 'AM' : 'PM'}';
+  }
+
+  void _viewProofPhoto() {
+    final url = _proofUrl;
+    if (url == null) return;
+    Navigator.push(context, MaterialPageRoute(
+      builder: (_) => Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+          title: const Text('Sample collection photo'),
+        ),
+        body: Center(
+          child: InteractiveViewer(
+            maxScale: 5,
+            child: Image.network(url, fit: BoxFit.contain,
+              errorBuilder: (_, __, ___) => const Icon(
+                  Icons.broken_image_outlined, color: Colors.white54, size: 48)),
+          ),
+        ),
+      ),
+    ));
+  }
+
+  Widget _proofPhotoCard() {
+    return InkWell(
+      onTap: _viewProofPhoto,
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: AppColors.divider),
+        ),
+        child: Row(
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.network(_proofUrl!, width: 64, height: 64, fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => Container(
+                  width: 64, height: 64, color: AppColors.divider,
+                  child: const Icon(Icons.image_not_supported_outlined, size: 24),
+                )),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Sample collection photo',
+                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                  const SizedBox(height: 4),
+                  Text(
+                    [
+                      if (_technicianName != null && _technicianName!.isNotEmpty)
+                        'Collected by $_technicianName',
+                      if (_proofAt != null) _proofTime(_proofAt!),
+                    ].join(' · '),
+                    style: CxText.bodySecondary,
+                  ),
+                  const SizedBox(height: 2),
+                  Text('Tap to view', style: CxText.bodySecondary.copyWith(color: AppColors.brandGreen)),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right_rounded),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   void initState() {
     super.initState();
     _loadSampleState();
+    _loadCollectionProof();
     // Seed from the snapshot passed in
     _collectionStatus  = widget.booking.collectionStatus;
     _technicianName    = widget.booking.technicianName;
@@ -1749,7 +1890,10 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
     _acceptedSub  = SocketService.instance.onBookingAccepted.listen((_) => _refreshTechStatus());
     _enRouteSub   = SocketService.instance.onTechnicianEnRoute.listen((_) => _refreshTechStatus());
     _arrivedSub   = SocketService.instance.onTechnicianArrived.listen((_) => _refreshTechStatus());
-    _collectedSub = SocketService.instance.onCollectionCompleted.listen((_) => _refreshTechStatus());
+    _collectedSub = SocketService.instance.onCollectionCompleted.listen((_) {
+      _refreshTechStatus();
+      _loadCollectionProof();
+    });
     _connectedSub = SocketService.instance.onConnected.listen((_) => _refreshTechStatus());
     if (kIsWeb) {
       _fetchLetterhead().then((_) {
@@ -2042,6 +2186,11 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
                             ))
                           : null,
                     ),
+                  ],
+
+                  if (_proofUrl != null) ...[
+                    const SizedBox(height: 16),
+                    _proofPhotoCard(),
                   ],
 
                   const SizedBox(height: 16),
@@ -2683,7 +2832,8 @@ class _CancelSheetState extends State<_CancelSheet> {
 class _FeedbackSheet extends StatefulWidget {
   final BookingModel booking;
   final Future<void> Function(int rating, String comment) onSubmit;
-  const _FeedbackSheet({required this.booking, required this.onSubmit});
+  final bool autoPrompt;
+  const _FeedbackSheet({required this.booking, required this.onSubmit, this.autoPrompt = false});
 
   @override
   State<_FeedbackSheet> createState() => _FeedbackSheetState();
@@ -2844,6 +2994,11 @@ class _FeedbackSheetState extends State<_FeedbackSheet> {
               icon: Icons.send_rounded,
               label: 'Submit Feedback',
             ),
+            if (widget.autoPrompt)
+              TextButton(
+                onPressed: _submitting ? null : () => Navigator.pop(context),
+                child: const Text('Maybe later'),
+              ),
           ],
         ),
       ),
