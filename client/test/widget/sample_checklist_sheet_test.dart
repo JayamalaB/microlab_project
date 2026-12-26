@@ -98,4 +98,58 @@ void main() {
     expect(result, isNull);
     expect(original.collected, isFalse);
   });
+
+  testWidgets('a test prescription must be verified; a doctor prescription is optional', (t) async {
+    t.view.physicalSize = const Size(400, 800);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    final rx = [
+      SampleChecklistPrescription(id: 'docs:344', patientName: 'RAVI', label: 'Test prescription',
+          imageUrls: const [], required: true),
+      SampleChecklistPrescription(id: 'req:12', patientName: 'MEENA', label: 'Doctor prescription · 24 Dec',
+          imageUrls: const [], required: false),
+    ];
+    List<SampleChecklistItem>? result;
+    await t.pumpWidget(MaterialApp(home: Builder(builder: (ctx) => Center(child: ElevatedButton(
+      onPressed: () async => result = await showSampleChecklistSheet(context: ctx,
+          groups: [group('RAVI', [item(901, 'CBC', collected: true)])], prescriptions: rx),
+      child: const Text('open'),
+    )))));
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    expect(t.takeException(), isNull);
+
+    expect(find.text('PRESCRIPTIONS'), findsOneWidget);
+    expect(find.text('Optional — does not block'), findsOneWidget);
+    // Every test collected, but the test prescription isn't verified yet.
+    expect(confirmEnabled(t), isFalse);
+    expect(find.textContaining('Verify the prescription'), findsOneWidget);
+
+    await t.tap(find.text('Verified'));
+    await t.pumpAndSettle();
+    expect(confirmEnabled(t), isTrue);   // doctor prescription left unticked
+
+    await t.tap(find.text('Confirm'));
+    await t.pumpAndSettle();
+    expect(result, isNotNull);
+    expect(rx[0].checked, isTrue);
+    expect(rx[1].checked, isFalse);
+  });
+
+  testWidgets('closing the sheet leaves the prescriptions unchanged', (t) async {
+    final rx = [SampleChecklistPrescription(id: 'docs:1', patientName: 'X', label: 'Test prescription',
+        imageUrls: const [], required: true)];
+    await t.pumpWidget(MaterialApp(home: Builder(builder: (ctx) => Center(child: ElevatedButton(
+      onPressed: () => showSampleChecklistSheet(context: ctx,
+          groups: [group('X', [item(1, 'CBC', collected: true)])], prescriptions: rx),
+      child: const Text('open'),
+    )))));
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Verified'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(rx[0].checked, isFalse);
+  });
 }

@@ -34,6 +34,31 @@ class SampleChecklistGroup {
   const SampleChecklistGroup({required this.patientName, required this.items});
 }
 
+/// A prescription shown above the tests in the checklist. A test/package
+/// prescription ([required]) must be ticked Verified before Confirm; a doctor
+/// prescription is only ticked Reviewed and never blocks.
+class SampleChecklistPrescription {
+  final String id;          // the caller's key, e.g. 'doc:47' or 'req:12'
+  final String patientName;
+  final String label;       // e.g. 'Test prescription', 'Doctor prescription · 24 Dec'
+  final List<String> imageUrls;
+  final bool required;
+  bool checked;             // verified (required) / reviewed (doctor)
+
+  SampleChecklistPrescription({
+    required this.id,
+    required this.patientName,
+    required this.label,
+    required this.imageUrls,
+    required this.required,
+    this.checked = false,
+  });
+
+  SampleChecklistPrescription copy() => SampleChecklistPrescription(
+      id: id, patientName: patientName, label: label, imageUrls: imageUrls,
+      required: required, checked: checked);
+}
+
 /// Reasons offered for a test left pending; "Other" asks for the technician's
 /// own words.
 const kSamplePendingReasons = ['Patient refused', 'Sample not possible'];
@@ -41,11 +66,14 @@ const _kOther = 'Other';
 
 /// Opens the Sample Collected checklist: every test on the visit, each marked
 /// Collected or Pending; a pending one needs a reason. Confirm is enabled only
-/// when every test is settled. Returns the final state of every item (only
-/// on Confirm), or null when closed.
+/// when every test is settled and every required prescription is verified.
+/// Returns the final state of every item (only on Confirm), or null when
+/// closed. On Confirm the [prescriptions] passed in are updated in place
+/// with what was ticked.
 Future<List<SampleChecklistItem>?> showSampleChecklistSheet({
   required BuildContext context,
   required List<SampleChecklistGroup> groups,
+  List<SampleChecklistPrescription> prescriptions = const [],
 }) {
   return showModalBottomSheet<List<SampleChecklistItem>>(
     context: context,
@@ -56,10 +84,12 @@ Future<List<SampleChecklistItem>?> showSampleChecklistSheet({
     builder: (_) => TechThemeScope(
       child: TechSheetFrame(
         title: 'Confirm samples collected',
-        subtitle: 'Mark each test. A test not collected needs a reason.',
+        subtitle: prescriptions.isEmpty
+            ? 'Mark each test. A test not collected needs a reason.'
+            : 'Verify each prescription, then mark each test. A test not collected needs a reason.',
         scrollable: false,
         padding: const EdgeInsets.fromLTRB(TechSpace.gutter, 0, TechSpace.gutter, TechSpace.md),
-        child: _SampleChecklist(groups: groups),
+        child: _SampleChecklist(groups: groups, prescriptions: prescriptions),
       ),
     ),
   );
@@ -67,7 +97,8 @@ Future<List<SampleChecklistItem>?> showSampleChecklistSheet({
 
 class _SampleChecklist extends StatefulWidget {
   final List<SampleChecklistGroup> groups;
-  const _SampleChecklist({required this.groups});
+  final List<SampleChecklistPrescription> prescriptions;
+  const _SampleChecklist({required this.groups, this.prescriptions = const []});
 
   @override
   State<_SampleChecklist> createState() => _SampleChecklistState();
@@ -79,6 +110,7 @@ class _SampleChecklistState extends State<_SampleChecklist> {
     for (final g in widget.groups)
       SampleChecklistGroup(patientName: g.patientName, items: [for (final i in g.items) i.copy()]),
   ];
+  late final List<SampleChecklistPrescription> _rx = [for (final r in widget.prescriptions) r.copy()];
   // Items whose "Other" reason box is open, with its text controller.
   final Map<SampleChecklistItem, TextEditingController> _other = {};
 
@@ -126,7 +158,8 @@ class _SampleChecklistState extends State<_SampleChecklist> {
     final total = _all.length;
     final done = _all.where((i) => i.collected).length;
     final open = _all.where((i) => !i.settled).length;
-    final canConfirm = total > 0 && open == 0;
+    final rxOpen = _rx.where((r) => r.required && !r.checked).length;
+    final canConfirm = total > 0 && open == 0 && rxOpen == 0;
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -154,6 +187,11 @@ class _SampleChecklistState extends State<_SampleChecklist> {
               padding: EdgeInsets.zero,
               keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
               children: [
+                if (_rx.isNotEmpty) ...[
+                  _sectionLabel('Prescriptions'),
+                  for (final r in _rx) _rxRow(r),
+                  _sectionLabel('Tests'),
+                ],
                 for (final g in _groups) ...[
                   if (_groups.length > 1)
                     Padding(
@@ -171,7 +209,9 @@ class _SampleChecklistState extends State<_SampleChecklist> {
           Padding(
             padding: const EdgeInsets.only(bottom: TechSpace.sm),
             child: Text(
-              '$open ${open == 1 ? 'test needs' : 'tests need'} to be marked collected, or a reason it wasn\'t.',
+              rxOpen > 0
+                  ? 'Verify ${rxOpen == 1 ? 'the prescription' : 'all $rxOpen prescriptions'} before collecting the sample.'
+                  : '$open ${open == 1 ? 'test needs' : 'tests need'} to be marked collected, or a reason it wasn\'t.',
               textAlign: TextAlign.center,
               style: TechText.caption.copyWith(color: TechColors.warning),
             ),
@@ -187,7 +227,14 @@ class _SampleChecklistState extends State<_SampleChecklist> {
           Expanded(
             child: TechButton(
               label: 'Confirm', compact: true,
-              onPressed: canConfirm ? () => Navigator.pop(context, _all.toList()) : null,
+              onPressed: canConfirm
+                  ? () {
+                      for (var k = 0; k < _rx.length; k++) {
+                        widget.prescriptions[k].checked = _rx[k].checked;
+                      }
+                      Navigator.pop(context, _all.toList());
+                    }
+                  : null,
             ),
           ),
         ]),
@@ -258,5 +305,76 @@ class _SampleChecklistState extends State<_SampleChecklist> {
         ],
       ]),
     );
+  }
+
+  Widget _sectionLabel(String t) => Padding(
+        padding: const EdgeInsets.only(top: TechSpace.xs, bottom: 6),
+        child: Text(t.toUpperCase(),
+            style: TechText.caption.copyWith(fontWeight: FontWeight.w800, letterSpacing: 0.6)),
+      );
+
+  Widget _rxRow(SampleChecklistPrescription r) {
+    final tone = r.checked ? TechColors.brand : (r.required ? TechColors.warning : TechColors.border);
+    return Container(
+      margin: const EdgeInsets.only(bottom: TechSpace.sm),
+      decoration: BoxDecoration(
+        color: r.checked ? TechColors.brandSurface : Colors.white,
+        borderRadius: TechRadius.mdAll,
+        border: Border.all(color: tone),
+      ),
+      padding: const EdgeInsets.fromLTRB(8, 8, 4, 8),
+      child: Row(children: [
+        if (r.imageUrls.isNotEmpty)
+          GestureDetector(
+            onTap: () => _viewImages(r),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Image.network(r.imageUrls.first, width: 48, height: 48, fit: BoxFit.cover,
+                  errorBuilder: (_, __, ___) => const SizedBox(
+                      width: 48, height: 48, child: Icon(Icons.description_outlined, color: TechColors.textSecondary))),
+            ),
+          ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(r.patientName,
+                maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: TechColors.textPrimary)),
+            Text(
+              r.imageUrls.length > 1 ? '${r.label} · ${r.imageUrls.length} images' : r.label,
+              style: TechText.caption,
+            ),
+            if (!r.required)
+              Text('Optional — does not block', style: TechText.caption.copyWith(fontStyle: FontStyle.italic)),
+          ]),
+        ),
+        FilterChip(
+          label: Text(r.required ? 'Verified' : 'Reviewed', style: const TextStyle(fontSize: 12)),
+          selected: r.checked,
+          visualDensity: VisualDensity.compact,
+          onSelected: (v) => setState(() => r.checked = v),
+        ),
+      ]),
+    );
+  }
+
+  void _viewImages(SampleChecklistPrescription r) {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => Scaffold(
+        backgroundColor: Colors.black,
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+          title: Text('${r.patientName} · ${r.label}', style: const TextStyle(fontSize: 15)),
+        ),
+        body: PageView(children: [
+          for (final u in r.imageUrls)
+            InteractiveViewer(
+              child: Center(child: Image.network(u, fit: BoxFit.contain,
+                  errorBuilder: (_, __, ___) => const Icon(Icons.broken_image, color: Colors.white54, size: 48))),
+            ),
+        ]),
+      ),
+    ));
   }
 }

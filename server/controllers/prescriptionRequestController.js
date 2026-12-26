@@ -59,3 +59,100 @@ exports.getMine = async (req, res) => {
     res.status(500).json({ success: false, message: 'Server error' });
   }
 };
+
+// ── Technician: doctor prescriptions on a visit ──────────────────────────────
+// A doctor prescription (ip_prescription_requests) is uploaded from the
+// customer dashboard without a booking. When a technician opens a booking,
+// the visit's patients' still-pending requests — plus any already reviewed
+// against this visit — are shown so the technician can review them on the
+// spot. Reviewing never blocks Sample Collected (only test/package
+// prescriptions in ip_booking_documents do).
+
+// The bookings (and their patients) on the same visit as bookingId.
+async function _visitBookings(bookingId) {
+  const [rows] = await db.execute(
+    `SELECT b.booking_id, b.patient_id
+     FROM ip_bookings b
+     JOIN ip_bookings p ON p.booking_id = ?
+     WHERE (b.booking_id = p.booking_id
+            OR (p.visit_group_id IS NOT NULL AND b.visit_group_id = p.visit_group_id))
+       AND b.deleted_at IS NULL`,
+    [bookingId]
+  );
+  return rows;
+}
+
+const _isMissingTable = (err) => err && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146);
+
+// ── GET /api/prescription-requests/booking/:bookingId ────────────────────────
+exports.getForBooking = async (req, res) => {
+  const bookingId = Number(req.params.bookingId);
+  try {
+    const visit = await _visitBookings(bookingId);
+    const patientIds = [...new Set(visit.map((r) => Number(r.patient_id)).filter(Boolean))];
+    const bookingIds = visit.map((r) => Number(r.booking_id));
+    if (patientIds.length === 0) return res.json({ success: true, requests: [] });
+
+    const pIn = patientIds.map(() => '?').join(', ');
+    const bIn = bookingIds.map(() => '?').join(', ');
+    const [rows] = await db.execute(
+      `SELECT r.request_id, r.patient_id, r.file_paths, r.notes, r.status,
+              r.admin_notes, r.converted_booking_id, r.reviewed_at, r.created_at,
+              p.patient_name
+       FROM ip_prescription_requests r
+       LEFT JOIN ip_patients p ON p.patient_id = r.patient_id
+       WHERE r.patient_id IN (${pIn})
+         AND (r.status = 'pending' OR r.converted_booking_id IN (${bIn}))
+       ORDER BY r.created_at DESC
+       LIMIT 20`,
+      [...patientIds, ...bookingIds]
+    );
+    const requests = rows.map((r) => ({
+      ...r,
+      file_paths: typeof r.file_paths === 'string' ? JSON.parse(r.file_paths) : (r.file_paths ?? []),
+    }));
+    res.json({ success: true, requests });
+  } catch (err) {
+    if (_isMissingTable(err)) return res.json({ success: true, requests: [] });
+    console.error('❌ prescriptionRequest.getForBooking FAILED:', err.message);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+};
+
+// ── PATCH /api/prescription-requests/booking/:bookingId/:requestId/review ────
+// Marks a doctor prescription reviewed by this technician and links it to the
+// patient's booking on this visit. Optional body.notes (max 500) goes to
+// admin_notes. Safe to repeat.
+exports.reviewForBooking = async (req, res) => {
+  const bookingId = Number(req.params.bookingId);
+  const requestId = Number(req.params.requestId);
+  const notes = typeof req.body?.notes === 'string' && req.body.notes.trim()
+    ? req.body.notes.trim().slice(0, 500) : null;
+  try {
+    const visit = await _visitBookings(bookingId);
+    const [found] = await db.execute(
+      `SELECT request_id, patient_id, status, converted_booking_id
+       FROM ip_prescription_requests WHERE request_id = ? LIMIT 1`,
+      [requestId]
+    );
+    const reqRow = found[0];
+    // Only a request of a patient on this visit; 404 so ids can't be probed.
+    const visitRow = reqRow && visit.find((v) => Number(v.patient_id) === Number(reqRow.patient_id));
+    const linkedHere = reqRow && visit.some((v) => Number(v.booking_id) === Number(reqRow.converted_booking_id));
+    if (!visitRow || (reqRow.status !== 'pending' && !linkedHere)) {
+      return res.status(404).json({ success: false, message: 'Prescription not found' });
+    }
+
+    await db.execute(
+      `UPDATE ip_prescription_requests
+         SET status = 'reviewed', reviewed_by = ?, reviewed_at = NOW(),
+             converted_booking_id = ?, admin_notes = COALESCE(?, admin_notes)
+       WHERE request_id = ?`,
+      [req.user?.userId ?? req.user?.user_id ?? null, Number(visitRow.booking_id), notes, requestId]
+    );
+    res.json({ success: true, requestId, status: 'reviewed', bookingId: Number(visitRow.booking_id) });
+  } catch (err) {
+    console.error('❌ prescriptionRequest.reviewForBooking FAILED:', err.message);
+    res.status(500).json({ success: false, message: 'Server error' });
+  }
+};

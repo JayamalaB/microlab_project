@@ -507,6 +507,34 @@ async function _uncheckedVisitItems(bookingId) {
 }
 module.exports._uncheckedVisitItems = _uncheckedVisitItems;
 
+// Test/package prescriptions on this visit (ip_booking_documents) that the
+// technician has not verified yet — Sample Collected must wait for these.
+// Doctor prescriptions (ip_prescription_requests) are only reviewed, never
+// blocking, so they are not checked here. Returns [] (nothing to block on)
+// if the doc_status column is missing, so an older database keeps working.
+async function _unverifiedVisitPrescriptions(bookingId) {
+  const [rows] = await userSessions.withSchemaFallback(db, 'execute',
+    `SELECT bd.doc_id, b.booking_id, bd.patient_id,
+            COALESCE(pt.patient_name, 'Patient') AS patient_name
+     FROM ip_booking_documents bd
+     JOIN ip_bookings b ON b.booking_id = bd.booking_id
+     JOIN ip_bookings p ON p.booking_id = ?
+     LEFT JOIN ip_patients pt ON pt.patient_id = bd.patient_id
+     WHERE (b.booking_id = p.booking_id
+            OR (p.visit_group_id IS NOT NULL AND b.visit_group_id = p.visit_group_id))
+       AND b.deleted_at IS NULL
+       AND b.status <> 'cancelled'
+       AND bd.file_description = 'prescription'
+       AND COALESCE(bd.doc_status, 'pending_review') <> 'verified'
+     ORDER BY b.booking_id, bd.doc_id`,
+    [bookingId],
+    'SELECT 1 FROM DUAL WHERE 1 = 0',
+    []
+  );
+  return rows;
+}
+module.exports._unverifiedVisitPrescriptions = _unverifiedVisitPrescriptions;
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //  QUEUE BUILDERS
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3207,8 +3235,9 @@ module.exports = function bookingSocket(io, socket) {
 
   // Sample Collected. A current app sends checklist: true and waits for
   // 'sample_collected_ack': every test on the visit must be collected or left
-  // pending with a reason first (see _uncheckedVisitItems), else the step is
-  // refused with the tests still open. Older builds send no checklist and
+  // pending with a reason first (see _uncheckedVisitItems), and every test/
+  // package prescription verified (see _unverifiedVisitPrescriptions), else
+  // the step is refused with what is still open. Older builds send no checklist and
   // don't wait — they are handled as before so they keep working.
   socket.on('sample_collected', async (data = {}) => {
     clog(`[sample_collected] RAW event received | data=${JSON.stringify(data)}`);
@@ -3232,6 +3261,18 @@ module.exports = function bookingSocket(io, socket) {
             code: 'ITEMS_UNCHECKED',
             message: `Mark each test as collected, or give a reason it wasn't: ${names}`,
             items: open.map((r) => ({ bookingItemId: Number(r.booking_item_id), bookingId: Number(r.booking_id), name: r.name })),
+          });
+          return;
+        }
+        const unverified = await _unverifiedVisitPrescriptions(bookingId);
+        if (unverified.length > 0) {
+          const names = [...new Set(unverified.map((r) => r.patient_name))].join(', ');
+          clog(`[sample_collected] REFUSED — ${unverified.length} prescription(s) not verified for: ${names}`);
+          ack({
+            success: false,
+            code: 'PRESCRIPTION_UNVERIFIED',
+            message: `Verify the prescription first: ${names}`,
+            docs: unverified.map((r) => ({ docId: Number(r.doc_id), bookingId: Number(r.booking_id), patientId: Number(r.patient_id), patientName: r.patient_name })),
           });
           return;
         }

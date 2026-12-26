@@ -231,6 +231,17 @@ class _TechnicianBookingDetailScreenState
   bool _collectionProofLoading = true;
   bool _docVerified  = false;
   bool _docsLoading  = true;
+  // Doctor prescriptions (ip_prescription_requests): uploaded from the
+  // customer dashboard without a booking. Shown here for the visit's patients
+  // to review — never blocking, unlike the test/package prescriptions above.
+  List<Map<String, dynamic>> _doctorRx = [];
+  final ScrollController _listCtrl = ScrollController();
+  final GlobalKey _rxCardKey = GlobalKey();
+  // Test/package prescriptions not yet verified (saved ones only).
+  List<_TechPresDoc> get _unverifiedDocs =>
+      _docUploads.where((d) => d.docId != null && !d.isVerified).toList();
+  List<Map<String, dynamic>> get _pendingDoctorRx =>
+      _doctorRx.where((r) => r['status'] == 'pending').toList();
   // Whether the PRIMARY patient's selected test/package requires a prescription.
   // Initialized from widget.booking.docRequired; recalculated once items load.
   late bool _docRequired;
@@ -446,6 +457,7 @@ class _TechnicianBookingDetailScreenState
     _speech.initialize().then((ok) { if (mounted) setState(() => _speechAvailable = ok); });
     _loadItems();
     _loadDocs();
+    _loadDoctorRx();
     _loadCollectionProof();
     _loadLinkedPatients();
     _refreshPaymentInfo();
@@ -1041,6 +1053,7 @@ class _TechnicianBookingDetailScreenState
       final bookingId = int.tryParse(widget.booking.id) ?? 0;
       await Future.wait([
         if (_docsLoading) _loadDocs(),
+        _loadDoctorRx(),
         _refreshPaymentInfo(),
         _loadLinkedPatients(),
         _loadItems(),
@@ -1091,6 +1104,29 @@ class _TechnicianBookingDetailScreenState
     } catch (e) {
       debugPrint('[_loadDocs] ERROR: $e');
       if (mounted) setState(() => _docsLoading = false);
+    }
+  }
+
+  Future<void> _loadDoctorRx() async {
+    final bookingId = int.tryParse(widget.booking.id) ?? 0;
+    if (bookingId == 0) return;
+    final rows = await ApiService.getDoctorPrescriptions(bookingId);
+    if (mounted) setState(() => _doctorRx = rows);
+  }
+
+  // Brings the Prescription card into view. The list builds lazily, so the
+  // card may not exist yet — step down the list until it does.
+  Future<void> _scrollToPrescriptions() async {
+    for (var i = 0; i < 8 && _rxCardKey.currentContext == null; i++) {
+      if (!_listCtrl.hasClients) return;
+      final pos = _listCtrl.position;
+      if (pos.pixels >= pos.maxScrollExtent) break;
+      _listCtrl.jumpTo((pos.pixels + pos.viewportDimension).clamp(0.0, pos.maxScrollExtent));
+      await WidgetsBinding.instance.endOfFrame;
+    }
+    final ctx = _rxCardKey.currentContext;
+    if (ctx != null && ctx.mounted) {
+      await Scrollable.ensureVisible(ctx, duration: const Duration(milliseconds: 350), alignment: 0.05);
     }
   }
 
@@ -1300,6 +1336,7 @@ class _TechnicianBookingDetailScreenState
     for (final c in _otpControllers) c.dispose();
     for (final f in _otpFocusNodes) f.dispose();
     _techPager.dispose();
+    _listCtrl.dispose();
     super.dispose();
   }
 
@@ -1372,10 +1409,7 @@ void _advanceStatus() {
       AppMessages.error(context, 'Upload prescription for: $names');
       return;
     }
-    if (!_docVerified) {
-      AppMessages.warning(context, 'Verify the prescription before collecting the sample.');
-      return;
-    }
+    // Verifying happens in the Sample Collected checklist below.
   }
 
   // Sample Collected: every test on the visit must be marked collected, or
@@ -1453,11 +1487,54 @@ Future<void> _confirmSampleChecklist() async {
     return;
   }
 
-  final result = await showSampleChecklistSheet(context: context, groups: groups);
+  // Prescriptions shown above the tests: each patient's test/package
+  // prescription still to verify (must be ticked), and pending doctor
+  // prescriptions (optional — ticking marks them reviewed).
+  final rxDocs = <String, List<_TechPresDoc>>{};
+  for (final d in _unverifiedDocs) {
+    rxDocs.putIfAbsent('docs:${d.patientId}', () => []).add(d);
+  }
+  final rxDoctor = {for (final r in _pendingDoctorRx) 'req:${r['request_id']}': r};
+  String nameOf(int? pid) =>
+      (_visitPatients.firstWhere((v) => v['id'] == pid, orElse: () => const {})['name'] as String?) ??
+      widget.booking.customerName;
+  final rxItems = <SampleChecklistPrescription>[
+    for (final e in rxDocs.entries)
+      SampleChecklistPrescription(
+        id: e.key,
+        patientName: nameOf(e.value.first.patientId),
+        label: 'Test prescription',
+        imageUrls: e.value.map((d) => d.url).whereType<String>().toList(),
+        required: true,
+      ),
+    for (final e in rxDoctor.entries)
+      SampleChecklistPrescription(
+        id: e.key,
+        patientName: _rxPatientName(e.value),
+        label: 'Doctor prescription · ${_shortDate(e.value['created_at'])}',
+        imageUrls: _rxUrls(e.value),
+        required: false,
+      ),
+  ];
+
+  final result = await showSampleChecklistSheet(context: context, groups: groups, prescriptions: rxItems);
   if (result == null || !mounted) return;
 
   setState(() => _sampleSubmitting = true);
   try {
+    // Prescriptions first: a test prescription that can't be verified stops
+    // here; a doctor prescription that can't be saved is only reported.
+    for (final rx in rxItems.where((r) => r.checked)) {
+      if (rxDocs.containsKey(rx.id)) {
+        final ok = await _markDocsVerified(only: rxDocs[rx.id]);
+        if (!mounted || !ok) return;
+      } else if (rxDoctor.containsKey(rx.id)) {
+        final ok = await _reviewDoctorRx(rxDoctor[rx.id]!);
+        if (!mounted) return;
+        if (!ok) AppMessages.warning(context, 'Couldn\'t mark ${rx.patientName}\'s doctor prescription reviewed.');
+      }
+    }
+
     // Save what changed, test by test.
     final before = {for (final g in groups) for (final i in g.items) i.bookingItemId: i};
     for (final i in result) {
@@ -1495,6 +1572,15 @@ Future<void> _confirmSampleChecklist() async {
           ? 'Sample collected'
           : 'Sample collected — $pending ${pending == 1 ? 'test' : 'tests'} left pending with a reason');
     } else {
+      // The server found a prescription still unverified (e.g. verified on
+      // another phone, or added meanwhile) — reload so the screen shows it.
+      if (ack['code'] == 'PRESCRIPTION_UNVERIFIED' && !_docUploads.any((d) => d.docId == null)) {
+        setState(() {
+          _docUploads.clear();
+          _docsLoading = true;
+        });
+        _loadDocs();
+      }
       AppMessages.error(context, AppMessages.serverMessage(ack['message'],
           fallback: 'We couldn\'t record Sample Collected. Please try again.'));
     }
@@ -3024,9 +3110,11 @@ void _resumeJourney() {
     });
   }
 
-  Future<void> _markDocsVerified() async {
+  // Verifies every saved document, or just [only] (one patient's). Returns
+  // false if any could not be verified.
+  Future<bool> _markDocsVerified({List<_TechPresDoc>? only}) async {
     bool anyFailed = false;
-    for (final doc in _docUploads) {
+    for (final doc in only ?? List.of(_docUploads)) {
       if (doc.docId != null && !doc.isVerified) {
         final ok = await ApiService.verifyPrescription(doc.docId!);
         if (ok && mounted) {
@@ -3036,14 +3124,200 @@ void _resumeJourney() {
         }
       }
     }
-    if (!mounted) return;
+    if (!mounted) return !anyFailed;
     // Derive _docVerified from actual per-doc status rather than forcing it
     // true — a failed verify call must not silently satisfy the "Sample
     // Collected" gate for a document still pending_review server-side.
-    setState(() => _docVerified = _docUploads.every((d) => d.isVerified));
+    setState(() => _docVerified = _docUploads.isNotEmpty && _docUploads.every((d) => d.isVerified));
     if (anyFailed) {
       AppMessages.error(context, 'Some documents could not be verified — please retry.');
     }
+    return !anyFailed;
+  }
+
+  // ── Doctor prescriptions ───────────────────────────────────
+
+  static const _months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+  static String _shortDate(Object? v) {
+    final d = DateTime.tryParse(v?.toString() ?? '')?.toLocal();
+    return d == null ? '' : '${d.day} ${_months[d.month - 1]}';
+  }
+
+  static List<String> _rxUrls(Map<String, dynamic> r) =>
+      (r['file_paths'] as List? ?? const []).map((e) => e.toString()).toList();
+
+  String _rxPatientName(Map<String, dynamic> r) {
+    final pid = (r['patient_id'] as num?)?.toInt();
+    final p = _visitPatients.firstWhere((v) => v['id'] == pid, orElse: () => const {});
+    return (p['name'] as String?) ?? (r['patient_name'] as String? ?? 'Patient').toUpperCase();
+  }
+
+  void _viewDoctorRx(Map<String, dynamic> r, int index) {
+    final docs = [
+      for (final u in _rxUrls(r))
+        _TechPresDoc(url: u, fileName: 'prescription.jpg', uploadedAt: DateTime.now(), docStatus: 'verified'),
+    ];
+    if (docs.isEmpty) return;
+    Navigator.push(context, MaterialPageRoute(
+        builder: (_) => _DocImageViewerPage(images: docs, initialIndex: index.clamp(0, docs.length - 1))));
+  }
+
+  // Marks one doctor prescription reviewed; [notes] (e.g. the advised tests)
+  // is saved for the lab. Returns false on failure.
+  Future<bool> _reviewDoctorRx(Map<String, dynamic> r, {String? notes}) async {
+    final bookingId = int.tryParse(widget.booking.id) ?? 0;
+    final requestId = (r['request_id'] as num?)?.toInt() ?? 0;
+    if (bookingId == 0 || requestId == 0) return false;
+    final ok = await ApiService.reviewDoctorPrescription(
+        bookingId: bookingId, requestId: requestId, notes: notes);
+    if (ok && mounted) setState(() => r['status'] = 'reviewed');
+    return ok;
+  }
+
+  Future<void> _askReviewDoctorRx(Map<String, dynamic> r) async {
+    final ctrl = TextEditingController();
+    final go = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => TechDialog(
+        icon: Icons.fact_check_outlined,
+        title: 'Mark as reviewed?',
+        message: 'You have checked ${_rxPatientName(r)}\'s doctor prescription.',
+        content: TextField(
+          controller: ctrl,
+          maxLength: 500,
+          textCapitalization: TextCapitalization.sentences,
+          decoration: const InputDecoration(
+            isDense: true,
+            labelText: 'Advised tests / note (optional)',
+          ),
+        ),
+        actions: [
+          TechButton.secondary(label: 'Cancel', compact: true, onPressed: () => Navigator.pop(ctx, false)),
+          TechButton(label: 'Reviewed', compact: true, onPressed: () => Navigator.pop(ctx, true)),
+        ],
+      ),
+    );
+    final notes = ctrl.text;
+    ctrl.dispose();
+    if (go != true || !mounted) return;
+    final ok = await _reviewDoctorRx(r, notes: notes);
+    if (!mounted) return;
+    ok
+        ? AppMessages.success(context, 'Doctor prescription marked reviewed')
+        : AppMessages.error(context, 'Couldn\'t save the review — please try again.');
+  }
+
+  Widget _doctorRxTile(Map<String, dynamic> r) {
+    final urls = _rxUrls(r);
+    final reviewed = r['status'] != 'pending';
+    final note = (r['notes'] as String? ?? '').trim();
+    final advised = (r['admin_notes'] as String? ?? '').trim();
+    return Container(
+      margin: const EdgeInsets.only(bottom: TechSpace.sm),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: reviewed ? TechColors.brandSurface : Colors.white,
+        borderRadius: TechRadius.mdAll,
+        border: Border.all(color: reviewed ? TechColors.brand : TechColors.border),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(_rxPatientName(r), style: TechText.cardTitle, overflow: TextOverflow.ellipsis),
+              Text('Uploaded ${_shortDate(r['created_at'])} · ${urls.length} image${urls.length == 1 ? '' : 's'}',
+                  style: TechText.caption),
+            ]),
+          ),
+          if (reviewed)
+            const TechStatusChip(label: 'Reviewed', icon: Icons.check_circle_rounded, tone: TechTone.success)
+          else if (!_isFinalized)
+            TechButton(label: 'Mark reviewed', compact: true, onPressed: () => _askReviewDoctorRx(r))
+          else
+            const TechStatusChip(label: 'Not reviewed', tone: TechTone.warning),
+        ]),
+        if (urls.isNotEmpty) ...[
+          const SizedBox(height: TechSpace.sm),
+          SizedBox(
+            height: 64,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: urls.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (_, i) => GestureDetector(
+                onTap: () => _viewDoctorRx(r, i),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.network(urls[i], width: 64, height: 64, fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                          width: 64, height: 64, color: TechColors.surfaceMuted,
+                          child: const Icon(Icons.broken_image, color: AppColors.textHint))),
+                ),
+              ),
+            ),
+          ),
+        ],
+        if (note.isNotEmpty) ...[
+          const SizedBox(height: 6),
+          Text('Patient note: $note', style: TechText.caption),
+        ],
+        if (advised.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          Text('Advised: $advised', style: TechText.caption.copyWith(color: TechColors.brand)),
+        ],
+      ]),
+    );
+  }
+
+  // Banner near the top while a prescription still needs the technician.
+  Widget _prescriptionAlert() {
+    final docs = _unverifiedDocs;
+    final doctor = _pendingDoctorRx;
+    final parts = <String>[
+      if (docs.isNotEmpty)
+        '${docs.length} test prescription${docs.length == 1 ? '' : 's'} to verify',
+      if (doctor.isNotEmpty)
+        '${doctor.length} doctor prescription${doctor.length == 1 ? '' : 's'} to review',
+    ];
+    final names = {
+      for (final d in docs) _visitPatients.firstWhere((v) => v['id'] == d.patientId, orElse: () => const {})['name'],
+      for (final r in doctor) _rxPatientName(r),
+    }.whereType<String>().join(', ');
+    return Material(
+      color: docs.isNotEmpty ? TechColors.warningSurface : TechColors.infoSurface,
+      shape: RoundedRectangleBorder(
+        borderRadius: TechRadius.mdAll,
+        side: BorderSide(color: docs.isNotEmpty ? TechColors.warning : TechColors.info),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: _scrollToPrescriptions,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 6, 10),
+          child: Row(children: [
+            Icon(Icons.assignment_late_outlined,
+                color: docs.isNotEmpty ? TechColors.warning : TechColors.info),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(
+                  docs.isNotEmpty ? 'Patient uploaded a prescription' : 'Patient uploaded a doctor prescription',
+                  style: TechText.cardTitle,
+                ),
+                const SizedBox(height: 2),
+                Text(parts.join(' · '), style: TechText.caption),
+                if (names.isNotEmpty) Text(names, style: TechText.caption, overflow: TextOverflow.ellipsis),
+                if (docs.isNotEmpty)
+                  Text('Verify before collecting the sample.',
+                      style: TechText.caption.copyWith(fontWeight: FontWeight.w700, color: TechColors.warning)),
+              ]),
+            ),
+            const Text('Review', style: TextStyle(fontWeight: FontWeight.w700, color: TechColors.brand)),
+            const Icon(Icons.chevron_right_rounded, color: TechColors.brand),
+          ]),
+        ),
+      ),
+    );
   }
 
   // ── Payment ───────────────────────────────────────────────
@@ -4153,6 +4427,7 @@ void _resumeJourney() {
         onRefresh: _reloadBookingData,
         color: AppColors.brandGreen,
         child: ListView(
+        controller: _listCtrl,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(TechSpace.lg, TechSpace.lg, TechSpace.lg, 120),
         children: [
@@ -4160,6 +4435,12 @@ void _resumeJourney() {
           // ── Booking & customer header ─────────────────────
           _bookingHeaderCard(currentStep),
           const SizedBox(height: 14),
+
+          // ── Prescriptions waiting for the technician ──────
+          if (!_isFinalized && !_docsLoading && (_unverifiedDocs.isNotEmpty || _pendingDoctorRx.isNotEmpty)) ...[
+            _prescriptionAlert(),
+            const SizedBox(height: 14),
+          ],
 
           // ── Journey Status Stepper ────────────────────────
           _SectionCard(
@@ -4700,12 +4981,13 @@ void _resumeJourney() {
             ),
           ),
 
-          const SizedBox(height: 14),
+          SizedBox(key: _rxCardKey, height: 14),
 
           // ── Prescription / Document ─────────────────────────
           // Shown only when the booking requires a prescription OR when
-          // documents have already been uploaded (to avoid hiding existing uploads).
-          if (_anyDocRequired || _docUploads.isNotEmpty) _SectionCard(
+          // documents have already been uploaded (to avoid hiding existing
+          // uploads), or the patient has a doctor prescription to review.
+          if (_anyDocRequired || _docUploads.isNotEmpty || _doctorRx.isNotEmpty) _SectionCard(
             title: 'Prescription / Document',
             icon: Icons.description_outlined,
             badge: _anyDocRequired ? 'REQUIRED' : null,
@@ -4759,6 +5041,20 @@ void _resumeJourney() {
                             tone: TechTone.success,
                           ),
                         ],
+                        const Spacer(),
+                        // Verify this patient's prescription on its own.
+                        if (patientDocs.any((d) => d.docId != null && !d.isVerified))
+                          TextButton.icon(
+                            onPressed: () => _markDocsVerified(only: patientDocs),
+                            icon: const Icon(Icons.verified_outlined, size: 18),
+                            label: const Text('Verify'),
+                            style: TextButton.styleFrom(
+                              foregroundColor: TechColors.brand,
+                              visualDensity: VisualDensity.compact,
+                            ),
+                          )
+                        else if (patientDocs.isNotEmpty && patientDocs.every((d) => d.isVerified))
+                          const TechStatusChip(label: 'Verified', icon: Icons.verified_rounded, tone: TechTone.success),
                       ]),
                       const SizedBox(height: TechSpace.sm),
                       if (patientDocs.isEmpty)
@@ -4852,14 +5148,30 @@ void _resumeJourney() {
               if (_docUploads.isNotEmpty && !_docVerified) ...[
                 const SizedBox(height: TechSpace.sm),
                 TechButton(
-                  onPressed: _markDocsVerified,
+                  onPressed: () => _markDocsVerified(),
                   icon: Icons.verified_outlined,
-                  label: 'Mark as Verified',
+                  label: _visitPatients.length > 1 ? 'Verify all prescriptions' : 'Mark as Verified',
                 ),
               ],
               if (_docVerified) ...[
                 const SizedBox(height: TechSpace.xs),
                 const TechBanner(tone: TechTone.success, message: 'All documents verified'),
+              ],
+
+              // Doctor prescriptions — uploaded by the patient from the app
+              // dashboard, without a booking. Reviewed here; never blocking.
+              if (_doctorRx.isNotEmpty) ...[
+                const SizedBox(height: TechSpace.lg),
+                const Divider(height: 1),
+                const SizedBox(height: TechSpace.md),
+                const Text('Doctor prescriptions', style: TechText.cardTitle),
+                const SizedBox(height: 2),
+                const Text(
+                  'Uploaded by the patient from the app. Check the advised tests — this does not block sample collection.',
+                  style: TechText.caption,
+                ),
+                const SizedBox(height: TechSpace.sm),
+                for (final r in _doctorRx) _doctorRxTile(r),
               ],
             ]),
           ),
@@ -6396,6 +6708,18 @@ class _DocThumbnailCard extends StatelessWidget {
               child: const Icon(Icons.fullscreen_rounded, size: 14, color: Colors.white),
             ),
           ),
+          // Verified by the technician.
+          if (!doc.isUploading && doc.isVerified)
+            Positioned(
+              top: 6,
+              left: 6,
+              child: Container(
+                width: 20,
+                height: 20,
+                decoration: const BoxDecoration(color: TechColors.brand, shape: BoxShape.circle),
+                child: const Icon(Icons.check_rounded, size: 13, color: Colors.white),
+              ),
+            ),
           // Who added this image.
           if (!doc.isUploading && doc.uploadedBy != null)
             Positioned(

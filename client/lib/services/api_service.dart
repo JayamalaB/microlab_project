@@ -1248,6 +1248,52 @@ class ApiService {
     return false;
   }
 
+  /// Technician: doctor prescriptions (uploaded from the customer dashboard,
+  /// not tied to a booking) of the patients on this booking's visit — the
+  /// still-pending ones, plus any already reviewed against this visit.
+  /// Empty on an older server or any error.
+  static Future<List<Map<String, dynamic>>> getDoctorPrescriptions(int bookingId) async {
+    final token = await getToken();
+    if (token == null) return [];
+    try {
+      final res = await _client.get(
+        Uri.parse('$baseUrl/api/prescription-requests/booking/$bookingId'),
+        headers: {'Authorization': 'Bearer $token'},
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return [];
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (body['success'] == true) {
+        return (body['requests'] as List? ?? const []).cast<Map<String, dynamic>>();
+      }
+    } catch (e) {
+      debugPrint('[getDoctorPrescriptions] ERROR: $e');
+    }
+    return [];
+  }
+
+  /// Technician: marks a doctor prescription reviewed and links it to the
+  /// patient's booking on this visit.
+  static Future<bool> reviewDoctorPrescription({
+    required int bookingId,
+    required int requestId,
+    String? notes,
+  }) async {
+    final token = await getToken();
+    if (token == null) return false;
+    try {
+      final res = await _client.patch(
+        Uri.parse('$baseUrl/api/prescription-requests/booking/$bookingId/$requestId/review'),
+        headers: {'Authorization': 'Bearer $token', 'Content-Type': 'application/json'},
+        body: jsonEncode({if (notes != null && notes.trim().isNotEmpty) 'notes': notes.trim()}),
+      ).timeout(const Duration(seconds: 15));
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      return body['success'] == true;
+    } catch (e) {
+      debugPrint('[reviewDoctorPrescription] ERROR: $e');
+    }
+    return false;
+  }
+
   static Future<bool> deletePrescription(int docId) async {
     final token = await getToken();
     if (token == null) return false;

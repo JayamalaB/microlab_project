@@ -17,6 +17,7 @@ const io = { to: () => ({ emit: () => {} }) };
 
 let openItems;        // rows the checklist query returns
 let noReasonColumn;   // the pending_reason migration not run yet
+let unverifiedDocs;   // rows the prescription query returns
 
 function wireDb() {
   db.execute.mockReset().mockImplementation(async (sql) => {
@@ -24,6 +25,7 @@ function wireDb() {
       if (noReasonColumn) { const e = new Error("Unknown column 'bi.pending_reason'"); e.code = 'ER_BAD_FIELD_ERROR'; e.errno = 1054; throw e; }
       return [openItems];
     }
+    if (/COALESCE\(bd\.doc_status, 'pending_review'\) <> 'verified'/.test(sql)) return [unverifiedDocs];
     if (/SELECT 1 FROM DUAL WHERE 1 = 0/.test(sql)) return [[]];
     if (/^\s*(UPDATE|INSERT|DELETE)/.test(sql)) return [{ affectedRows: 1, changedRows: 1 }];
     return [[]];
@@ -43,7 +45,7 @@ const statusWrites = () => db.execute.mock.calls.filter(([sql]) =>
   /UPDATE ip_technician_collection\s+SET collection_status = 'sample_collected'/.test(sql)).length;
 const ackOf = (t) => t.emitted.filter(([e]) => e === 'sample_collected_ack').map(([, p]) => p).pop();
 
-beforeEach(() => { openItems = []; noReasonColumn = false; wireDb(); });
+beforeEach(() => { openItems = []; noReasonColumn = false; unverifiedDocs = []; wireDb(); });
 
 test('refused while a test is neither collected nor given a reason', async () => {
   openItems = [{ booking_item_id: 902, booking_id: 700, name: 'Renal Function Test (RFT)' }];
@@ -93,4 +95,25 @@ test('a failed status write is reported to a waiting app', async () => {
   await t.handlers.sample_collected({ bookingId: 704, technicianId: 4301, checklist: true });
   await flush();
   expect(ackOf(t)).toEqual(expect.objectContaining({ success: false }));
+});
+
+test('refused while a test/package prescription is not verified', async () => {
+  unverifiedDocs = [{ doc_id: 47, booking_id: 705, patient_id: 344, patient_name: 'Ravi' }];
+  const t = connect();
+  await t.handlers.sample_collected({ bookingId: 705, technicianId: 4301, checklist: true });
+  await flush();
+  expect(statusWrites()).toBe(0);
+  expect(ackOf(t)).toEqual(expect.objectContaining({
+    success: false, code: 'PRESCRIPTION_UNVERIFIED',
+    docs: [{ docId: 47, bookingId: 705, patientId: 344, patientName: 'Ravi' }],
+  }));
+  expect(ackOf(t).message).toContain('Ravi');
+});
+
+test('older app is not checked for prescriptions', async () => {
+  unverifiedDocs = [{ doc_id: 48, booking_id: 706, patient_id: 345, patient_name: 'Meena' }];
+  const t = connect();
+  await t.handlers.sample_collected({ bookingId: 706, technicianId: 4301 });
+  await flush();
+  expect(statusWrites()).toBe(1);
 });
