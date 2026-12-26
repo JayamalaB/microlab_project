@@ -68,6 +68,43 @@ class TechnicianBooking {
     this.rescheduledBy,
   });
 
+  /// The same booking with a new [status] — every other field kept. Rebuilding
+  /// a booking by hand once dropped patientId, which hid the customer's
+  /// prescription on Manage Booking (documents are listed per patient).
+  TechnicianBooking withStatus(String status) => TechnicianBooking(
+        id: id,
+        bookingRef: bookingRef,
+        referenceNo: referenceNo,
+        patientId: patientId,
+        customerName: customerName,
+        customerPhone: customerPhone,
+        address: address,
+        city: city,
+        pincode: pincode,
+        date: date,
+        timeSlot: timeSlot,
+        testNames: testNames,
+        mode: mode,
+        status: status,
+        isVip: isVip,
+        docRequired: docRequired,
+        docVerified: docVerified,
+        serviceChargePaid: serviceChargePaid,
+        testsTotal: testsTotal,
+        amountPaid: amountPaid,
+        paymentStatus: paymentStatus,
+        assignedAt: assignedAt,
+        visitGroupId: visitGroupId,
+        patientLat: patientLat,
+        patientLng: patientLng,
+        hospital: hospital,
+        collectionNotes: collectionNotes,
+        rescheduledToDate: rescheduledToDate,
+        rescheduledToSlot: rescheduledToSlot,
+        rescheduledAt: rescheduledAt,
+        rescheduledBy: rescheduledBy,
+      );
+
   /// "Booking No. 10000122 · Ref No. 182154" — Booking No. = booking_ref
   /// (our number, used by the admin panel), Ref No. = reference_no (the lab
   /// system's bill number, set once synced). Whichever exist; '' when neither.

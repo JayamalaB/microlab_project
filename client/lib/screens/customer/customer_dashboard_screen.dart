@@ -4164,7 +4164,7 @@ class _PrescriptionUploadSheetState extends State<PrescriptionUploadSheet> {
     try {
       final picker = ImagePicker();
       if (source == ImageSource.gallery) {
-        final files = await picker.pickMultiImage(imageQuality: 85);
+        final files = await picker.pickMultiImage(imageQuality: 85, maxWidth: 1600, maxHeight: 1600);
         for (final f in files) {
           if (_uploads.length >= _maxFiles) break;
           final bytes = await f.readAsBytes();
@@ -4177,7 +4177,7 @@ class _PrescriptionUploadSheetState extends State<PrescriptionUploadSheet> {
         }
       } else {
         final f = await picker.pickImage(
-            source: ImageSource.camera, imageQuality: 85);
+            source: ImageSource.camera, imageQuality: 85, maxWidth: 1600, maxHeight: 1600);
         if (f != null && _uploads.length < _maxFiles) {
           final bytes = await f.readAsBytes();
           if (!mounted) return;

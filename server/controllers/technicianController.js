@@ -2996,7 +2996,7 @@ exports.removeVisitMember = async (req, res) => {
       `SELECT
          (SELECT tc.collection_status FROM ip_technician_collection tc WHERE tc.booking_id = ? LIMIT 1) AS collection_status,
          (SELECT COUNT(*) FROM ip_booking_items bi
-           WHERE bi.booking_id = ? AND (bi.item_status = 'completed' OR bi.collected_at IS NOT NULL)) AS collected_items`,
+           WHERE bi.booking_id = ? AND (bi.item_status IN ('collected','completed') OR bi.collected_at IS NOT NULL)) AS collected_items`,
       [bookingId, bookingId]
     );
     if (MEMBER_COLLECTED_STATUSES.includes(collected?.collection_status)

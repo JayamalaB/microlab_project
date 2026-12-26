@@ -18,6 +18,7 @@ import '../customer/customer_dashboard_screen.dart' show TestDetailSheet;
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/utils/dob_age.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
+import 'package:microlab/widgets/tech/tech_branch_picker_sheet.dart';
 import 'technician_active_job_screen.dart';
 // ₹ amount for display — whole rupees as "1229", and paise kept as
 // "1229.50" (never cut off, so a due like ₹0.50 doesn't show as ₹0).
@@ -1024,10 +1025,21 @@ class _TechnicianBookingDetailScreenState
 
   Future<void> _reloadBookingData() async {
     if (_isReloading) return;
-    setState(() => _isReloading = true);
+    setState(() {
+      _isReloading = true;
+      // The customer's prescription upload finishes after the booking is
+      // made, so it can land after this screen opened. Refresh picks it up
+      // (cleared first — _loadDocs adds). Uploads still in progress keep
+      // their placeholder; a refresh during one is skipped for docs.
+      if (!_docUploads.any((d) => d.docId == null)) {
+        _docUploads.clear();
+        _docsLoading = true;
+      }
+    });
     try {
       final bookingId = int.tryParse(widget.booking.id) ?? 0;
       await Future.wait([
+        if (_docsLoading) _loadDocs(),
         _refreshPaymentInfo(),
         _loadLinkedPatients(),
         _loadItems(),
@@ -1142,10 +1154,9 @@ class _TechnicianBookingDetailScreenState
           'category':      i['category']?.toString() ?? 'General',
           // MySQL DECIMAL comes back as a String from mysql2 — parse it safely
           'price':         double.tryParse(i['price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
-          // Per-item collection checklist state — reuses the pre-existing,
-          // admin-owned item_status column, so its lowercase vocabulary
-          // ('completed'/'pending') is used as-is, no true/false translation.
-          'collected':     i['item_status']?.toString() ?? 'pending',
+          // Per-item collection checklist state (item_status: 'collected' /
+          // 'pending'; see _itemState).
+          'collected':     _itemState(i['item_status']),
           'offer':         i['offer']?.toString() ?? 'no',
           'original_price': double.tryParse(i['original_price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
           'offer_pct':     double.tryParse(i['offer_pct']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
@@ -1207,7 +1218,7 @@ class _TechnicianBookingDetailScreenState
           'name':          i['name']?.toString()     ?? '',
           'category':      i['category']?.toString() ?? 'General',
           'price':         double.tryParse(i['price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
-          'collected':     i['item_status']?.toString() ?? 'pending',
+          'collected':     _itemState(i['item_status']),
           'offer':         i['offer']?.toString() ?? 'no',
           'original_price': double.tryParse(i['original_price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
           'offer_pct':     double.tryParse(i['offer_pct']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
@@ -1415,6 +1426,7 @@ void _handleStatusTransition(String next) {
             hospital: widget.booking.hospital,
             bookingRef: widget.booking.bookingRef,
             referenceNo: widget.booking.referenceNo,
+            booking: widget.booking,
             startInEnRoute: true,
           ),
         ),
@@ -1470,10 +1482,13 @@ Future<void> _showHandOverToLabDialog() async {
   }
   if (!mounted) return;
 
+  // The technician's own branch (saved at login) is listed first.
+  final prefs = await SharedPreferences.getInstance();
+  final homeBranchId = (prefs.getInt('branch_id') ?? 0) > 0 ? '${prefs.getInt('branch_id')}' : null;
+  if (!mounted) return;
+
   final receivedByCtrl = TextEditingController();
-  final branchSearchCtrl = TextEditingController();
   BranchModel? selectedBranch;
-  bool showBranchSearch = false;
   // Submission state — the dialog now stays open and shows real progress
   // instead of closing immediately and assuming success (see
   // SocketService.emitHandedToLab: it now awaits a real server
@@ -1485,10 +1500,6 @@ Future<void> _showHandOverToLabDialog() async {
     context: context,
     builder: (_) => StatefulBuilder(
       builder: (dialogCtx, setDialogState) {
-        final query = branchSearchCtrl.text.trim().toLowerCase();
-        final filteredBranches = query.isEmpty
-            ? _labBranches
-            : _labBranches.where((b) => b.name.toLowerCase().contains(query)).toList();
         final canConfirm = selectedBranch != null &&
             receivedByCtrl.text.trim().isNotEmpty &&
             !isSubmitting;
@@ -1499,6 +1510,30 @@ Future<void> _showHandOverToLabDialog() async {
                   style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
                       color: TechColors.textPrimary)),
             );
+
+        // The branch list opens in its own sheet (search on top, only the
+        // list scrolls) — no longer inside this dialog, where it made the
+        // whole dialog scroll, title and buttons included.
+        Future<void> pickBranch() async {
+          if (_labBranches.isEmpty) {
+            try { _labBranches = await ApiService.getBranches(); } catch (_) {}
+            if (!dialogCtx.mounted) return;
+            if (_labBranches.isEmpty) {
+              setDialogState(() => submitError = 'Couldn\'t load the branch list. Check the connection and try again.');
+              return;
+            }
+          }
+          final picked = await showTechBranchPicker(
+            context: dialogCtx,
+            branches: _labBranches,
+            selectedId: selectedBranch?.id,
+            homeBranchId: homeBranchId,
+            title: 'Received Branch/Lab',
+          );
+          if (picked != null && dialogCtx.mounted) {
+            setDialogState(() { selectedBranch = picked; submitError = null; });
+          }
+        }
 
         return TechDialog(
           icon: Icons.biotech_outlined,
@@ -1515,14 +1550,13 @@ Future<void> _showHandOverToLabDialog() async {
                 shape: RoundedRectangleBorder(
                   borderRadius: TechRadius.mdAll,
                   side: BorderSide(
-                    color: selectedBranch != null || showBranchSearch
-                        ? TechColors.brand : TechColors.border,
-                    width: selectedBranch != null || showBranchSearch ? 1.4 : 1,
+                    color: selectedBranch != null ? TechColors.brand : TechColors.border,
+                    width: selectedBranch != null ? 1.4 : 1,
                   ),
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: InkWell(
-                  onTap: () => setDialogState(() => showBranchSearch = !showBranchSearch),
+                  onTap: isSubmitting ? null : pickBranch,
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
                     child: Row(children: [
@@ -1532,6 +1566,8 @@ Future<void> _showHandOverToLabDialog() async {
                       Expanded(
                         child: Text(
                           selectedBranch?.name ?? 'Select branch/lab',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: selectedBranch != null ? FontWeight.w600 : FontWeight.w400,
@@ -1539,52 +1575,11 @@ Future<void> _showHandOverToLabDialog() async {
                           ),
                         ),
                       ),
-                      Icon(showBranchSearch ? Icons.expand_less_rounded : Icons.expand_more_rounded,
-                          size: 22, color: TechColors.textSecondary),
+                      const Icon(Icons.expand_more_rounded, size: 22, color: TechColors.textSecondary),
                     ]),
                   ),
                 ),
               ),
-
-              if (showBranchSearch) ...[
-                const SizedBox(height: TechSpace.sm),
-                TextField(
-                  controller: branchSearchCtrl,
-                  autofocus: true,
-                  onChanged: (_) => setDialogState(() {}),
-                  decoration: const InputDecoration(
-                    hintText: 'Search branch name…',
-                    prefixIcon: Icon(Icons.search_rounded, size: 20, color: TechColors.textHint),
-                  ),
-                ),
-                const SizedBox(height: TechSpace.xs),
-                // Plain mapped Column, not ListView — keeps the dialog's
-                // sizing simple on web/desktop (same pattern as the
-                // "Add Test / Package" search list).
-                if (filteredBranches.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: TechSpace.md),
-                    child: Text('No branches found', textAlign: TextAlign.center,
-                        style: TechText.bodySecondary),
-                  )
-                else
-                  ...filteredBranches.take(6).map((b) => InkWell(
-                        borderRadius: TechRadius.smAll,
-                        onTap: () => setDialogState(() {
-                          selectedBranch     = b;
-                          showBranchSearch   = false;
-                          branchSearchCtrl.clear();
-                        }),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 12),
-                          child: Row(children: [
-                            const Icon(Icons.location_city_outlined, size: 18, color: TechColors.textHint),
-                            const SizedBox(width: 10),
-                            Expanded(child: Text(b.name, style: TechText.body)),
-                          ]),
-                        ),
-                      )),
-              ],
 
               const SizedBox(height: TechSpace.lg),
 
@@ -1672,6 +1667,7 @@ void _resumeJourney() {
         hospital: widget.booking.hospital,
         bookingRef: widget.booking.bookingRef,
         referenceNo: widget.booking.referenceNo,
+        booking: widget.booking,
         startInEnRoute: true,
       ),
     ),
@@ -2466,6 +2462,13 @@ void _resumeJourney() {
   // family member's own booking_id to toggle one of their items instead —
   // each family member's tests live on their own booking_id (see
   // _loadFamilyDocRequirements), so the update must target the right one.
+  // A test's checklist state from ip_booking_items.item_status: 'collected'
+  // once ticked. Rows ticked before the switch hold 'completed' — same tick.
+  static String _itemState(dynamic raw) {
+    final s = raw?.toString().trim().toLowerCase() ?? '';
+    return (s == 'collected' || s == 'completed') ? 'collected' : 'pending';
+  }
+
   Future<void> _toggleItemCollected(String testId, bool newValue, {int? targetBookingId}) async {
     final bookingId = targetBookingId ?? int.tryParse(widget.booking.id) ?? 0;
     final isFamily   = targetBookingId != null;
@@ -2480,7 +2483,7 @@ void _resumeJourney() {
     // Optimistic local update.
     setState(() {
       final idx = list.indexWhere((t) => t['id'] == testId);
-      if (idx != -1) list[idx]['collected'] = newValue ? 'completed' : 'pending';
+      if (idx != -1) list[idx]['collected'] = newValue ? 'collected' : 'pending';
     });
     final ok = await ApiService.setBookingItemCollected(
       bookingId: bookingId,
@@ -2492,7 +2495,7 @@ void _resumeJourney() {
       // Revert on failure.
       setState(() {
         final idx = list.indexWhere((t) => t['id'] == testId);
-        if (idx != -1) list[idx]['collected'] = newValue ? 'pending' : 'completed';
+        if (idx != -1) list[idx]['collected'] = newValue ? 'pending' : 'collected';
       });
       AppMessages.error(context, 'Failed to update checklist — please retry');
     }
@@ -4205,7 +4208,7 @@ void _resumeJourney() {
                     // nothing is collected or paid for them. Members from the
                     // customer's booking stay (the server checks all of it again).
                     final addedByTech  = c['source_channel'] == 'technician_app';
-                    final anyCollected = memberItems?.any((t) => t['collected'] == 'completed') ?? false;
+                    final anyCollected = memberItems?.any((t) => t['collected'] == 'collected') ?? false;
                     final paidSome     = totalAmount - amountDue > 0.009;
                     final canRemove    = !_isFinalized && memberBookingId != null && addedByTech
                         && !anyCollected && !paidSome;
@@ -4290,9 +4293,9 @@ void _resumeJourney() {
                               price: t['price'] ?? '0',
                               isPackage: t['category'] == 'Package',
                               showChecklist: _showCollectionChecklist,
-                              collected: t['collected'] == 'completed',
+                              collected: t['collected'] == 'collected',
                               onToggle: () => _toggleItemCollected(
-                                t['id'] ?? '', t['collected'] != 'completed',
+                                t['id'] ?? '', t['collected'] != 'collected',
                                 targetBookingId: memberBookingId,
                               ),
                               onRemove: _isFinalized
@@ -4370,8 +4373,8 @@ void _resumeJourney() {
                         price: t['price'] ?? '0',
                         isPackage: t['category'] == 'Package',
                         showChecklist: _showCollectionChecklist,
-                        collected: t['collected'] == 'completed',
-                        onToggle: () => _toggleItemCollected(t['id'] ?? '', t['collected'] != 'completed'),
+                        collected: t['collected'] == 'collected',
+                        onToggle: () => _toggleItemCollected(t['id'] ?? '', t['collected'] != 'collected'),
                         // No ✕ once the visit is finalized (OTP Verified or Handed to Lab).
                         onRemove: _isFinalized ? null : () { _removeTest(t['id'] ?? ''); },
                       ),
@@ -4382,7 +4385,7 @@ void _resumeJourney() {
                     child: Row(children: [
                       Text(
                         _showCollectionChecklist
-                            ? '${_selectedTests.where((t) => t['collected'] == 'completed').length} of ${_selectedTests.length} collected'
+                            ? '${_selectedTests.where((t) => t['collected'] == 'collected').length} of ${_selectedTests.length} collected'
                             : '${_selectedTests.length} ${_selectedTests.length == 1 ? 'item' : 'items'}',
                         style: TechText.caption,
                       ),

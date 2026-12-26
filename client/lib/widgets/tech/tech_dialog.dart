@@ -43,7 +43,11 @@ class TechDialog extends StatelessWidget {
             maxWidth: TechSize.dialogMaxWidth,
             maxHeight: (mq.size.height - mq.viewInsets.bottom) * 0.85,
           ),
-          child: SingleChildScrollView(
+          // Title stays at the top and the buttons at the bottom; only the
+          // middle (message + content) scrolls when the dialog runs out of
+          // room — small phones, or the keyboard up. Before, everything
+          // scrolled as one, so the title and Confirm could slide away.
+          child: Padding(
             padding: const EdgeInsets.fromLTRB(TechSpace.xxl, TechSpace.xxl, TechSpace.xxl, TechSpace.xl),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -54,14 +58,25 @@ class TechDialog extends StatelessWidget {
                   const SizedBox(height: TechSpace.lg),
                 ],
                 Text(title, textAlign: align, style: TechText.dialogTitle),
-                if (message != null) ...[
-                  const SizedBox(height: TechSpace.sm),
-                  Text(message!, textAlign: align, style: TechText.bodySecondary),
-                ],
-                if (content != null) ...[
-                  const SizedBox(height: TechSpace.lg),
-                  SizedBox(width: double.infinity, child: content!),
-                ],
+                if (message != null || content != null)
+                  Flexible(
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: cross,
+                        children: [
+                          if (message != null) ...[
+                            const SizedBox(height: TechSpace.sm),
+                            Text(message!, textAlign: align, style: TechText.bodySecondary),
+                          ],
+                          if (content != null) ...[
+                            const SizedBox(height: TechSpace.lg),
+                            SizedBox(width: double.infinity, child: content!),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
                 if (actions.isNotEmpty) ...[
                   const SizedBox(height: TechSpace.xl),
                   _DialogActions(actions: actions),

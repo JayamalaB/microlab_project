@@ -618,18 +618,20 @@ class ApiService {
   }) async {
     final token = await getToken();
     if (token == null) return false;
+    // Saved as item_status 'collected' / 'pending'.
+    Future<http.Response> send(String status) => _client.patch(
+          Uri.parse('$baseUrl/api/bookings/$bookingId/items/$bookingItemId/collected'),
+          headers: {
+            'Authorization': 'Bearer $token',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'status': status}),
+        ).timeout(const Duration(seconds: 15));
     try {
-      final res = await _client.patch(
-        Uri.parse('$baseUrl/api/bookings/$bookingId/items/$bookingItemId/collected'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-        // Server reuses the pre-existing item_status column (also written by
-        // admin/reporting flows), so we must match its exact lowercase
-        // vocabulary: 'completed' / 'pending'.
-        body: jsonEncode({'status': collected ? 'completed' : 'pending'}),
-      ).timeout(const Duration(seconds: 15));
+      var res = await send(collected ? 'collected' : 'pending');
+      // A server not yet updated only knows 'completed' and answers 400 —
+      // tick with that once, so this build works before the server upload.
+      if (collected && res.statusCode == 400) res = await send('completed');
       final body = jsonDecode(res.body) as Map<String, dynamic>;
       return body['success'] == true;
     } catch (e) {

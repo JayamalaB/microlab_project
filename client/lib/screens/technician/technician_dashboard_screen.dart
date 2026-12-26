@@ -974,6 +974,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
           hospital: booking.hospital,
           bookingRef: booking.bookingRef,
           referenceNo: booking.referenceNo,
+          booking: booking,
           startInEnRoute: true, // Skip the redundant internal "Start Journey" button
         ),
       ),
@@ -991,31 +992,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
       final idx = _bookings.indexWhere((b) => b.id == booking.id);
       if (idx != -1 && _bookings[idx].status == 'Confirmed') {
         setState(() {
-          _bookings[idx] = TechnicianBooking(
-            id: booking.id,
-            customerName: booking.customerName,
-            customerPhone: booking.customerPhone,
-            address: booking.address,
-            city: booking.city,
-            pincode: booking.pincode,
-            date: booking.date,
-            timeSlot: booking.timeSlot,
-            testNames: booking.testNames,
-            mode: booking.mode,
-            status: 'Journey Started',
-            isVip: booking.isVip,
-            docRequired: booking.docRequired,
-            docVerified: booking.docVerified,
-            serviceChargePaid: booking.serviceChargePaid,
-            testsTotal: booking.testsTotal,
-            amountPaid: booking.amountPaid,
-            assignedAt: booking.assignedAt,
-            patientLat: booking.patientLat,
-            patientLng: booking.patientLng,
-            hospital: booking.hospital,
-            bookingRef: booking.bookingRef,
-            referenceNo: booking.referenceNo,
-          );
+          _bookings[idx] = booking.withStatus('Journey Started');
           _cachedPending = null; // ✅ Invalidate cache
         });
       }
@@ -1038,6 +1015,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
           hospital: booking.hospital,
           bookingRef: booking.bookingRef,
           referenceNo: booking.referenceNo,
+          booking: booking,
           startInEnRoute: true,
         ),
       ),

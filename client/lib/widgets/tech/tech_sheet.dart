@@ -98,7 +98,9 @@ class TechSheetFrame extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Column(crossAxisAlignment: cross, mainAxisSize: MainAxisSize.min, children: header),
-          child,
+          // A child that scrolls itself gets the room left under the header,
+          // so its list scrolls on its own while the header stays put.
+          if (scrollable) child else Flexible(child: child),
         ],
       ),
     );

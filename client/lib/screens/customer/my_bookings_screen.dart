@@ -485,7 +485,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
   }
 
   Widget _buildFilters() {
-    const statusTabs = ['📋 All', '📅 Upcoming', '✅ Completed', '❌ Cancelled'];
+    const statusTabs = ['All', 'Upcoming', 'Completed', 'Cancelled'];
     const statusTabKeys = ['All', 'Upcoming', 'Completed', 'Cancelled'];
     final patients = _patientGroups.map((g) => g.member).toList();
     return Container(
@@ -541,35 +541,51 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
                 ),
               ),
             ),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 0, CxSpace.gutter, 8),
-            child: Row(
-              children: List.generate(statusTabs.length, (idx) {
-                final key = statusTabKeys[idx];
-                final label = statusTabs[idx];
-                final sel = _bookingsFilter == key;
-                return Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: GestureDetector(
-                    onTap: () => setState(() => _bookingsFilter = key),
-                    child: AnimatedContainer(
-                      duration: const Duration(milliseconds: 180),
-                      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-                      decoration: BoxDecoration(
-                        color: sel ? CxColors.brand : Colors.white,
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(color: sel ? CxColors.brand : CxColors.border),
+          // Status: 4 equal tabs in one track — always fits the width, so
+          // "Cancelled" is never cut off. Always 12 px below the header (the
+          // patient picker, when shown, already sits above it).
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+                CxSpace.gutter, patients.length > 1 ? 4 : 12, CxSpace.gutter, 0),
+            child: Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: CxColors.page,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: CxColors.border),
+              ),
+              child: Row(
+                children: List.generate(statusTabs.length, (idx) {
+                  final key = statusTabKeys[idx];
+                  final sel = _bookingsFilter == key;
+                  return Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () => setState(() => _bookingsFilter = key),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        height: 36,
+                        alignment: Alignment.center,
+                        padding: const EdgeInsets.symmetric(horizontal: 4),
+                        decoration: BoxDecoration(
+                          color: sel ? CxColors.brand : Colors.transparent,
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: FittedBox(
+                          fit: BoxFit.scaleDown,
+                          child: Text(statusTabs[idx],
+                              maxLines: 1,
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
+                                  color: sel ? Colors.white : CxColors.textSecondary)),
+                        ),
                       ),
-                      child: Text(label,
-                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600,
-                              color: sel ? Colors.white : CxColors.textSecondary)),
                     ),
-                  ),
-                );
-              }),
+                  );
+                }),
+              ),
             ),
           ),
+          const SizedBox(height: 10),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 0, CxSpace.gutter, CxSpace.md),
@@ -3019,14 +3035,14 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
     setState(() => _isPicking = true);
     try {
       if (source == ImageSource.gallery) {
-        final images = await _picker.pickMultiImage(imageQuality: 80);
+        final images = await _picker.pickMultiImage(imageQuality: 80, maxWidth: 1600, maxHeight: 1600);
         if (images.isNotEmpty) {
           final toAdd = images.take(5 - _prescriptions.length);
           final bytes = await Future.wait(toAdd.map((f) => f.readAsBytes()));
           setState(() => _prescriptions.addAll(bytes));
         }
       } else {
-        final img = await _picker.pickImage(source: ImageSource.camera, imageQuality: 80);
+        final img = await _picker.pickImage(source: ImageSource.camera, imageQuality: 80, maxWidth: 1600, maxHeight: 1600);
         if (img != null) {
           final bytes = await img.readAsBytes();
           setState(() => _prescriptions.add(bytes));

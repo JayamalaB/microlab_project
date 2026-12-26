@@ -596,7 +596,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     setState(() => _isPicking = true);
     try {
       if (source == ImageSource.gallery) {
-        final images = await _picker.pickMultiImage(imageQuality: 80);
+        final images = await _picker.pickMultiImage(imageQuality: 80, maxWidth: 1600, maxHeight: 1600);
         if (images.isNotEmpty) {
           final toAdd = images.take(_maxPrescrips - _prescriptions.length);
           final docs = await Future.wait(toAdd.map((f) async => _CheckoutDoc(
@@ -606,7 +606,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           setState(() => _prescriptions.addAll(docs));
         }
       } else {
-        final img = await _picker.pickImage(source: ImageSource.camera, imageQuality: 80);
+        final img = await _picker.pickImage(source: ImageSource.camera, imageQuality: 80, maxWidth: 1600, maxHeight: 1600);
         if (img != null) {
           final bytes = await img.readAsBytes();
           setState(() => _prescriptions.add(_CheckoutDoc(
@@ -626,6 +626,51 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     setState(() => _prescriptions.removeAt(index));
   }
 
+  // Uploads [docs] for one booking and saves them. Returns how many photos
+  // did NOT reach the booking (0 = all saved) — never throws: the booking is
+  // already made, so a failure must not undo it, only be reported.
+  Future<int> _uploadPrescriptions({
+    required List<_CheckoutDoc> docs,
+    required int bookingId,
+    required int patientId,
+    int? bookingItemId,
+  }) async {
+    try {
+      final urls = <String>[];
+      for (final doc in docs) {
+        final url = await ApiService.uploadFile(doc.bytes, doc.fileName);
+        if (url != null) urls.add(url);
+      }
+      if (urls.isEmpty) return docs.length;
+      final saved = await ApiService.savePrescription(
+        bookingId:     bookingId,
+        patientId:     patientId,
+        bookingItemId: bookingItemId,
+        imageUrls:     urls,
+      );
+      debugPrint('📎 [CHECKOUT] booking $bookingId — ${urls.length}/${docs.length} prescription photo(s) uploaded, saved=$saved');
+      return saved ? docs.length - urls.length : docs.length;
+    } catch (e) {
+      debugPrint('⚠️ [CHECKOUT] Prescription upload failed for booking $bookingId: $e');
+      return docs.length;
+    }
+  }
+
+  // The booking is confirmed but some prescription photos didn't save — say
+  // so, instead of letting the customer think the lab has them.
+  void _warnPresFailed(int failed) {
+    if (failed <= 0) return;
+    AppMessages.warning(
+      context,
+      failed == 1
+          ? 'Booking confirmed, but 1 prescription photo couldn\'t be uploaded. '
+            'Please upload it again from My Bookings.'
+          : 'Booking confirmed, but $failed prescription photos couldn\'t be uploaded. '
+            'Please upload them again from My Bookings.',
+      duration: const Duration(seconds: 6),
+    );
+  }
+
   // ── Family member prescription pickers ───────────────────
   Future<void> _showFamilyPresSourcePicker(_FamilyMember m) async {
     final source = await showCxImageSourcePicker(context, title: 'Upload prescription');
@@ -638,7 +683,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     setState(() => _isPicking = true);
     try {
       if (source == ImageSource.gallery) {
-        final images = await _picker.pickMultiImage(imageQuality: 80);
+        final images = await _picker.pickMultiImage(imageQuality: 80, maxWidth: 1600, maxHeight: 1600);
         if (images.isNotEmpty) {
           final toAdd = images.take(_maxPrescrips - m.prescriptions.length);
           final docs = await Future.wait(toAdd.map((f) async => _CheckoutDoc(
@@ -646,7 +691,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
           setState(() => m.prescriptions.addAll(docs));
         }
       } else {
-        final img = await _picker.pickImage(source: ImageSource.camera, imageQuality: 80);
+        final img = await _picker.pickImage(source: ImageSource.camera, imageQuality: 80, maxWidth: 1600, maxHeight: 1600);
         if (img != null) {
           final bytes = await img.readAsBytes();
           setState(() => m.prescriptions.add(_CheckoutDoc(
@@ -812,27 +857,21 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
 
     // Upload prescriptions for ALL members.
     // bookings[0] = primary patient, bookings[1..n] = family members in order.
+    // A failed photo is counted, not hidden: the booking stands either way,
+    // but the customer is told to upload it again (see _warnPresFailed).
+    var presFailed = 0;
 
     // Primary patient — prescriptions collected in the checkout screen (_prescriptions)
     if (_prescriptions.isNotEmpty && bookings.isNotEmpty) {
       final primaryBookingId  = bookings[0]['bookingId']      as int?;
       final primaryDocItemId  = bookings[0]['docRequiredItemId'] as int?;
       if (primaryBookingId != null) {
-        try {
-          final urls = <String>[];
-          for (final doc in _prescriptions) {
-            final url = await ApiService.uploadFile(doc.bytes, doc.fileName);
-            if (url != null) urls.add(url);
-          }
-          if (urls.isNotEmpty) {
-            await ApiService.savePrescription(
-              bookingId:     primaryBookingId,
-              patientId:     widget.patientId,
-              bookingItemId: primaryDocItemId,
-              imageUrls:     urls,
-            );
-          }
-        } catch (_) {} // non-fatal
+        presFailed += await _uploadPrescriptions(
+          docs:          _prescriptions,
+          bookingId:     primaryBookingId,
+          patientId:     widget.patientId,
+          bookingItemId: primaryDocItemId,
+        );
       }
     }
 
@@ -845,22 +884,14 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       final memberBookingId  = bookings[memberBookingIndex]['bookingId']         as int?;
       final memberDocItemId  = bookings[memberBookingIndex]['docRequiredItemId'] as int?;
       if (memberBookingId == null) continue;
-      try {
-        final urls = <String>[];
-        for (final doc in m.prescriptions) {
-          final url = await ApiService.uploadFile(doc.bytes, doc.fileName);
-          if (url != null) urls.add(url);
-        }
-        if (urls.isNotEmpty) {
-          await ApiService.savePrescription(
-            bookingId:     memberBookingId,
-            patientId:     m.patient.patientId,
-            bookingItemId: memberDocItemId,
-            imageUrls:     urls,
-          );
-        }
-      } catch (_) {} // non-fatal
+      presFailed += await _uploadPrescriptions(
+        docs:          m.prescriptions,
+        bookingId:     memberBookingId,
+        patientId:     m.patient.patientId,
+        bookingItemId: memberDocItemId,
+      );
     }
+    if (mounted) _warnPresFailed(presFailed);
 
     final primaryBookingId = bookings.isNotEmpty ? bookings[0]['bookingId'] as int? : null;
     final isScheduled = result['isScheduled'] == true;
@@ -1127,26 +1158,16 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
       return;
     }
 
-    // Upload prescriptions and insert into ip_booking_documents
+    // Upload prescriptions and insert into ip_booking_documents. The booking
+    // stands either way; a failed photo is reported (see _warnPresFailed).
     if (_prescriptions.isNotEmpty) {
-      try {
-        final urls = <String>[];
-        for (final doc in _prescriptions) {
-          final url = await ApiService.uploadFile(doc.bytes, doc.fileName);
-          if (url != null) urls.add(url);
-        }
-        if (urls.isNotEmpty) {
-          await ApiService.savePrescription(
-            bookingId:     bookingId,
-            patientId:     widget.patientId,
-            bookingItemId: docBookingItemId,
-            imageUrls:     urls,
-          );
-          debugPrint('📎 [CHECKOUT] ${urls.length} prescription(s) saved for booking $bookingId');
-        }
-      } catch (e) {
-        debugPrint('⚠️ [CHECKOUT] Prescription upload failed (non-fatal): $e');
-      }
+      final failed = await _uploadPrescriptions(
+        docs:          _prescriptions,
+        bookingId:     bookingId,
+        patientId:     widget.patientId,
+        bookingItemId: docBookingItemId,
+      );
+      if (mounted) _warnPresFailed(failed);
     }
 
     final booking = BookingModel(
@@ -4020,13 +4041,13 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     setState(() => _isPicking = true);
     try {
       if (source == ImageSource.camera) {
-        final img = await _picker.pickImage(source: ImageSource.camera, imageQuality: 85);
+        final img = await _picker.pickImage(source: ImageSource.camera, imageQuality: 85, maxWidth: 1600, maxHeight: 1600);
         if (img != null) {
           final bytes = await img.readAsBytes();
           setState(() => _prescriptionBytes.add(bytes));
         }
       } else {
-        final images = await _picker.pickMultiImage(imageQuality: 80);
+        final images = await _picker.pickMultiImage(imageQuality: 80, maxWidth: 1600, maxHeight: 1600);
         if (images.isNotEmpty) {
           final toAdd = images.take(5 - _prescriptionBytes.length);
           final bytes = await Future.wait(toAdd.map((f) => f.readAsBytes()));

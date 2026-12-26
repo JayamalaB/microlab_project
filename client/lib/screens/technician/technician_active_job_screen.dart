@@ -32,6 +32,10 @@ class TechnicianActiveJobScreen extends StatefulWidget {
   // Passed on to Manage Booking for its "Booking No. · Ref No." line.
   final String? bookingRef;
   final String? referenceNo;
+  // The full booking this job came from. Start Collection opens Manage Booking
+  // with it, so patientId, visit group, notes and payment state carry over
+  // (without patientId the customer's prescription didn't show there).
+  final TechnicianBooking? booking;
 
   const TechnicianActiveJobScreen({
     super.key,
@@ -45,6 +49,7 @@ class TechnicianActiveJobScreen extends StatefulWidget {
     this.startInEnRoute = false,
     this.bookingRef,
     this.referenceNo,
+    this.booking,
   });
 
   @override
@@ -657,7 +662,7 @@ class _TechnicianActiveJobScreenState extends State<TechnicianActiveJobScreen>
       context,
       MaterialPageRoute(
         builder: (_) => TechnicianBookingDetailScreen(
-          booking: TechnicianBooking(
+          booking: widget.booking?.withStatus('Collection Started') ?? TechnicianBooking(
             id: widget.bookingId.toString(),
             customerName: widget.patientName,
             customerPhone: widget.patientMobile,

@@ -1665,22 +1665,24 @@ exports.getItems = async (req, res) => {
 // write ip_bookings.status, ip_technician_collection.collection_status, or
 // anything else in the existing booking/collection status flow.
 //
-// Reuses the pre-existing item_status column (already has ~1,256 rows from
-// admin/reporting use, values 'pending'/'completed') rather than a separate
-// checklist-specific column — so this MUST write the exact same lowercase
-// vocabulary already in use ('pending'/'completed'), not a
-// technician-specific wording, or admin queries filtering on these exact
-// strings would silently stop matching items the technician has touched.
+// Saved in the pre-existing item_status column (varchar, default 'pending'):
+// a ticked test is 'collected' (with collected_at = now), an unticked one
+// 'pending'. Rows ticked before this change hold 'completed' — readers treat
+// 'completed' and 'collected' alike. Admin/report queries that filter on
+// item_status = 'completed' must also match 'collected'.
 exports.setItemCollected = async (req, res) => {
   const { bookingId, bookingItemId } = req.params;
-  const { status } = req.body;
-  if (status !== 'completed' && status !== 'pending') {
-    return res.status(400).json({ success: false, message: "status must be 'completed' or 'pending'" });
+  // A ticked test is saved as 'collected'. Older app builds send 'completed'
+  // for the same tick — stored as 'collected' too, so new rows use one word.
+  const asked = req.body?.status;
+  if (asked !== 'collected' && asked !== 'completed' && asked !== 'pending') {
+    return res.status(400).json({ success: false, message: "status must be 'collected' or 'pending'" });
   }
+  const status = asked === 'pending' ? 'pending' : 'collected';
   try {
     const [result] = await db.execute(
       `UPDATE ip_booking_items
-       SET item_status = ?, collected_at = ${status === 'completed' ? 'NOW()' : 'NULL'}
+       SET item_status = ?, collected_at = ${status === 'collected' ? 'NOW()' : 'NULL'}
        WHERE booking_item_id = ? AND booking_id = ?`,
       [status, bookingItemId, bookingId]
     );
