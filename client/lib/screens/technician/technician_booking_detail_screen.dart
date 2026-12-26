@@ -231,9 +231,10 @@ class _TechnicianBookingDetailScreenState
   bool _collectionProofLoading = true;
   bool _docVerified  = false;
   bool _docsLoading  = true;
-  // Doctor prescriptions (ip_prescription_requests): uploaded from the
-  // customer dashboard without a booking. Shown here for the visit's patients
-  // to review — never blocking, unlike the test/package prescriptions above.
+  // Test prescriptions (ip_prescription_requests): uploaded from the home
+  // screen's "Upload Prescription" to get tests prescribed. Shown here for the
+  // visit's patients to review — never blocking, unlike the doctor
+  // prescriptions attached at checkout (ip_booking_documents).
   List<Map<String, dynamic>> _doctorRx = [];
   final ScrollController _listCtrl = ScrollController();
   final GlobalKey _rxCardKey = GlobalKey();
@@ -1503,7 +1504,7 @@ Future<void> _confirmSampleChecklist() async {
       SampleChecklistPrescription(
         id: e.key,
         patientName: nameOf(e.value.first.patientId),
-        label: 'Test prescription',
+        label: 'Doctor prescription',
         imageUrls: e.value.map((d) => d.url).whereType<String>().toList(),
         required: true,
       ),
@@ -1511,7 +1512,7 @@ Future<void> _confirmSampleChecklist() async {
       SampleChecklistPrescription(
         id: e.key,
         patientName: _rxPatientName(e.value),
-        label: 'Doctor prescription · ${_shortDate(e.value['created_at'])}',
+        label: 'Test prescription · ${_shortDate(e.value['created_at'])}',
         imageUrls: _rxUrls(e.value),
         required: false,
       ),
@@ -1522,8 +1523,8 @@ Future<void> _confirmSampleChecklist() async {
 
   setState(() => _sampleSubmitting = true);
   try {
-    // Prescriptions first: a test prescription that can't be verified stops
-    // here; a doctor prescription that can't be saved is only reported.
+    // Prescriptions first: a doctor prescription that can't be verified stops
+    // here; a test prescription that can't be saved is only reported.
     for (final rx in rxItems.where((r) => r.checked)) {
       if (rxDocs.containsKey(rx.id)) {
         final ok = await _markDocsVerified(only: rxDocs[rx.id]);
@@ -1531,7 +1532,7 @@ Future<void> _confirmSampleChecklist() async {
       } else if (rxDoctor.containsKey(rx.id)) {
         final ok = await _reviewDoctorRx(rxDoctor[rx.id]!);
         if (!mounted) return;
-        if (!ok) AppMessages.warning(context, 'Couldn\'t mark ${rx.patientName}\'s doctor prescription reviewed.');
+        if (!ok) AppMessages.warning(context, 'Couldn\'t mark ${rx.patientName}\'s test prescription reviewed.');
       }
     }
 
@@ -3135,7 +3136,7 @@ void _resumeJourney() {
     return !anyFailed;
   }
 
-  // ── Doctor prescriptions ───────────────────────────────────
+  // ── Test prescriptions (ip_prescription_requests) ─────────
 
   static const _months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   static String _shortDate(Object? v) {
@@ -3162,7 +3163,7 @@ void _resumeJourney() {
         builder: (_) => _DocImageViewerPage(images: docs, initialIndex: index.clamp(0, docs.length - 1))));
   }
 
-  // Marks one doctor prescription reviewed; [notes] (e.g. the advised tests)
+  // Marks one test prescription reviewed; [notes] (e.g. the advised tests)
   // is saved for the lab. Returns false on failure.
   Future<bool> _reviewDoctorRx(Map<String, dynamic> r, {String? notes}) async {
     final bookingId = int.tryParse(widget.booking.id) ?? 0;
@@ -3181,7 +3182,7 @@ void _resumeJourney() {
       builder: (ctx) => TechDialog(
         icon: Icons.fact_check_outlined,
         title: 'Mark as reviewed?',
-        message: 'You have checked ${_rxPatientName(r)}\'s doctor prescription.',
+        message: 'You have checked ${_rxPatientName(r)}\'s test prescription.',
         content: TextField(
           controller: ctrl,
           maxLength: 500,
@@ -3203,7 +3204,7 @@ void _resumeJourney() {
     final ok = await _reviewDoctorRx(r, notes: notes);
     if (!mounted) return;
     ok
-        ? AppMessages.success(context, 'Doctor prescription marked reviewed')
+        ? AppMessages.success(context, 'Test prescription marked reviewed')
         : AppMessages.error(context, 'Couldn\'t save the review — please try again.');
   }
 
@@ -3232,7 +3233,7 @@ void _resumeJourney() {
           if (reviewed)
             const TechStatusChip(label: 'Reviewed', icon: Icons.check_circle_rounded, tone: TechTone.success)
           else if (!_isFinalized)
-            TechButton(label: 'Mark reviewed', compact: true, onPressed: () => _askReviewDoctorRx(r))
+            TechButton(label: 'Mark reviewed', compact: true, expand: false, onPressed: () => _askReviewDoctorRx(r))
           else
             const TechStatusChip(label: 'Not reviewed', tone: TechTone.warning),
         ]),
@@ -3275,9 +3276,9 @@ void _resumeJourney() {
     final doctor = _pendingDoctorRx;
     final parts = <String>[
       if (docs.isNotEmpty)
-        '${docs.length} test prescription${docs.length == 1 ? '' : 's'} to verify',
+        '${docs.length} doctor prescription${docs.length == 1 ? '' : 's'} to verify',
       if (doctor.isNotEmpty)
-        '${doctor.length} doctor prescription${doctor.length == 1 ? '' : 's'} to review',
+        '${doctor.length} test prescription${doctor.length == 1 ? '' : 's'} to review',
     ];
     final names = {
       for (final d in docs) _visitPatients.firstWhere((v) => v['id'] == d.patientId, orElse: () => const {})['name'],
@@ -3301,7 +3302,7 @@ void _resumeJourney() {
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text(
-                  docs.isNotEmpty ? 'Patient uploaded a prescription' : 'Patient uploaded a doctor prescription',
+                  docs.isNotEmpty ? 'Patient uploaded a doctor prescription' : 'Patient uploaded a test prescription',
                   style: TechText.cardTitle,
                 ),
                 const SizedBox(height: 2),
@@ -5158,16 +5159,16 @@ void _resumeJourney() {
                 const TechBanner(tone: TechTone.success, message: 'All documents verified'),
               ],
 
-              // Doctor prescriptions — uploaded by the patient from the app
-              // dashboard, without a booking. Reviewed here; never blocking.
+              // Test prescriptions (ip_prescription_requests) — uploaded by the patient
+              // from the home screen to get tests prescribed. Reviewed here; never blocking.
               if (_doctorRx.isNotEmpty) ...[
                 const SizedBox(height: TechSpace.lg),
                 const Divider(height: 1),
                 const SizedBox(height: TechSpace.md),
-                const Text('Doctor prescriptions', style: TechText.cardTitle),
+                const Text('Test prescriptions', style: TechText.cardTitle),
                 const SizedBox(height: 2),
                 const Text(
-                  'Uploaded by the patient from the app. Check the advised tests — this does not block sample collection.',
+                  'Uploaded by the patient from "Upload Prescription" to get tests prescribed. Check the advised tests — this does not block sample collection.',
                   style: TechText.caption,
                 ),
                 const SizedBox(height: TechSpace.sm),

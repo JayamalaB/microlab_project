@@ -40,10 +40,10 @@ class SampleChecklistGroup {
 class SampleChecklistPrescription {
   final String id;          // the caller's key, e.g. 'doc:47' or 'req:12'
   final String patientName;
-  final String label;       // e.g. 'Test prescription', 'Doctor prescription · 24 Dec'
+  final String label;       // e.g. 'Doctor prescription', 'Test prescription · 24 Dec'
   final List<String> imageUrls;
   final bool required;
-  bool checked;             // verified (required) / reviewed (doctor)
+  bool checked;             // verified (required) / reviewed (optional)
 
   SampleChecklistPrescription({
     required this.id,

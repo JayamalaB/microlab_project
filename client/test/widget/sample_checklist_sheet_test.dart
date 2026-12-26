@@ -99,14 +99,14 @@ void main() {
     expect(original.collected, isFalse);
   });
 
-  testWidgets('a test prescription must be verified; a doctor prescription is optional', (t) async {
+  testWidgets('a doctor prescription must be verified; a test prescription is optional', (t) async {
     t.view.physicalSize = const Size(400, 800);
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     final rx = [
-      SampleChecklistPrescription(id: 'docs:344', patientName: 'RAVI', label: 'Test prescription',
+      SampleChecklistPrescription(id: 'docs:344', patientName: 'RAVI', label: 'Doctor prescription',
           imageUrls: const [], required: true),
-      SampleChecklistPrescription(id: 'req:12', patientName: 'MEENA', label: 'Doctor prescription · 24 Dec',
+      SampleChecklistPrescription(id: 'req:12', patientName: 'MEENA', label: 'Test prescription · 24 Dec',
           imageUrls: const [], required: false),
     ];
     List<SampleChecklistItem>? result;
@@ -137,7 +137,7 @@ void main() {
   });
 
   testWidgets('closing the sheet leaves the prescriptions unchanged', (t) async {
-    final rx = [SampleChecklistPrescription(id: 'docs:1', patientName: 'X', label: 'Test prescription',
+    final rx = [SampleChecklistPrescription(id: 'docs:1', patientName: 'X', label: 'Doctor prescription',
         imageUrls: const [], required: true)];
     await t.pumpWidget(MaterialApp(home: Builder(builder: (ctx) => Center(child: ElevatedButton(
       onPressed: () => showSampleChecklistSheet(context: ctx,
