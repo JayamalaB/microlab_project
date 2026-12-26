@@ -19,6 +19,7 @@ import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/utils/dob_age.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
 import 'package:microlab/widgets/tech/tech_branch_picker_sheet.dart';
+import 'package:microlab/widgets/tech/tech_sample_checklist_sheet.dart';
 import 'technician_active_job_screen.dart';
 // ₹ amount for display — whole rupees as "1229", and paise kept as
 // "1229.50" (never cut off, so a due like ₹0.50 doesn't show as ₹0).
@@ -1157,6 +1158,7 @@ class _TechnicianBookingDetailScreenState
           // Per-item collection checklist state (item_status: 'collected' /
           // 'pending'; see _itemState).
           'collected':     _itemState(i['item_status']),
+          'pendingReason': i['pending_reason']?.toString() ?? '',
           'offer':         i['offer']?.toString() ?? 'no',
           'original_price': double.tryParse(i['original_price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
           'offer_pct':     double.tryParse(i['offer_pct']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
@@ -1219,6 +1221,7 @@ class _TechnicianBookingDetailScreenState
           'category':      i['category']?.toString() ?? 'General',
           'price':         double.tryParse(i['price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
           'collected':     _itemState(i['item_status']),
+          'pendingReason': i['pending_reason']?.toString() ?? '',
           'offer':         i['offer']?.toString() ?? 'no',
           'original_price': double.tryParse(i['original_price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
           'offer_pct':     double.tryParse(i['offer_pct']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
@@ -1375,6 +1378,13 @@ void _advanceStatus() {
     }
   }
 
+  // Sample Collected: every test on the visit must be marked collected, or
+  // left pending with a reason, before the step is allowed.
+  if (next == 'Sample Collected') {
+    _confirmSampleChecklist();
+    return;
+  }
+
   final step = _journeySteps.firstWhere((s) => s.status == next);
   showDialog(
     context: context,
@@ -1397,6 +1407,100 @@ void _advanceStatus() {
       ],
     ),
   );
+}
+
+// ── Sample Collected checklist ─────────────────────────────
+// Lists every saved test on the visit (this patient + family members). The
+// technician marks each Collected or Pending; a pending test needs a reason.
+// On Confirm the changes are saved per test (item_status / pending_reason),
+// then Sample Collected is sent and the server checks the tests again.
+bool _sampleSubmitting = false;
+
+Future<void> _confirmSampleChecklist() async {
+  if (_sampleSubmitting) return;
+  final bookingId = int.tryParse(widget.booking.id) ?? 0;
+
+  SampleChecklistItem? toItem(int bid, Map<String, String> t) {
+    final itemId = int.tryParse(t['bookingItemId'] ?? '');
+    if (itemId == null || itemId <= 0) return null; // not saved on the booking yet
+    return SampleChecklistItem(
+      bookingId: bid,
+      bookingItemId: itemId,
+      name: (t['name'] ?? '').isEmpty ? 'Test' : t['name']!,
+      collected: t['collected'] == 'collected',
+      reason: t['pendingReason'] ?? '',
+    );
+  }
+
+  final groups = <SampleChecklistGroup>[
+    SampleChecklistGroup(
+      patientName: widget.booking.customerName,
+      items: _selectedTests.map((t) => toItem(bookingId, t)).whereType<SampleChecklistItem>().toList(),
+    ),
+    for (final p in _linkedPatients)
+      if ((p['booking_id'] as num?) != null)
+        SampleChecklistGroup(
+          patientName: (p['patient_name'] as String? ?? 'Family Member').toUpperCase(),
+          items: (_familyItems[(p['booking_id'] as num).toInt()] ?? const <Map<String, String>>[])
+              .map((t) => toItem((p['booking_id'] as num).toInt(), t))
+              .whereType<SampleChecklistItem>()
+              .toList(),
+        ),
+  ].where((g) => g.items.isNotEmpty).toList();
+
+  if (groups.isEmpty) {
+    AppMessages.warning(context, 'Add the tests for this visit before marking Sample Collected.');
+    return;
+  }
+
+  final result = await showSampleChecklistSheet(context: context, groups: groups);
+  if (result == null || !mounted) return;
+
+  setState(() => _sampleSubmitting = true);
+  try {
+    // Save what changed, test by test.
+    final before = {for (final g in groups) for (final i in g.items) i.bookingItemId: i};
+    for (final i in result) {
+      final was = before[i.bookingItemId];
+      final reason = i.collected ? '' : i.reason.trim();
+      if (was != null && was.collected == i.collected && was.reason.trim() == reason) continue;
+      final ok = await ApiService.setBookingItemCollected(
+        bookingId: i.bookingId,
+        bookingItemId: i.bookingItemId,
+        collected: i.collected,
+        reason: i.collected ? null : reason,
+      );
+      if (!mounted) return;
+      if (!ok) {
+        AppMessages.error(context, 'Couldn\'t save "${i.name}" — please try again.');
+        return;
+      }
+      // Keep the on-screen checklist in step.
+      final list = i.bookingId == bookingId ? _selectedTests : _familyItems[i.bookingId];
+      final row = list?.firstWhere((t) => t['bookingItemId'] == '${i.bookingItemId}', orElse: () => {});
+      if (row != null && row.isNotEmpty) {
+        setState(() {
+          row['collected'] = i.collected ? 'collected' : 'pending';
+          row['pendingReason'] = reason;
+        });
+      }
+    }
+
+    final ack = await SocketService.instance.emitSampleCollectedChecked(bookingId: bookingId);
+    if (!mounted) return;
+    if (ack['success'] == true) {
+      setState(() => _currentStatus = 'Sample Collected');
+      final pending = result.where((i) => !i.collected).length;
+      AppMessages.success(context, pending == 0
+          ? 'Sample collected'
+          : 'Sample collected — $pending ${pending == 1 ? 'test' : 'tests'} left pending with a reason');
+    } else {
+      AppMessages.error(context, AppMessages.serverMessage(ack['message'],
+          fallback: 'We couldn\'t record Sample Collected. Please try again.'));
+    }
+  } finally {
+    if (mounted) setState(() => _sampleSubmitting = false);
+  }
 }
 
   // Applies the correct socket event and navigation for each status transition,
@@ -1458,8 +1562,8 @@ void _handleStatusTransition(String next) {
       break;
 
     case 'Sample Collected':
-      setState(() => _currentStatus = 'Sample Collected');
-      if (bookingId > 0) SocketService.instance.emitSampleCollected(bookingId: bookingId);
+      // Always through the test checklist (see _confirmSampleChecklist).
+      _confirmSampleChecklist();
       break;
 
     default:
@@ -2483,7 +2587,10 @@ void _resumeJourney() {
     // Optimistic local update.
     setState(() {
       final idx = list.indexWhere((t) => t['id'] == testId);
-      if (idx != -1) list[idx]['collected'] = newValue ? 'collected' : 'pending';
+      if (idx != -1) {
+        list[idx]['collected'] = newValue ? 'collected' : 'pending';
+        if (newValue) list[idx]['pendingReason'] = ''; // the server clears it too
+      }
     });
     final ok = await ApiService.setBookingItemCollected(
       bookingId: bookingId,

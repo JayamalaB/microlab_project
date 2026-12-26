@@ -615,6 +615,8 @@ class ApiService {
     required int bookingId,
     required int bookingItemId,
     required bool collected,
+    // With collected: false — why the test wasn't collected (pending_reason).
+    String? reason,
   }) async {
     final token = await getToken();
     if (token == null) return false;
@@ -625,7 +627,7 @@ class ApiService {
             'Authorization': 'Bearer $token',
             'Content-Type': 'application/json',
           },
-          body: jsonEncode({'status': status}),
+          body: jsonEncode({'status': status, if (!collected && reason != null) 'reason': reason}),
         ).timeout(const Duration(seconds: 15));
     try {
       var res = await send(collected ? 'collected' : 'pending');

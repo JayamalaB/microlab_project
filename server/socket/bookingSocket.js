@@ -481,6 +481,32 @@ function _setVisitBookingStatus(bookingId, status) {
 }
 module.exports._setVisitBookingStatus = _setVisitBookingStatus;
 
+// Tests on this visit (the booking and its family members) that are neither
+// collected nor left pending with a reason — Sample Collected must wait for
+// these. Returns [] (nothing to block on) before the pending_reason migration
+// is run, so the old flow keeps working until then.
+async function _uncheckedVisitItems(bookingId) {
+  const [rows] = await userSessions.withSchemaFallback(db, 'execute',
+    `SELECT bi.booking_item_id, b.booking_id,
+            COALESCE(bi.product_name_snapshot, 'Test') AS name
+     FROM ip_booking_items bi
+     JOIN ip_bookings b ON b.booking_id = bi.booking_id
+     JOIN ip_bookings p ON p.booking_id = ?
+     WHERE (b.booking_id = p.booking_id
+            OR (p.visit_group_id IS NOT NULL AND b.visit_group_id = p.visit_group_id))
+       AND b.deleted_at IS NULL
+       AND b.status <> 'cancelled'
+       AND COALESCE(bi.item_status, 'pending') NOT IN ('collected', 'completed')
+       AND (bi.pending_reason IS NULL OR TRIM(bi.pending_reason) = '')
+     ORDER BY b.booking_id, bi.booking_item_id`,
+    [bookingId],
+    'SELECT 1 FROM DUAL WHERE 1 = 0',
+    []
+  );
+  return rows;
+}
+module.exports._uncheckedVisitItems = _uncheckedVisitItems;
+
 // ═══════════════════════════════════════════════════════════════════════════════
 //  QUEUE BUILDERS
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -3179,31 +3205,64 @@ module.exports = function bookingSocket(io, socket) {
     _notifyPatient(io, bookingId, 'collection_started', { bookingId });
   });
 
-  socket.on('sample_collected', (data = {}) => {
+  // Sample Collected. A current app sends checklist: true and waits for
+  // 'sample_collected_ack': every test on the visit must be collected or left
+  // pending with a reason first (see _uncheckedVisitItems), else the step is
+  // refused with the tests still open. Older builds send no checklist and
+  // don't wait — they are handled as before so they keep working.
+  socket.on('sample_collected', async (data = {}) => {
     clog(`[sample_collected] RAW event received | data=${JSON.stringify(data)}`);
-    const { bookingId, technicianId } = data;
-    clog(`[sample_collected] parsed bookingId=${bookingId}  technicianId=${technicianId}`);
+    const { bookingId, technicianId, checklist = false } = data;
+    const ack = (payload) => socket.emit('sample_collected_ack', { bookingId: bookingId ?? null, ...payload });
+    clog(`[sample_collected] parsed bookingId=${bookingId}  technicianId=${technicianId}  checklist=${checklist}`);
     if (!bookingId || !technicianId) {
       clog(`[sample_collected] GUARD FAILED — dropped. bookingId falsy=${!bookingId}  technicianId falsy=${!technicianId}`);
+      ack({ success: false, message: !bookingId ? 'Missing booking — please retry.' : 'Session expired — please log in again.' });
       return;
     }
+
+    if (checklist) {
+      try {
+        const open = await _uncheckedVisitItems(bookingId);
+        if (open.length > 0) {
+          const names = open.map((r) => r.name).join(', ');
+          clog(`[sample_collected] REFUSED — ${open.length} test(s) neither collected nor given a reason: ${names}`);
+          ack({
+            success: false,
+            code: 'ITEMS_UNCHECKED',
+            message: `Mark each test as collected, or give a reason it wasn't: ${names}`,
+            items: open.map((r) => ({ bookingItemId: Number(r.booking_item_id), bookingId: Number(r.booking_id), name: r.name })),
+          });
+          return;
+        }
+      } catch (e) {
+        clog(`[sample_collected] checklist check FAILED — ${e.message}`);
+        ack({ success: false, message: 'Couldn\'t check the tests — please retry.' });
+        return;
+      }
+    }
+
     log('🧫', 'SAMPLE_COLLECTED', bookingId, `tech_id=${technicianId}`);
     clog(`[sample_collected] running UPDATE for booking_id=${bookingId}`);
-    db.execute(
-      `UPDATE ip_technician_collection
-       SET collection_status = 'sample_collected', collected_at = NOW(), updated_at = NOW()
-       WHERE booking_id = ?`,
-      [bookingId]
-    )
-    .then(([result]) => {
+    try {
+      const [result] = await db.execute(
+        `UPDATE ip_technician_collection
+         SET collection_status = 'sample_collected', collected_at = NOW(), updated_at = NOW()
+         WHERE booking_id = ?`,
+        [bookingId]
+      );
       clog(`[sample_collected] DB OK — affectedRows=${result.affectedRows}  changedRows=${result.changedRows}  booking_id=${bookingId}`);
       if (result.affectedRows === 0) {
         clog(`[sample_collected] WARNING: 0 rows affected — no row with booking_id=${bookingId}`);
       }
-    })
-    .catch(e => {
+    } catch (e) {
       clog(`[sample_collected] DB ERROR — booking_id=${bookingId}  error="${e.message}"  code=${e.code}`);
-    });
+      // A waiting app is told and can retry; an older one carries on as before.
+      if (checklist) {
+        ack({ success: false, message: 'We couldn\'t record Sample Collected. Please try again.' });
+        return;
+      }
+    }
 
     dbRun(
       `UPDATE ip_patient_bookings SET collection_status = 'sample_collected' WHERE booking_id = ?`,
@@ -3217,6 +3276,7 @@ module.exports = function bookingSocket(io, socket) {
 
     _cascadeTcStatus(bookingId, 'sample_collected', 'collected_at');
     _notifyPatient(io, bookingId, 'sample_collected', { bookingId });
+    ack({ success: true });
   });
 
   // Final technician step — stores completed_at timestamp, frees the technician

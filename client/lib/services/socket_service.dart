@@ -1316,6 +1316,50 @@ class SocketService {
     _log('EMIT', 'collection_started  id=$bookingId');
   }
 
+  /// Sample Collected with the test checklist: the server first checks every
+  /// test on the visit is collected or left pending with a reason, and
+  /// replies 'sample_collected_ack'. Resolves {'success': true} or
+  /// {'success': false, 'message': …, 'items': [...]} for tests still open.
+  ///
+  /// A server not yet updated sets the status without replying; after the
+  /// wait the step is taken as done ('unconfirmed': true) — the app has
+  /// already checked the tests itself before sending.
+  Future<Map<String, dynamic>> emitSampleCollectedChecked({required int bookingId}) async {
+    if (!await ensureConnected()) {
+      _log('SAMPLE_COLLECTED', 'FAILED — socket could not connect  id=$bookingId');
+      return {
+        'success': false,
+        'message': 'Not connected — check your internet connection and try again.',
+      };
+    }
+
+    final completer = Completer<Map<String, dynamic>>();
+    void Function(dynamic)? ackHandler;
+    ackHandler = (data) {
+      final map = data as Map;
+      if ((map['bookingId'] as num?)?.toInt() != bookingId) return; // not this one
+      if (ackHandler != null) _socket?.off('sample_collected_ack', ackHandler);
+      if (!completer.isCompleted) completer.complete(Map<String, dynamic>.from(map));
+    };
+    _socket?.on('sample_collected_ack', ackHandler);
+
+    _socket?.emit('sample_collected', {
+      'bookingId':    bookingId,
+      'technicianId': userId,
+      'checklist':    true,
+    });
+    _log('EMIT', 'sample_collected (checklist)  id=$bookingId — awaiting ack');
+
+    return completer.future.timeout(
+      const Duration(seconds: 8),
+      onTimeout: () {
+        if (ackHandler != null) _socket?.off('sample_collected_ack', ackHandler);
+        _log('SAMPLE_COLLECTED', 'no ack (server not updated?) — taken as done  id=$bookingId');
+        return {'success': true, 'unconfirmed': true};
+      },
+    );
+  }
+
   void emitSampleCollected({required int bookingId}) {
     _socket?.emit('sample_collected', {
       'bookingId':    bookingId,

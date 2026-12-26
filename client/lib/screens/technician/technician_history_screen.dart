@@ -484,6 +484,32 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
     _fetchCollectionProof();
   }
 
+  // "Collected" (green), or "Not collected · <reason>" (amber) for a test the
+  // technician left pending with a reason. Nothing for a test never marked.
+  List<Widget> _sampleStatusLine(Map<String, dynamic> item) {
+    final s = item['item_status']?.toString().trim().toLowerCase() ?? '';
+    final reason = item['pending_reason']?.toString().trim() ?? '';
+    final collected = s == 'collected' || s == 'completed';
+    if (!collected && reason.isEmpty) return const [];
+    return [
+      const SizedBox(height: 3),
+      Row(children: [
+        Icon(collected ? Icons.check_circle_rounded : Icons.info_outline_rounded,
+            size: 14, color: collected ? TechColors.success : TechColors.warning),
+        const SizedBox(width: 4),
+        Flexible(
+          child: Text(
+            collected ? 'Collected' : 'Not collected · $reason',
+            style: TechText.caption.copyWith(
+              fontWeight: FontWeight.w600,
+              color: collected ? TechColors.success : TechColors.warning,
+            ),
+          ),
+        ),
+      ]),
+    ];
+  }
+
   Future<void> _fetchItems() async {
     final bookingId = _bookingId;
     if (bookingId == 0) {
@@ -665,13 +691,18 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
                             : Column(
                                 children: _items.map((item) => Padding(
                                   padding: const EdgeInsets.symmetric(vertical: 6),
-                                  child: Row(children: [
+                                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                                     const Icon(Icons.science_outlined,
                                         size: 18, color: TechColors.brand),
                                     const SizedBox(width: 10),
                                     Expanded(
-                                      child: Text(item['name']?.toString() ?? '',
-                                          style: TechText.body),
+                                      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                        Text(item['name']?.toString() ?? '',
+                                            style: TechText.body),
+                                        // Sample checklist: collected, or left
+                                        // pending with the technician's reason.
+                                        ..._sampleStatusLine(item),
+                                      ]),
                                     ),
                                     Text(
                                       '₹${(double.tryParse(item['price']?.toString() ?? '0') ?? 0).toInt()}',

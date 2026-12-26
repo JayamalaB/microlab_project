@@ -35,8 +35,8 @@ test.each([
   await bookingController.setItemCollected(req(sent), res);
   const [sql, params] = db.execute.mock.calls[0];
   expect(sql).toContain(`collected_at = ${at}`);
-  expect(params).toEqual([stored, '900', '411']);
-  expect(res.json).toHaveBeenCalledWith({ success: true, bookingItemId: 900, status: stored });
+  expect(params).toEqual([stored, null, '900', '411']);
+  expect(res.json).toHaveBeenCalledWith({ success: true, bookingItemId: 900, status: stored, reason: null });
 });
 
 test('anything else is refused (400) and nothing is written', async () => {
@@ -51,4 +51,34 @@ test('no such item on this booking → 404', async () => {
   const res = mockRes();
   await bookingController.setItemCollected(req('collected'), res);
   expect(res.status).toHaveBeenCalledWith(404);
+});
+
+describe('reason for a test left pending', () => {
+  test('pending with a reason saves it in pending_reason', async () => {
+    const res = mockRes();
+    await bookingController.setItemCollected(
+      { params: { bookingId: '411', bookingItemId: '900' }, body: { status: 'pending', reason: '  Patient refused ' } }, res);
+    const [sql, params] = db.execute.mock.calls[0];
+    expect(sql).toContain('pending_reason = ?');
+    expect(params).toEqual(['pending', 'Patient refused', '900', '411']);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'pending', reason: 'Patient refused' }));
+  });
+
+  test('ticking clears the reason', async () => {
+    const res = mockRes();
+    await bookingController.setItemCollected(
+      { params: { bookingId: '411', bookingItemId: '900' }, body: { status: 'collected', reason: 'ignored' } }, res);
+    expect(db.execute.mock.calls[0][1]).toEqual(['collected', null, '900', '411']);
+  });
+
+  test('before the migration: saved without the reason column', async () => {
+    const missing = Object.assign(new Error("Unknown column 'pending_reason'"), { code: 'ER_BAD_FIELD_ERROR', errno: 1054 });
+    db.execute = jest.fn().mockRejectedValueOnce(missing).mockResolvedValueOnce([{ affectedRows: 1 }]);
+    const res = mockRes();
+    await bookingController.setItemCollected(
+      { params: { bookingId: '411', bookingItemId: '900' }, body: { status: 'pending', reason: 'Patient refused' } }, res);
+    expect(db.execute.mock.calls[1][0]).not.toContain('pending_reason');
+    expect(db.execute.mock.calls[1][1]).toEqual(['pending', '900', '411']);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ success: true }));
+  });
 });

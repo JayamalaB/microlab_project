@@ -1699,9 +1699,41 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
     }
   }
 
+  // Per-test sample state from the technician's checklist, by product id:
+  // (collected, reason). Loaded once the sheet opens; empty until then.
+  Map<String, ({bool collected, String reason})> _sampleState = {};
+
+  Future<void> _loadSampleState() async {
+    final id = widget.booking.bookingIdNum;
+    if (id == null) return;
+    try {
+      final items = await ApiService.getBookingItems(id);
+      final map = <String, ({bool collected, String reason})>{};
+      for (final i in items) {
+        final s = i['item_status']?.toString().trim().toLowerCase() ?? '';
+        map['${i['product_id']}'] = (
+          collected: s == 'collected' || s == 'completed',
+          reason: i['pending_reason']?.toString().trim() ?? '',
+        );
+      }
+      if (mounted) setState(() => _sampleState = map);
+    } catch (_) {/* the list simply shows no sample state */}
+  }
+
+  // "Sample collected" / "Not collected · <reason>" under a test; null when
+  // the technician hasn't marked it.
+  ({String text, Color color})? _sampleLine(TestModel t) {
+    final s = _sampleState[t.id];
+    if (s == null) return null;
+    if (s.collected) return (text: 'Sample collected', color: CxColors.success);
+    if (s.reason.isNotEmpty) return (text: 'Not collected · ${s.reason}', color: CxColors.warning);
+    return null;
+  }
+
   @override
   void initState() {
     super.initState();
+    _loadSampleState();
     // Seed from the snapshot passed in
     _collectionStatus  = widget.booking.collectionStatus;
     _technicianName    = widget.booking.technicianName;
@@ -2017,10 +2049,14 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
                   // Tests
                   _DetailSection(
                     title: 'Tests & Packages (${b.tests.length})',
-                    rows: b.tests.map((t) => _DetailRow(
-                      t.type == 'package' ? Icons.inventory_2_outlined : Icons.science_outlined,
-                      t.name, '₹${t.finalPrice.toInt()}', valueBold: true,
-                    )).toList(),
+                    rows: b.tests.map((t) {
+                      final line = _sampleLine(t);
+                      return _DetailRow(
+                        t.type == 'package' ? Icons.inventory_2_outlined : Icons.science_outlined,
+                        t.name, '₹${t.finalPrice.toInt()}', valueBold: true,
+                        note: line?.text, noteColor: line?.color,
+                      );
+                    }).toList(),
                   ),
 
                   // Pre-test instructions (only if any test has them)
@@ -2485,7 +2521,15 @@ class _DetailSection extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     flex: 2,
-                    child: Text(r.label, style: CxText.bodySecondary),
+                    child: r.note == null
+                        ? Text(r.label, style: CxText.bodySecondary)
+                        : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Text(r.label, style: CxText.bodySecondary),
+                            const SizedBox(height: 2),
+                            Text(r.note!,
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600,
+                                    color: r.noteColor ?? CxColors.textSecondary)),
+                          ]),
                   ),
                   Expanded(
                     flex: 3,
@@ -2512,7 +2556,11 @@ class _DetailRow {
   final String value;
   final bool valueBold;
   final Color? valueColor;
-  const _DetailRow(this.icon, this.label, this.value, {this.valueBold = false, this.valueColor});
+  // Small line under the label (e.g. a test's sample state).
+  final String? note;
+  final Color? noteColor;
+  const _DetailRow(this.icon, this.label, this.value,
+      {this.valueBold = false, this.valueColor, this.note, this.noteColor});
 }
 
 // ─── Feedback Sheet ───────────────────────────────────────────────────────────

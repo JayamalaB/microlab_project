@@ -1630,9 +1630,9 @@ exports.getTechLocation = async (req, res) => {
 // ── GET /api/bookings/:bookingId/items ────────────────────────────────────────
 exports.getItems = async (req, res) => {
   const { bookingId } = req.params;
-  try {
-    const [rows] = await db.execute(
-      `SELECT bi.booking_item_id,
+  // pending_reason: why a test was left uncollected (migrations/
+  // add_booking_item_pending_reason.sql) — NULL until that is run.
+  const itemsSql = (reasonSql) => `SELECT bi.booking_item_id,
               bi.product_id,
               COALESCE(bi.product_name_snapshot, p.product_name) AS name,
               COALESCE(p.product_category, 'General')            AS category,
@@ -1640,6 +1640,7 @@ exports.getItems = async (req, res) => {
               CASE WHEN p.document_required IN (1, '1', 'yes') THEN 1 ELSE 0 END AS doc_required,
               bi.item_status,
               bi.collected_at                                     AS collected_at,
+              ${reasonSql}                                        AS pending_reason,
               CASE WHEN p.offer IN ('yes', '1')
                         AND (p.offer_start_date IS NULL OR p.offer_start_date <= CURDATE())
                         AND (p.offer_end_date   IS NULL OR p.offer_end_date   >= CURDATE())
@@ -1649,9 +1650,11 @@ exports.getItems = async (req, res) => {
        FROM ip_booking_items bi
        LEFT JOIN ip_products p ON p.product_id = bi.product_id
        WHERE bi.booking_id = ?
-       ORDER BY bi.booking_item_id ASC`,
-      [bookingId]
-    );
+       ORDER BY bi.booking_item_id ASC`;
+  try {
+    const [rows] = await userSessions.withSchemaFallback(db, 'execute',
+      itemsSql('bi.pending_reason'), [bookingId],
+      itemsSql('NULL'));
     res.json({ success: true, items: rows });
   } catch (err) {
     console.error('❌ getItems FAILED:', err.message);
@@ -1670,6 +1673,12 @@ exports.getItems = async (req, res) => {
 // 'pending'. Rows ticked before this change hold 'completed' — readers treat
 // 'completed' and 'collected' alike. Admin/report queries that filter on
 // item_status = 'completed' must also match 'collected'.
+//
+// body.reason (optional, with 'pending'): why the test was not collected —
+// "Patient refused", "Sample not possible", or the technician's own words.
+// Saved in pending_reason; ticking the test clears it. Before the
+// pending_reason migration is run the reason is not stored (logged only).
+const PENDING_REASON_MAX = 255;
 exports.setItemCollected = async (req, res) => {
   const { bookingId, bookingItemId } = req.params;
   // A ticked test is saved as 'collected'. Older app builds send 'completed'
@@ -1679,17 +1688,26 @@ exports.setItemCollected = async (req, res) => {
     return res.status(400).json({ success: false, message: "status must be 'collected' or 'pending'" });
   }
   const status = asked === 'pending' ? 'pending' : 'collected';
+  const reason = status === 'pending'
+    ? (String(req.body?.reason ?? '').trim().slice(0, PENDING_REASON_MAX) || null)
+    : null;
+  const at = status === 'collected' ? 'NOW()' : 'NULL';
   try {
-    const [result] = await db.execute(
+    const [result] = await userSessions.withSchemaFallback(db, 'execute',
       `UPDATE ip_booking_items
-       SET item_status = ?, collected_at = ${status === 'collected' ? 'NOW()' : 'NULL'}
+       SET item_status = ?, collected_at = ${at}, pending_reason = ?
+       WHERE booking_item_id = ? AND booking_id = ?`,
+      [status, reason, bookingItemId, bookingId],
+      `UPDATE ip_booking_items
+       SET item_status = ?, collected_at = ${at}
        WHERE booking_item_id = ? AND booking_id = ?`,
       [status, bookingItemId, bookingId]
     );
     if (result.affectedRows === 0) {
       return res.status(404).json({ success: false, message: 'Booking item not found' });
     }
-    res.json({ success: true, bookingItemId: Number(bookingItemId), status });
+    if (reason) console.log(`[setItemCollected] booking=${bookingId} item=${bookingItemId} pending — reason: ${reason}`);
+    res.json({ success: true, bookingItemId: Number(bookingItemId), status, reason });
   } catch (err) {
     console.error('❌ setItemCollected FAILED:', err.message);
     res.status(500).json({ success: false, message: 'Server error' });
