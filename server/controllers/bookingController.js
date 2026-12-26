@@ -1841,7 +1841,7 @@ exports.addItem = async (req, res) => {
     const [[product]] = await db.execute(
       `SELECT product_id, product_name, product_category, product_price, document_required,
               offer, offer_start_date, offer_end_date, discount_percent
-       FROM ip_products WHERE product_id = ? AND product_active = 1 LIMIT 1`,
+       FROM ip_products WHERE product_id = ? AND product_active = 1 AND deleted_at IS NULL LIMIT 1`,
       [productId]
     );
     if (!product) {
@@ -2459,7 +2459,12 @@ exports.updateBookingItems = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Phlebotomist is already on the way — booking cannot be edited' });
     }
 
-    const prices = await checkItemPrices(conn, items);
+    // A test already on the booking may stay at its booked price.
+    const [keptItems] = await conn.execute(
+      'SELECT product_id, final_price FROM ip_booking_items WHERE booking_id = ?',
+      [bookingId]
+    );
+    const prices = await checkItemPrices(conn, items, { kept: keptItems });
     if (!prices.ok) {
       await conn.rollback();
       return res.status(409).json({ success: false, message: prices.message });
@@ -2583,6 +2588,19 @@ exports.selfEditItems = async (req, res) => {
     if (blockedBookingStatuses.includes(booking.status)) {
       await conn.rollback();
       return res.status(400).json({ success: false, message: 'Cannot edit booking in its current status' });
+    }
+
+    // Prices and availability, checked before any payment is asked for or
+    // recorded: a test already on the booking may stay at its booked price;
+    // anything new must be an active catalog product at its current price.
+    const [keptItems] = await conn.execute(
+      'SELECT product_id, final_price FROM ip_booking_items WHERE booking_id = ?',
+      [bookingId]
+    );
+    const prices = await checkItemPrices(conn, items, { kept: keptItems });
+    if (!prices.ok) {
+      await conn.rollback();
+      return res.status(409).json({ success: false, message: prices.message });
     }
 
     // Get current items total to preserve service charge component

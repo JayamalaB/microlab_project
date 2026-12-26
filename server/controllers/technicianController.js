@@ -2529,7 +2529,7 @@ exports.addCustomerBooking = async (req, res) => {
       if (!t.productId) continue;
       const [[prod]] = await conn.execute(
         `SELECT product_id, product_name, product_price, offer, offer_start_date, offer_end_date, discount_percent
-         FROM ip_products WHERE product_id = ? AND product_active = 1 LIMIT 1`,
+         FROM ip_products WHERE product_id = ? AND product_active = 1 AND deleted_at IS NULL LIMIT 1`,
         [t.productId]
       );
       if (prod) {
@@ -2752,7 +2752,7 @@ exports.addVisitMember = async (req, res) => {
         if (!t.productId) continue;
         const [[prod]] = await conn.execute(
           `SELECT product_id, product_name, product_price, offer, discount_percent
-           FROM ip_products WHERE product_id = ? LIMIT 1`,
+           FROM ip_products WHERE product_id = ? AND product_active = 1 AND deleted_at IS NULL LIMIT 1`,
           [t.productId]
         );
         if (prod) {
