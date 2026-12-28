@@ -2463,37 +2463,47 @@ exports.updateBookingItems = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Phlebotomist is already on the way — booking cannot be edited' });
     }
 
-    // A test already on the booking may stay at its booked price.
-    const [keptItems] = await conn.execute(
-      'SELECT product_id, final_price FROM ip_booking_items WHERE booking_id = ? AND removed_at IS NULL',
+    // Load active items — serves price check and soft-delete comparison
+    const [currentItems] = await conn.execute(
+      'SELECT booking_item_id, product_id, final_price FROM ip_booking_items WHERE booking_id = ? AND removed_at IS NULL',
       [bookingId]
     );
-    const prices = await checkItemPrices(conn, items, { kept: keptItems });
+    const prices = await checkItemPrices(conn, items, { kept: currentItems });
     if (!prices.ok) {
       await conn.rollback();
       return res.status(409).json({ success: false, message: prices.message });
     }
 
-    await conn.execute('DELETE FROM ip_booking_items WHERE booking_id = ?', [bookingId]);
+    // Map product_id → booking_item_id for soft-delete comparison
+    const existingMap   = new Map(currentItems.map(r => [r.product_id, r.booking_item_id]));
+    const newProductIds = new Set(items.map(i => Number(i.packageId) || 0).filter(id => id > 0));
+    const actorId       = req.user?.user_id ?? req.user?.userId ?? null;
 
+    // Soft-delete items removed from the submitted list
+    for (const [productId, itemId] of existingMap) {
+      if (!newProductIds.has(productId)) {
+        await conn.execute(
+          `UPDATE ip_booking_items SET removed_at = NOW(), removed_by_role = 'customer', removed_by_user_id = ? WHERE booking_item_id = ?`,
+          [actorId, itemId]
+        );
+      }
+    }
+
+    // INSERT only genuinely new items; skip those already in the DB
     let newTotal = 0;
     for (const item of items) {
-      const rawId = item.packageId ? Number(item.packageId) : null;
-      let validProductId = 0;
-      let productName = null;
-      if (rawId) {
-        const [pkgCheck] = await conn.execute(
-          'SELECT product_id, product_name FROM ip_products WHERE product_id = ? LIMIT 1',
-          [rawId]
-        );
-        if (pkgCheck.length > 0) {
-          validProductId = rawId;
-          productName = pkgCheck[0].product_name ?? null;
-        }
-      }
-      const unitPrice  = item.originalPrice ?? item.finalPrice ?? 0;
+      const rawId      = item.packageId ? Number(item.packageId) : null;
       const finalPrice = item.finalPrice ?? 0;
       newTotal += finalPrice;
+      if (rawId && rawId > 0 && existingMap.has(rawId)) continue; // kept — no INSERT needed
+      let validProductId = 0, productName = null;
+      if (rawId) {
+        const [pkgCheck] = await conn.execute(
+          'SELECT product_id, product_name FROM ip_products WHERE product_id = ? LIMIT 1', [rawId]
+        );
+        if (pkgCheck.length > 0) { validProductId = rawId; productName = pkgCheck[0].product_name ?? null; }
+      }
+      const unitPrice = item.originalPrice ?? finalPrice;
       await conn.execute(
         `INSERT INTO ip_booking_items
            (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
@@ -2599,7 +2609,7 @@ exports.selfEditItems = async (req, res) => {
     // recorded: a test already on the booking may stay at its booked price;
     // anything new must be an active catalog product at its current price.
     const [keptItems] = await conn.execute(
-      'SELECT product_id, final_price FROM ip_booking_items WHERE booking_id = ? AND removed_at IS NULL',
+      'SELECT booking_item_id, product_id, final_price FROM ip_booking_items WHERE booking_id = ? AND removed_at IS NULL',
       [bookingId]
     );
     const prices = await checkItemPrices(conn, items, { kept: keptItems });
@@ -2608,12 +2618,8 @@ exports.selfEditItems = async (req, res) => {
       return res.status(409).json({ success: false, message: prices.message });
     }
 
-    // Get current items total to preserve service charge component
-    const [[curRow]] = await conn.execute(
-      'SELECT COALESCE(SUM(final_price), 0) AS items_total FROM ip_booking_items WHERE booking_id = ? AND removed_at IS NULL',
-      [bookingId]
-    );
-    const oldItemsTotal = Number(curRow.items_total) || 0;
+    // Derive old items total from already-loaded rows (avoids a second query)
+    const oldItemsTotal = keptItems.reduce((sum, r) => sum + (Number(r.final_price) || 0), 0);
     const oldTotal      = Number(booking.total_amount) || 0;
     const serviceCharge = Math.max(0, oldTotal - oldItemsTotal);
 
@@ -2729,17 +2735,29 @@ exports.selfEditItems = async (req, res) => {
       }
     }
 
-    // Swap booking items
-    await conn.execute('DELETE FROM ip_booking_items WHERE booking_id = ?', [bookingId]);
+    // Soft-delete removed items; INSERT genuinely new ones; keep unchanged rows
+    const selfExistingMap   = new Map(keptItems.map(r => [r.product_id, r.booking_item_id]));
+    const selfNewProductIds = new Set(items.map(i => Number(i.packageId) || 0).filter(id => id > 0));
+    const selfActorId       = req.user?.user_id ?? req.user?.userId ?? null;
+
+    for (const [productId, itemId] of selfExistingMap) {
+      if (!selfNewProductIds.has(productId)) {
+        await conn.execute(
+          `UPDATE ip_booking_items SET removed_at = NOW(), removed_by_role = 'customer', removed_by_user_id = ? WHERE booking_item_id = ?`,
+          [selfActorId, itemId]
+        );
+      }
+    }
     for (const item of items) {
       const rawId = item.packageId ? Number(item.packageId) : null;
+      const price = Number(item.finalPrice) || 0;
+      if (rawId && rawId > 0 && selfExistingMap.has(rawId)) continue; // kept — no INSERT needed
       let productId = 0, productName = null;
       if (rawId) {
         const [rows] = await conn.execute(
           'SELECT product_id, product_name FROM ip_products WHERE product_id = ? LIMIT 1', [rawId]);
         if (rows.length) { productId = rawId; productName = rows[0].product_name ?? null; }
       }
-      const price = Number(item.finalPrice) || 0;
       await conn.execute(
         `INSERT INTO ip_booking_items
            (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
