@@ -252,7 +252,8 @@ async function _fetchPatientTestsPayment(booking) {
              LIMIT 1) AS prescription_url
      FROM ip_booking_items bi
      LEFT JOIN ip_products p ON p.product_id = bi.product_id
-     WHERE bi.booking_id = ?`,
+     WHERE bi.booking_id = ?
+       AND bi.removed_at IS NULL`,
     [bookingId, bookingId]
   );
 

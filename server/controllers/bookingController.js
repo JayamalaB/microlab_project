@@ -309,9 +309,9 @@ exports.createBooking = async (req, res) => {
       const finalPrice = item.finalPrice ?? 0;
       const [biResult] = await conn.execute(
         `INSERT INTO ip_booking_items
-           (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-        [bookingId, validProductId, productName, patientId, unitPrice, finalPrice]
+           (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'customer', ?, NOW())`,
+        [bookingId, validProductId, productName, patientId, unitPrice, finalPrice, req.user.user_id]
       );
       bookingItemsInserted.push({ bookingItemId: biResult.insertId, productId: validProductId, docRequired, finalPrice });
       console.log(`✅ ip_booking_items inserted → id=${biResult.insertId} product_id=${validProductId} unit=₹${unitPrice} final=₹${finalPrice}`);
@@ -702,7 +702,7 @@ exports.getMyBookings = async (req, res) => {
        LEFT JOIN ip_patients pat       ON pat.patient_id  = b.patient_id
        LEFT JOIN ip_branches br        ON br.branch_id    = b.branch_id
        LEFT JOIN ip_available_slots av   ON av.available_slot_id = b.available_slot_id
-       LEFT JOIN ip_booking_items bi   ON bi.booking_id   = b.booking_id
+       LEFT JOIN ip_booking_items bi   ON bi.booking_id   = b.booking_id AND bi.removed_at IS NULL
        LEFT JOIN ip_products pkg       ON pkg.product_id  = bi.product_id
        LEFT JOIN ip_payment_transactions bpt
          ON bpt.transaction_id = (
@@ -809,7 +809,7 @@ exports.cancelBooking = async (req, res) => {
       `SELECT b.booking_id, b.booking_ref, b.status, b.booking_type, b.total_amount, b.available_slot_id, b.booking_date,
               b.patient_id, b.visit_group_id,
               COALESCE(b.amount_paid, 0) AS amount_paid,
-              COALESCE((SELECT SUM(bi.final_price) FROM ip_booking_items bi WHERE bi.booking_id = b.booking_id), 0) AS items_total
+              COALESCE((SELECT SUM(bi.final_price) FROM ip_booking_items bi WHERE bi.booking_id = b.booking_id AND bi.removed_at IS NULL), 0) AS items_total
        FROM ip_bookings b
        WHERE b.booking_id = ?
          AND (b.client_id = ? OR b.patient_id = ?)
@@ -1530,7 +1530,7 @@ exports.getPatientBookings = async (req, res) => {
        LEFT JOIN ip_technician_collection tc ON tc.booking_id = b.booking_id
        LEFT JOIN ip_technicians tech ON tech.technician_id = tc.technician_id
        LEFT JOIN ip_users u          ON u.user_id = tech.user_id
-       LEFT JOIN ip_booking_items bi ON bi.booking_id = b.booking_id
+       LEFT JOIN ip_booking_items bi ON bi.booking_id = b.booking_id AND bi.removed_at IS NULL
        LEFT JOIN ip_products pkg ON pkg.product_id = bi.product_id
        WHERE pb.patient_id = ?
          AND b.deleted_at IS NULL
@@ -1570,7 +1570,7 @@ exports.getBooking = async (req, res) => {
        LEFT JOIN ip_technician_collection tc ON tc.booking_id = b.booking_id
        LEFT JOIN ip_technicians tech ON tech.technician_id = tc.technician_id
        LEFT JOIN ip_users u          ON u.user_id = tech.user_id
-       LEFT JOIN ip_booking_items bi ON bi.booking_id = b.booking_id
+       LEFT JOIN ip_booking_items bi ON bi.booking_id = b.booking_id AND bi.removed_at IS NULL
        LEFT JOIN ip_products pkg ON pkg.product_id = bi.product_id
        WHERE b.booking_id = ?
          AND b.deleted_at IS NULL
@@ -1650,6 +1650,7 @@ exports.getItems = async (req, res) => {
        FROM ip_booking_items bi
        LEFT JOIN ip_products p ON p.product_id = bi.product_id
        WHERE bi.booking_id = ?
+         AND bi.removed_at IS NULL
        ORDER BY bi.booking_item_id ASC`;
   try {
     const [rows] = await userSessions.withSchemaFallback(db, 'execute',
@@ -1865,11 +1866,12 @@ exports.addItem = async (req, res) => {
     const finalPrice  = hasOffer && discountPct > 0
       ? Math.round(unitPrice * (1 - discountPct / 100) * 100) / 100
       : unitPrice;
+    const actorId = req.user?.user_id ?? req.user?.userId ?? null;
     const [result] = await db.execute(
       `INSERT INTO ip_booking_items
-         (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-      [bookingId, product.product_id, product.product_name, booking.patient_id, unitPrice, finalPrice]
+         (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+      [bookingId, product.product_id, product.product_name, booking.patient_id, unitPrice, finalPrice, req.user.role, actorId]
     );
     // Keep the booking's stored total in sync — otherwise it stays frozen at
     // whatever it was before this item was added, and everything downstream
@@ -1913,17 +1915,19 @@ exports.removeItem = async (req, res) => {
       `SELECT bi.product_id, COALESCE(bi.product_name_snapshot, p.product_name) AS name, bi.final_price AS price
        FROM ip_booking_items bi
        LEFT JOIN ip_products p ON p.product_id = bi.product_id
-       WHERE bi.booking_item_id = ? AND bi.booking_id = ?`,
+       WHERE bi.booking_item_id = ? AND bi.booking_id = ? AND bi.removed_at IS NULL`,
       [bookingItemId, bookingId]
     );
     if (!item) {
       return res.status(404).json({ success: false, message: 'Item not found' });
     }
 
+    const removeActorId = req.user?.user_id ?? req.user?.userId ?? null;
     const [result] = await db.execute(
-      `DELETE FROM ip_booking_items
-       WHERE booking_item_id = ? AND booking_id = ?`,
-      [bookingItemId, bookingId]
+      `UPDATE ip_booking_items
+       SET removed_at = NOW(), removed_by_role = ?, removed_by_user_id = ?
+       WHERE booking_item_id = ? AND booking_id = ? AND removed_at IS NULL`,
+      [req.user.role, removeActorId, bookingItemId, bookingId]
     );
     if (result.affectedRows === 0) {
       return res.status(404).json({ success: false, message: 'Item not found' });
@@ -2461,7 +2465,7 @@ exports.updateBookingItems = async (req, res) => {
 
     // A test already on the booking may stay at its booked price.
     const [keptItems] = await conn.execute(
-      'SELECT product_id, final_price FROM ip_booking_items WHERE booking_id = ?',
+      'SELECT product_id, final_price FROM ip_booking_items WHERE booking_id = ? AND removed_at IS NULL',
       [bookingId]
     );
     const prices = await checkItemPrices(conn, items, { kept: keptItems });
@@ -2492,9 +2496,9 @@ exports.updateBookingItems = async (req, res) => {
       newTotal += finalPrice;
       await conn.execute(
         `INSERT INTO ip_booking_items
-           (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-        [bookingId, validProductId, productName, booking.patient_id, unitPrice, finalPrice]
+           (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'customer', ?, NOW())`,
+        [bookingId, validProductId, productName, booking.patient_id, unitPrice, finalPrice, req.user.user_id]
       );
     }
 
@@ -2519,6 +2523,7 @@ exports.updateBookingItems = async (req, res) => {
        FROM ip_booking_items bi
        JOIN ip_products p ON p.product_id = bi.product_id
        WHERE bi.booking_id = ?
+         AND bi.removed_at IS NULL
          AND p.document_required IN (1, '1', 'yes')`,
       [bookingId]
     );
@@ -2594,7 +2599,7 @@ exports.selfEditItems = async (req, res) => {
     // recorded: a test already on the booking may stay at its booked price;
     // anything new must be an active catalog product at its current price.
     const [keptItems] = await conn.execute(
-      'SELECT product_id, final_price FROM ip_booking_items WHERE booking_id = ?',
+      'SELECT product_id, final_price FROM ip_booking_items WHERE booking_id = ? AND removed_at IS NULL',
       [bookingId]
     );
     const prices = await checkItemPrices(conn, items, { kept: keptItems });
@@ -2605,7 +2610,7 @@ exports.selfEditItems = async (req, res) => {
 
     // Get current items total to preserve service charge component
     const [[curRow]] = await conn.execute(
-      'SELECT COALESCE(SUM(final_price), 0) AS items_total FROM ip_booking_items WHERE booking_id = ?',
+      'SELECT COALESCE(SUM(final_price), 0) AS items_total FROM ip_booking_items WHERE booking_id = ? AND removed_at IS NULL',
       [bookingId]
     );
     const oldItemsTotal = Number(curRow.items_total) || 0;
@@ -2737,9 +2742,9 @@ exports.selfEditItems = async (req, res) => {
       const price = Number(item.finalPrice) || 0;
       await conn.execute(
         `INSERT INTO ip_booking_items
-           (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-        [bookingId, productId, productName, booking.patient_id, price, price]
+           (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'customer', ?, NOW())`,
+        [bookingId, productId, productName, booking.patient_id, price, price, req.user.user_id]
       );
     }
 
@@ -3005,9 +3010,9 @@ exports.createFamilyBooking = async (req, res) => {
           if (pkgCheck.length > 0) { validProductId = rawId; productName = pkgCheck[0].product_name ?? null; }
         }
         await conn.execute(
-          `INSERT INTO ip_booking_items (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-          [bookingId, validProductId, productName, patientId, item.finalPrice ?? 0, item.finalPrice ?? 0]
+          `INSERT INTO ip_booking_items (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'customer', ?, NOW())`,
+          [bookingId, validProductId, productName, patientId, item.finalPrice ?? 0, item.finalPrice ?? 0, req.user.user_id]
         );
       }
 
@@ -3391,8 +3396,8 @@ exports.createAdminBooking = async (req, res) => {
       const finalPrice = item.finalPrice ?? 0;
       const [biResult] = await conn.execute(
         `INSERT INTO ip_booking_items
-           (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+           (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'admin', NULL, NOW())`,
         [bookingId, validProductId, productName, patientId, unitPrice, finalPrice]
       );
       bookingItemsInserted.push({ bookingItemId: biResult.insertId, productId: validProductId, docRequired });
