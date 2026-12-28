@@ -896,10 +896,13 @@ async function _bookingHolder(bookingId) {
 async function _dispatchDbState(bookingId) {
   try {
     const [rows] = await db.execute(
-      `SELECT b.status, b.deleted_at, tc.technician_id, tc.technician_name
+      `SELECT b.status, b.deleted_at, tc.technician_id, tc.technician_name,
+              DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS slot_date,
+              TIME_FORMAT(ias.slot_time, '%H:%i')     AS slot_hm
        FROM ip_bookings b
        LEFT JOIN ip_technician_collection tc
               ON tc.booking_id = b.booking_id AND tc.collection_status <> 'cancelled'
+       LEFT JOIN ip_available_slots ias ON ias.available_slot_id = b.available_slot_id
        WHERE b.booking_id = ? LIMIT 1`,
       [bookingId]
     );
@@ -908,6 +911,9 @@ async function _dispatchDbState(bookingId) {
     if (row.status === 'cancelled' || row.deleted_at != null) return { cancelled: true };
     if (row.technician_id != null) {
       return { held: { technicianId: Number(row.technician_id), technicianName: row.technician_name ?? '' } };
+    }
+    if (_isSlotExpired(row.slot_date, row.slot_hm)) {
+      return { expired: { date: row.slot_date, time: row.slot_hm } };
     }
     return null;
   } catch (err) {
@@ -1016,6 +1022,14 @@ async function _dispatchAttempt(io, bookingId) {
   if (dbState?.cancelled) {
     _stopDispatch(io, bookingId);
     dlog(bookingId, 'SEARCH_STOPPED', 'booking cancelled/deleted in DB -> search stopped');
+    return;
+  }
+  // Slot start time reached while searching (e.g. after a decline): no more
+  // offers. The booking stays pending for the admin.
+  if (dbState?.expired) {
+    _notifyPatient(io, bookingId, 'booking_timeout', { bookingId, reason: 'slot_passed' }); // needs the room
+    _stopDispatch(io, bookingId);
+    _logSlotPassed(bookingId, dbState.expired, 'search stopped');
     return;
   }
 
@@ -1717,6 +1731,52 @@ async function _bookingAlreadyTaken(bookingId) {
   }
 }
 
+// ── Slot expiry (strict, 0 minutes) ─────────────────────────────────────────
+// A booking is never dispatched once its slot start time is reached (IST), or
+// when its date is already past. The booking itself is left as it is (pending)
+// for the admin to reschedule or assign.
+function _istNow() {
+  const d = new Date(Date.now() + (5 * 60 + 30) * 60 * 1000);
+  return { date: d.toISOString().slice(0, 10), minutes: d.getUTCHours() * 60 + d.getUTCMinutes() };
+}
+
+function _isSlotExpired(bookingDate, slotTime, now = _istNow()) {
+  if (!bookingDate) return false;
+  const date = String(bookingDate).slice(0, 10);
+  if (date < now.date) return true;
+  if (date > now.date || !slotTime) return false;
+  const [h, m] = String(slotTime).split(':').map(Number);
+  if (Number.isNaN(h)) return false;
+  return now.minutes >= h * 60 + (Number.isNaN(m) ? 0 : m);
+}
+
+// { expired, date, time } from the booking's own row — the slot as saved now.
+async function _bookingSlotExpiry(bookingId) {
+  try {
+    const [rows] = await db.execute(
+      `SELECT DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS slot_date,
+              TIME_FORMAT(ias.slot_time, '%H:%i')     AS slot_hm
+       FROM ip_bookings b
+       LEFT JOIN ip_available_slots ias ON ias.available_slot_id = b.available_slot_id
+       WHERE b.booking_id = ? LIMIT 1`,
+      [bookingId]
+    );
+    const row = Array.isArray(rows) ? rows[0] : null;
+    if (!row) return { expired: false };
+    return { expired: _isSlotExpired(row.slot_date, row.slot_hm), date: row.slot_date, time: row.slot_hm };
+  } catch (err) {
+    console.error(`[slotExpiry] check failed booking=${bookingId}: ${err.message} — dispatch allowed`);
+    return { expired: false };
+  }
+}
+
+function _logSlotPassed(bookingId, s, where) {
+  const now = _istNow();
+  const hm = `${String(Math.floor(now.minutes / 60)).padStart(2, '0')}:${String(now.minutes % 60).padStart(2, '0')}`;
+  dlog(bookingId, 'SLOT_PASSED', `slot=${s.date ?? '?'} ${s.time ?? '--:--'} now=${now.date} ${hm} -> ${where} (left pending for admin)`);
+  log('⏰', 'SLOT_PASSED', bookingId, `slot ${s.date ?? '?'} ${s.time ?? ''} already started — ${where}`);
+}
+
 async function _handleBookingRequest(io, socket, data = {}) {
   try {
     // An accepted booking is never moved to another time from here.
@@ -1734,6 +1794,16 @@ async function _handleBookingRequest(io, socket, data = {}) {
     if (data.slotChanged && data.slotId != null && !dispatchQueues.has(data.bookingId)) {
       const savedTime = await _saveChosenTime(data.bookingId, data);
       if (savedTime) data = { ...data, appointmentTime: savedTime };
+    }
+    // Every dispatch trigger (app, scheduler, restart recovery, redispatch,
+    // admin) comes through here: nothing goes out once the slot has started.
+    if (data.bookingId && !dispatchQueues.has(data.bookingId)) {
+      const slot = await _bookingSlotExpiry(data.bookingId);
+      if (slot.expired) {
+        _logSlotPassed(data.bookingId, slot, 'dispatch not started');
+        socket.emit('booking_timeout', { bookingId: data.bookingId, reason: 'slot_passed' });
+        return;
+      }
     }
     await _runBookingRequest(io, socket, data);
   } catch (e) {
@@ -3961,6 +4031,7 @@ function _userSocketKeysOf(userId) {
 // function) is lost. Without this, the OTP verify never moved
 // ip_bookings.status to otp_verified.
 module.exports._setVisitBookingStatus = _setVisitBookingStatus;
+module.exports._isSlotExpired = _isSlotExpired;
 
 // Collection OTP verified (by the technician app or the admin portal):
 // tells the assigned technician's app and the customer (booking room), so
@@ -4190,8 +4261,19 @@ module.exports.recoverPendingDispatches = async function () {
                AND b2.status IN ('pending', 'confirmed') AND b2.deleted_at IS NULL))`,
     [today]
   );
-  console.log(`[STARTUP] ${rows.length} booking(s) still need a technician — restarting their search`);
+  let skipped = 0;
+  const due = [];
   for (const { booking_id: bookingId } of rows) {
+    const slot = await _bookingSlotExpiry(bookingId);
+    if (slot.expired) {
+      skipped++;
+      _logSlotPassed(bookingId, slot, 'not restarted after server restart');
+    } else {
+      due.push(bookingId);
+    }
+  }
+  console.log(`[STARTUP] ${rows.length} booking(s) still need a technician — ${skipped} skipped (slot passed), restarting ${due.length}`);
+  for (const bookingId of due) {
     await module.exports.redispatchBooking(bookingId, { reason: 'server_restart' });
   }
 };
