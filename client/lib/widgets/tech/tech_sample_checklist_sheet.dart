@@ -61,7 +61,7 @@ class SampleChecklistPrescription {
 
 /// Reasons offered for a test left pending; "Other" asks for the technician's
 /// own words.
-const kSamplePendingReasons = ['Patient refused', 'Sample not possible'];
+const kSamplePendingReasons = ['Patient refused', 'Sample not collected'];
 const _kOther = 'Other';
 
 /// Opens the Sample Collected checklist: every test on the visit, each marked

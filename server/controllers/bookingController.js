@@ -1676,7 +1676,7 @@ exports.getItems = async (req, res) => {
 // item_status = 'completed' must also match 'collected'.
 //
 // body.reason (optional, with 'pending'): why the test was not collected —
-// "Patient refused", "Sample not possible", or the technician's own words.
+// "Patient refused", "Sample not collected", or the technician's own words.
 // Saved in pending_reason; ticking the test clears it. Before the
 // pending_reason migration is run the reason is not stored (logged only).
 const PENDING_REASON_MAX = 255;
