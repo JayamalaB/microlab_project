@@ -84,6 +84,13 @@ async function _visitBookings(bookingId) {
 
 const _isMissingTable = (err) => err && (err.code === 'ER_NO_SUCH_TABLE' || err.errno === 1146);
 
+// The live status column follows the admin panel's workflow (pending → called
+// → booking_pending → converted) and has no 'reviewed' value, so a
+// technician's review never changes status: it is recorded in reviewed_by /
+// reviewed_at / converted_booking_id only. These statuses are still open.
+const OPEN_STATUSES = ['pending', 'called', 'booking_pending'];
+const OPEN_IN = OPEN_STATUSES.map((v) => `'${v}'`).join(', ');
+
 // ── GET /api/prescription-requests/booking/:bookingId ────────────────────────
 exports.getForBooking = async (req, res) => {
   const bookingId = Number(req.params.bookingId);
@@ -102,13 +109,18 @@ exports.getForBooking = async (req, res) => {
        FROM ip_prescription_requests r
        LEFT JOIN ip_patients p ON p.patient_id = r.patient_id
        WHERE r.patient_id IN (${pIn})
-         AND (r.status = 'pending' OR r.converted_booking_id IN (${bIn}))
+         AND ((r.status IN (${OPEN_IN}) AND r.reviewed_at IS NULL)
+              OR r.converted_booking_id IN (${bIn}))
        ORDER BY r.created_at DESC
        LIMIT 20`,
       [...patientIds, ...bookingIds]
     );
+    // The app reads status 'pending' as "still to review"; the admin panel's
+    // own value is kept in lab_status.
     const requests = rows.map((r) => ({
       ...r,
+      lab_status: r.status,
+      status: r.reviewed_at != null || !OPEN_STATUSES.includes(r.status) ? 'reviewed' : 'pending',
       file_paths: typeof r.file_paths === 'string' ? JSON.parse(r.file_paths) : (r.file_paths ?? []),
     }));
     res.json({ success: true, requests });
@@ -120,9 +132,9 @@ exports.getForBooking = async (req, res) => {
 };
 
 // ── PATCH /api/prescription-requests/booking/:bookingId/:requestId/review ────
-// Marks a doctor prescription reviewed by this technician and links it to the
-// patient's booking on this visit. Optional body.notes (max 500) goes to
-// admin_notes. Safe to repeat.
+// Records this technician's review of a test prescription and links it to the
+// patient's booking on this visit; status is left to the admin panel (see
+// OPEN_STATUSES). Optional body.notes (max 500) goes to admin_notes. Safe to repeat.
 exports.reviewForBooking = async (req, res) => {
   const bookingId = Number(req.params.bookingId);
   const requestId = Number(req.params.requestId);
@@ -131,7 +143,7 @@ exports.reviewForBooking = async (req, res) => {
   try {
     const visit = await _visitBookings(bookingId);
     const [found] = await db.execute(
-      `SELECT request_id, patient_id, status, converted_booking_id
+      `SELECT request_id, patient_id, status, converted_booking_id, reviewed_at
        FROM ip_prescription_requests WHERE request_id = ? LIMIT 1`,
       [requestId]
     );
@@ -139,18 +151,24 @@ exports.reviewForBooking = async (req, res) => {
     // Only a request of a patient on this visit; 404 so ids can't be probed.
     const visitRow = reqRow && visit.find((v) => Number(v.patient_id) === Number(reqRow.patient_id));
     const linkedHere = reqRow && visit.some((v) => Number(v.booking_id) === Number(reqRow.converted_booking_id));
-    if (!visitRow || (reqRow.status !== 'pending' && !linkedHere)) {
+    const open = reqRow && OPEN_STATUSES.includes(reqRow.status) && reqRow.reviewed_at == null;
+    if (!visitRow || (!open && !linkedHere)) {
       return res.status(404).json({ success: false, message: 'Prescription not found' });
+    }
+    const bookingIdForPatient = Number(visitRow.booking_id);
+    // Already reviewed (or converted by the admin team) for this visit: done.
+    if (!open) {
+      return res.json({ success: true, requestId, status: 'reviewed', bookingId: Number(reqRow.converted_booking_id) });
     }
 
     await db.execute(
       `UPDATE ip_prescription_requests
-         SET status = 'reviewed', reviewed_by = ?, reviewed_at = NOW(),
+         SET reviewed_by = ?, reviewed_at = NOW(),
              converted_booking_id = ?, admin_notes = COALESCE(?, admin_notes)
        WHERE request_id = ?`,
-      [req.user?.userId ?? req.user?.user_id ?? null, Number(visitRow.booking_id), notes, requestId]
+      [req.user?.userId ?? req.user?.user_id ?? null, bookingIdForPatient, notes, requestId]
     );
-    res.json({ success: true, requestId, status: 'reviewed', bookingId: Number(visitRow.booking_id) });
+    res.json({ success: true, requestId, status: 'reviewed', bookingId: bookingIdForPatient });
   } catch (err) {
     console.error('❌ prescriptionRequest.reviewForBooking FAILED:', err.message);
     res.status(500).json({ success: false, message: 'Server error' });

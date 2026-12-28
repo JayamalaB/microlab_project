@@ -213,6 +213,6 @@ describe('Collection photo integration (real wire)', () => {
     });
     expect(res.status).toBe(201);
     const insertCall = db.execute.mock.calls.find(c => c[0].includes('ip_booking_documents') && c[0].includes('collection_proof'));
-    expect(insertCall[1]).toEqual(['900', 501, 'https://cdn.example.com/uploads/900_proof.jpg', '900_proof.jpg', 501]);
+    expect(insertCall[1]).toEqual(['900', 501, 'https://cdn.example.com/uploads/900_proof.jpg', '900_proof.jpg', 501, 'technician']);
   });
 });

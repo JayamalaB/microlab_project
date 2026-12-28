@@ -1,4 +1,4 @@
-// Doctor prescriptions (ip_prescription_requests) on a technician's visit:
+// Test prescriptions (ip_prescription_requests) on a technician's visit:
 //   GET   /api/prescription-requests/booking/:bookingId
 //   PATCH /api/prescription-requests/booking/:bookingId/:requestId/review
 // Booking access has its own tests (accessControl); here it is let through.
@@ -32,7 +32,7 @@ describe('GET /booking/:bookingId', () => {
     expect(res.status).toBe(403);
   });
 
-  test("lists the visit patients' pending and linked doctor prescriptions", async () => {
+  test("lists the visit patients' open and linked test prescriptions", async () => {
     primeAuthCheck(db, techToken);
     db.execute
       .mockResolvedValueOnce([VISIT])
@@ -45,10 +45,30 @@ describe('GET /booking/:bookingId', () => {
     expect(res.status).toBe(200);
     expect(res.body.requests).toEqual([expect.objectContaining({
       request_id: 55, patient_name: 'Meena', file_paths: ['https://cdn.example.com/a.jpg'],
+      status: 'pending', lab_status: 'pending',
     })]);
     const [sql, params] = db.execute.mock.calls.at(-1);
-    expect(sql).toMatch(/r\.status = 'pending' OR r\.converted_booking_id IN/);
+    expect(sql).toMatch(/r\.status IN \('pending', 'called', 'booking_pending'\) AND r\.reviewed_at IS NULL/);
+    expect(sql).toMatch(/OR r\.converted_booking_id IN/);
     expect(params).toEqual([501, 502, 900, 901]);
+  });
+
+  test('admin "called" is still to review; a reviewed or converted one shows as reviewed', async () => {
+    primeAuthCheck(db, techToken);
+    db.execute
+      .mockResolvedValueOnce([VISIT])
+      .mockResolvedValueOnce([[
+        { request_id: 60, patient_id: 501, status: 'called', reviewed_at: null, file_paths: '[]' },
+        { request_id: 61, patient_id: 501, status: 'pending', reviewed_at: '2026-12-28 10:00:00', converted_booking_id: 900, file_paths: '[]' },
+        { request_id: 62, patient_id: 502, status: 'converted', reviewed_at: null, converted_booking_id: 901, file_paths: '[]' },
+      ]]);
+    const res = await request(app).get('/api/prescription-requests/booking/900')
+      .set('Authorization', `Bearer ${techToken}`);
+    expect(res.body.requests.map((r) => [r.request_id, r.status, r.lab_status])).toEqual([
+      [60, 'pending', 'called'],
+      [61, 'reviewed', 'pending'],
+      [62, 'reviewed', 'converted'],
+    ]);
   });
 
   test('no table yet: an empty list, not an error', async () => {
@@ -63,19 +83,46 @@ describe('GET /booking/:bookingId', () => {
 });
 
 describe('PATCH /booking/:bookingId/:requestId/review', () => {
-  test("marks it reviewed and links it to that patient's booking on the visit", async () => {
+  test("records the review and links it to that patient's booking, without changing status", async () => {
     primeAuthCheck(db, techToken);
     db.execute
       .mockResolvedValueOnce([VISIT])
-      .mockResolvedValueOnce([[{ request_id: 55, patient_id: 502, status: 'pending', converted_booking_id: null }]])
+      .mockResolvedValueOnce([[{ request_id: 55, patient_id: 502, status: 'pending', converted_booking_id: null, reviewed_at: null }]])
       .mockResolvedValueOnce([{ affectedRows: 1 }]);
     const res = await request(app).patch('/api/prescription-requests/booking/900/55/review')
       .set('Authorization', `Bearer ${techToken}`).send({ notes: '  CBC, TSH advised ' });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ success: true, requestId: 55, status: 'reviewed', bookingId: 901 });
     const [sql, params] = db.execute.mock.calls.at(-1);
-    expect(sql).toMatch(/SET status = 'reviewed'/);
+    // The live status enum has no 'reviewed' value — status must not be written.
+    expect(sql).not.toMatch(/status\s*=/);
+    expect(sql).toMatch(/reviewed_by = \?, reviewed_at = NOW\(\)/);
+    expect(params[0]).toEqual(expect.any(Number)); // the technician's user id
     expect(params.slice(1)).toEqual([901, 'CBC, TSH advised', 55]);
+  });
+
+  test('a request the admin team marked "booking_pending" can still be reviewed', async () => {
+    primeAuthCheck(db, techToken);
+    db.execute
+      .mockResolvedValueOnce([VISIT])
+      .mockResolvedValueOnce([[{ request_id: 58, patient_id: 501, status: 'booking_pending', converted_booking_id: null, reviewed_at: null }]])
+      .mockResolvedValueOnce([{ affectedRows: 1 }]);
+    const res = await request(app).patch('/api/prescription-requests/booking/900/58/review')
+      .set('Authorization', `Bearer ${techToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.bookingId).toBe(900);
+  });
+
+  test('reviewing again on the same visit succeeds without a second update', async () => {
+    primeAuthCheck(db, techToken);
+    db.execute
+      .mockResolvedValueOnce([VISIT])
+      .mockResolvedValueOnce([[{ request_id: 59, patient_id: 501, status: 'pending', converted_booking_id: 900, reviewed_at: '2026-12-28 10:00:00' }]]);
+    const res = await request(app).patch('/api/prescription-requests/booking/900/59/review')
+      .set('Authorization', `Bearer ${techToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ success: true, requestId: 59, status: 'reviewed', bookingId: 900 });
+    expect(db.execute.mock.calls.some(([s]) => /UPDATE ip_prescription_requests/.test(s))).toBe(false);
   });
 
   test("another patient's prescription is not found (404)", async () => {
@@ -93,7 +140,7 @@ describe('PATCH /booking/:bookingId/:requestId/review', () => {
     primeAuthCheck(db, techToken);
     db.execute
       .mockResolvedValueOnce([VISIT])
-      .mockResolvedValueOnce([[{ request_id: 57, patient_id: 501, status: 'reviewed', converted_booking_id: 333 }]]);
+      .mockResolvedValueOnce([[{ request_id: 57, patient_id: 501, status: 'pending', converted_booking_id: 333, reviewed_at: '2026-12-20 09:00:00' }]]);
     const res = await request(app).patch('/api/prescription-requests/booking/900/57/review')
       .set('Authorization', `Bearer ${techToken}`);
     expect(res.status).toBe(404);
