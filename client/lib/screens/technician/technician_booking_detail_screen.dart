@@ -1518,24 +1518,23 @@ Future<void> _confirmSampleChecklist() async {
       ),
   ];
 
-  final result = await showSampleChecklistSheet(context: context, groups: groups, prescriptions: rxItems);
+  // A tick in the sheet saves at once, so Manage Booking shows it verified /
+  // reviewed even if the sheet is then closed.
+  Future<bool> saveRx(SampleChecklistPrescription rx) async {
+    if (rxDocs.containsKey(rx.id)) return _markDocsVerified(only: rxDocs[rx.id]);
+    final r = rxDoctor[rx.id];
+    if (r == null) return false;
+    final ok = await _reviewDoctorRx(r);
+    if (!ok && mounted) AppMessages.error(context, 'Couldn\'t mark ${rx.patientName}\'s test prescription reviewed.');
+    return ok;
+  }
+
+  final result = await showSampleChecklistSheet(
+      context: context, groups: groups, prescriptions: rxItems, onPrescriptionCheck: saveRx);
   if (result == null || !mounted) return;
 
   setState(() => _sampleSubmitting = true);
   try {
-    // Prescriptions first: a doctor prescription that can't be verified stops
-    // here; a test prescription that can't be saved is only reported.
-    for (final rx in rxItems.where((r) => r.checked)) {
-      if (rxDocs.containsKey(rx.id)) {
-        final ok = await _markDocsVerified(only: rxDocs[rx.id]);
-        if (!mounted || !ok) return;
-      } else if (rxDoctor.containsKey(rx.id)) {
-        final ok = await _reviewDoctorRx(rxDoctor[rx.id]!);
-        if (!mounted) return;
-        if (!ok) AppMessages.warning(context, 'Couldn\'t mark ${rx.patientName}\'s test prescription reviewed.');
-      }
-    }
-
     // Save what changed, test by test.
     final before = {for (final g in groups) for (final i in g.items) i.bookingItemId: i};
     for (final i in result) {
@@ -3175,34 +3174,16 @@ void _resumeJourney() {
     return ok;
   }
 
-  Future<void> _askReviewDoctorRx(Map<String, dynamic> r) async {
-    final ctrl = TextEditingController();
-    final go = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => TechDialog(
-        icon: Icons.fact_check_outlined,
-        title: 'Mark as reviewed?',
-        message: 'You have checked ${_rxPatientName(r)}\'s test prescription.',
-        content: TextField(
-          controller: ctrl,
-          maxLength: 500,
-          textCapitalization: TextCapitalization.sentences,
-          decoration: const InputDecoration(
-            isDense: true,
-            labelText: 'Advised tests / note (optional)',
-          ),
-        ),
-        actions: [
-          TechButton.secondary(label: 'Cancel', compact: true, onPressed: () => Navigator.pop(ctx, false)),
-          TechButton(label: 'Reviewed', compact: true, onPressed: () => Navigator.pop(ctx, true)),
-        ],
-      ),
-    );
-    final notes = ctrl.text;
-    ctrl.dispose();
-    if (go != true || !mounted) return;
-    final ok = await _reviewDoctorRx(r, notes: notes);
+  // Request ids being saved, so the button shows a spinner and can't double-fire.
+  final Set<int> _rxReviewing = {};
+
+  Future<void> _markDoctorRxReviewed(Map<String, dynamic> r) async {
+    final id = (r['request_id'] as num?)?.toInt() ?? 0;
+    if (_rxReviewing.contains(id)) return;
+    setState(() => _rxReviewing.add(id));
+    final ok = await _reviewDoctorRx(r);
     if (!mounted) return;
+    setState(() => _rxReviewing.remove(id));
     ok
         ? AppMessages.success(context, 'Test prescription marked reviewed')
         : AppMessages.error(context, 'Couldn\'t save the review — please try again.');
@@ -3213,6 +3194,7 @@ void _resumeJourney() {
     final reviewed = r['status'] != 'pending';
     final note = (r['notes'] as String? ?? '').trim();
     final advised = (r['admin_notes'] as String? ?? '').trim();
+    final busy = _rxReviewing.contains((r['request_id'] as num?)?.toInt() ?? 0);
     return Container(
       margin: const EdgeInsets.only(bottom: TechSpace.sm),
       padding: const EdgeInsets.all(10),
@@ -3223,41 +3205,62 @@ void _resumeJourney() {
       ),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Row(children: [
+          if (urls.isNotEmpty) ...[
+            GestureDetector(
+              onTap: () => _viewDoctorRx(r, 0),
+              child: Stack(children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(8),
+                  child: Image.network(urls.first, width: 56, height: 56, fit: BoxFit.cover,
+                      errorBuilder: (_, __, ___) => Container(
+                          width: 56, height: 56, color: TechColors.surfaceMuted,
+                          child: const Icon(Icons.broken_image, color: AppColors.textHint))),
+                ),
+                if (urls.length > 1)
+                  Positioned(
+                    right: 3, bottom: 3,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                      decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(6)),
+                      child: Text('+${urls.length - 1}',
+                          style: const TextStyle(color: Colors.white, fontSize: 11, fontWeight: FontWeight.w700)),
+                    ),
+                  ),
+              ]),
+            ),
+            const SizedBox(width: 10),
+          ],
           Expanded(
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(_rxPatientName(r), style: TechText.cardTitle, overflow: TextOverflow.ellipsis),
-              Text('Uploaded ${_shortDate(r['created_at'])} · ${urls.length} image${urls.length == 1 ? '' : 's'}',
+              Text(_rxPatientName(r), style: TechText.cardTitle),
+              Text('${_shortDate(r['created_at'])} · ${urls.length} image${urls.length == 1 ? '' : 's'}',
                   style: TechText.caption),
             ]),
           ),
+          const SizedBox(width: 8),
           if (reviewed)
-            const TechStatusChip(label: 'Reviewed', icon: Icons.check_circle_rounded, tone: TechTone.success)
+            const Tooltip(
+              message: 'Reviewed',
+              child: Icon(Icons.check_circle_rounded, color: TechColors.brand, size: 26),
+            )
+          else if (busy)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 12),
+              child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+            )
           else if (!_isFinalized)
-            TechButton(label: 'Mark reviewed', compact: true, expand: false, onPressed: () => _askReviewDoctorRx(r))
+            TextButton.icon(
+              onPressed: () => _markDoctorRxReviewed(r),
+              icon: const Icon(Icons.fact_check_outlined, size: 18),
+              label: const Text('Review'),
+              style: TextButton.styleFrom(
+                foregroundColor: TechColors.brand,
+                visualDensity: VisualDensity.compact,
+              ),
+            )
           else
             const TechStatusChip(label: 'Not reviewed', tone: TechTone.warning),
         ]),
-        if (urls.isNotEmpty) ...[
-          const SizedBox(height: TechSpace.sm),
-          SizedBox(
-            height: 64,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              itemCount: urls.length,
-              separatorBuilder: (_, __) => const SizedBox(width: 8),
-              itemBuilder: (_, i) => GestureDetector(
-                onTap: () => _viewDoctorRx(r, i),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
-                  child: Image.network(urls[i], width: 64, height: 64, fit: BoxFit.cover,
-                      errorBuilder: (_, __, ___) => Container(
-                          width: 64, height: 64, color: TechColors.surfaceMuted,
-                          child: const Icon(Icons.broken_image, color: AppColors.textHint))),
-                ),
-              ),
-            ),
-          ),
-        ],
         if (note.isNotEmpty) ...[
           const SizedBox(height: 6),
           Text('Patient note: $note', style: TechText.caption),
@@ -5025,24 +5028,12 @@ void _resumeJourney() {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      // Name gets the row to itself (bar Verify) so it's never cut;
+                      // the status chips sit on the line below.
                       Row(children: [
-                        Flexible(
-                          child: Text(pname, style: TechText.cardTitle, overflow: TextOverflow.ellipsis),
+                        Expanded(
+                          child: Text(pname, style: TechText.cardTitle),
                         ),
-                        if (needsDoc && patientDocs.isEmpty) ...[
-                          const SizedBox(width: TechSpace.sm),
-                          const TechStatusChip(label: 'REQUIRED', tone: TechTone.warning),
-                        ],
-                        // The customer attached a prescription at booking.
-                        if (patientDocs.any((d) => d.byCustomer)) ...[
-                          const SizedBox(width: TechSpace.sm),
-                          const TechStatusChip(
-                            label: 'Uploaded by customer',
-                            icon: Icons.person_outline_rounded,
-                            tone: TechTone.success,
-                          ),
-                        ],
-                        const Spacer(),
                         // Verify this patient's prescription on its own.
                         if (patientDocs.any((d) => d.docId != null && !d.isVerified))
                           TextButton.icon(
@@ -5057,6 +5048,20 @@ void _resumeJourney() {
                         else if (patientDocs.isNotEmpty && patientDocs.every((d) => d.isVerified))
                           const TechStatusChip(label: 'Verified', icon: Icons.verified_rounded, tone: TechTone.success),
                       ]),
+                      if ((needsDoc && patientDocs.isEmpty) || patientDocs.any((d) => d.byCustomer)) ...[
+                        const SizedBox(height: TechSpace.xs),
+                        Wrap(spacing: TechSpace.sm, runSpacing: 4, children: [
+                          if (needsDoc && patientDocs.isEmpty)
+                            const TechStatusChip(label: 'REQUIRED', tone: TechTone.warning),
+                          // The customer attached a prescription at booking.
+                          if (patientDocs.any((d) => d.byCustomer))
+                            const TechStatusChip(
+                              label: 'Uploaded by customer',
+                              icon: Icons.person_outline_rounded,
+                              tone: TechTone.success,
+                            ),
+                        ]),
+                      ],
                       const SizedBox(height: TechSpace.sm),
                       if (patientDocs.isEmpty)
                         canUpload

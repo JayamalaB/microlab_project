@@ -69,11 +69,14 @@ const _kOther = 'Other';
 /// when every test is settled and every required prescription is verified.
 /// Returns the final state of every item (only on Confirm), or null when
 /// closed. On Confirm the [prescriptions] passed in are updated in place
-/// with what was ticked.
+/// with what was ticked. With [onPrescriptionCheck], a tick is saved at once
+/// (and stays, locked, even if the sheet is closed); it returns false when the
+/// save failed, and the tick is undone.
 Future<List<SampleChecklistItem>?> showSampleChecklistSheet({
   required BuildContext context,
   required List<SampleChecklistGroup> groups,
   List<SampleChecklistPrescription> prescriptions = const [],
+  Future<bool> Function(SampleChecklistPrescription rx)? onPrescriptionCheck,
 }) {
   return showModalBottomSheet<List<SampleChecklistItem>>(
     context: context,
@@ -89,7 +92,7 @@ Future<List<SampleChecklistItem>?> showSampleChecklistSheet({
             : 'Verify each prescription, then mark each test. A test not collected needs a reason.',
         scrollable: false,
         padding: const EdgeInsets.fromLTRB(TechSpace.gutter, 0, TechSpace.gutter, TechSpace.md),
-        child: _SampleChecklist(groups: groups, prescriptions: prescriptions),
+        child: _SampleChecklist(groups: groups, prescriptions: prescriptions, onPrescriptionCheck: onPrescriptionCheck),
       ),
     ),
   );
@@ -98,7 +101,8 @@ Future<List<SampleChecklistItem>?> showSampleChecklistSheet({
 class _SampleChecklist extends StatefulWidget {
   final List<SampleChecklistGroup> groups;
   final List<SampleChecklistPrescription> prescriptions;
-  const _SampleChecklist({required this.groups, this.prescriptions = const []});
+  final Future<bool> Function(SampleChecklistPrescription rx)? onPrescriptionCheck;
+  const _SampleChecklist({required this.groups, this.prescriptions = const [], this.onPrescriptionCheck});
 
   @override
   State<_SampleChecklist> createState() => _SampleChecklistState();
@@ -113,6 +117,28 @@ class _SampleChecklistState extends State<_SampleChecklist> {
   late final List<SampleChecklistPrescription> _rx = [for (final r in widget.prescriptions) r.copy()];
   // Items whose "Other" reason box is open, with its text controller.
   final Map<SampleChecklistItem, TextEditingController> _other = {};
+  // Prescriptions whose tick is being saved.
+  final Set<SampleChecklistPrescription> _rxSaving = {};
+
+  Future<void> _tickRx(int k, bool v) async {
+    final r = _rx[k];
+    final save = widget.onPrescriptionCheck;
+    if (save == null) {
+      setState(() => r.checked = v);
+      return;
+    }
+    if (!v || r.checked || _rxSaving.contains(r)) return; // a saved tick can't be undone
+    setState(() => _rxSaving.add(r));
+    final ok = await save(widget.prescriptions[k]);
+    if (!mounted) return;
+    setState(() {
+      _rxSaving.remove(r);
+      if (ok) {
+        r.checked = true;
+        widget.prescriptions[k].checked = true;
+      }
+    });
+  }
 
   Iterable<SampleChecklistItem> get _all => _groups.expand((g) => g.items);
 
@@ -189,7 +215,7 @@ class _SampleChecklistState extends State<_SampleChecklist> {
               children: [
                 if (_rx.isNotEmpty) ...[
                   _sectionLabel('Prescriptions'),
-                  for (final r in _rx) _rxRow(r),
+                  for (var k = 0; k < _rx.length; k++) _rxRow(k),
                   _sectionLabel('Tests'),
                 ],
                 for (final g in _groups) ...[
@@ -313,7 +339,10 @@ class _SampleChecklistState extends State<_SampleChecklist> {
             style: TechText.caption.copyWith(fontWeight: FontWeight.w800, letterSpacing: 0.6)),
       );
 
-  Widget _rxRow(SampleChecklistPrescription r) {
+  Widget _rxRow(int k) {
+    final r = _rx[k];
+    final saving = _rxSaving.contains(r);
+    final locked = widget.onPrescriptionCheck != null && r.checked;
     final tone = r.checked ? TechColors.brand : (r.required ? TechColors.warning : TechColors.border);
     return Container(
       margin: const EdgeInsets.only(bottom: TechSpace.sm),
@@ -348,12 +377,18 @@ class _SampleChecklistState extends State<_SampleChecklist> {
               Text('Optional — does not block', style: TechText.caption.copyWith(fontStyle: FontStyle.italic)),
           ]),
         ),
-        FilterChip(
-          label: Text(r.required ? 'Verified' : 'Reviewed', style: const TextStyle(fontSize: 12)),
-          selected: r.checked,
-          visualDensity: VisualDensity.compact,
-          onSelected: (v) => setState(() => r.checked = v),
-        ),
+        if (saving)
+          const Padding(
+            padding: EdgeInsets.symmetric(horizontal: 18),
+            child: SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2)),
+          )
+        else
+          FilterChip(
+            label: Text(r.required ? 'Verified' : 'Reviewed', style: const TextStyle(fontSize: 12)),
+            selected: r.checked,
+            visualDensity: VisualDensity.compact,
+            onSelected: locked ? null : (v) => _tickRx(k, v),
+          ),
       ]),
     );
   }

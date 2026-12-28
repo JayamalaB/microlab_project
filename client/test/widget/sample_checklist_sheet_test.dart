@@ -152,4 +152,37 @@ void main() {
     await t.pumpAndSettle();
     expect(rx[0].checked, isFalse);
   });
+
+  testWidgets('with onPrescriptionCheck a tick saves at once and survives Cancel; a failed save is undone', (t) async {
+    final rx = [
+      SampleChecklistPrescription(id: 'docs:1', patientName: 'X', label: 'Doctor prescription',
+          imageUrls: const [], required: true),
+      SampleChecklistPrescription(id: 'req:2', patientName: 'Y', label: 'Test prescription',
+          imageUrls: const [], required: false),
+    ];
+    final saved = <String>[];
+    await t.pumpWidget(MaterialApp(home: Builder(builder: (ctx) => Center(child: ElevatedButton(
+      onPressed: () => showSampleChecklistSheet(context: ctx,
+          groups: [group('X', [item(1, 'CBC', collected: true)])], prescriptions: rx,
+          onPrescriptionCheck: (p) async {
+            saved.add(p.id);
+            return p.id == 'docs:1';
+          }),
+      child: const Text('open'),
+    )))));
+    await t.tap(find.text('open'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Verified'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Reviewed'));
+    await t.pumpAndSettle();
+    // A saved tick is locked: tapping again doesn't save twice.
+    await t.tap(find.text('Verified'));
+    await t.pumpAndSettle();
+    await t.tap(find.text('Cancel'));
+    await t.pumpAndSettle();
+    expect(saved, ['docs:1', 'req:2']);
+    expect(rx[0].checked, isTrue);
+    expect(rx[1].checked, isFalse);
+  });
 }
