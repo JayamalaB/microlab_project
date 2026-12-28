@@ -1096,6 +1096,7 @@ exports.getActiveBookings = async (req, res) => {
            SELECT 1 FROM ip_booking_items bi
            JOIN ip_products pr ON pr.product_id = bi.product_id
            WHERE bi.booking_id = tc.booking_id
+             AND bi.removed_at IS NULL
              AND pr.document_required IN (1, '1', 'yes')
          ) THEN 1 ELSE 0 END AS doc_required,
          CASE WHEN EXISTS(
@@ -2996,7 +2997,8 @@ exports.removeVisitMember = async (req, res) => {
       `SELECT
          (SELECT tc.collection_status FROM ip_technician_collection tc WHERE tc.booking_id = ? LIMIT 1) AS collection_status,
          (SELECT COUNT(*) FROM ip_booking_items bi
-           WHERE bi.booking_id = ? AND (bi.item_status IN ('collected','completed') OR bi.collected_at IS NOT NULL)) AS collected_items`,
+           WHERE bi.booking_id = ? AND bi.removed_at IS NULL
+             AND (bi.item_status IN ('collected','completed') OR bi.collected_at IS NOT NULL)) AS collected_items`,
       [bookingId, bookingId]
     );
     if (MEMBER_COLLECTED_STATUSES.includes(collected?.collection_status)

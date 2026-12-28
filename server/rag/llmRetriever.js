@@ -857,7 +857,7 @@ class LLMRetriever {
 
         try {
             const itemsSql = 'SELECT booking_id, product_name_snapshot, quantity ' +
-                `FROM ip_booking_items WHERE booking_id IN (${idList}) AND patient_id = '${pid}' ` +
+                `FROM ip_booking_items WHERE booking_id IN (${idList}) AND patient_id = '${pid}' AND removed_at IS NULL ` +
                 'ORDER BY booking_id, booking_item_id';
             console.log(`🔍 SQL: ${itemsSql}`);
             const [itemRows] = await db.pool.execute(itemsSql);

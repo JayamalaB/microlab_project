@@ -29,7 +29,7 @@ beforeEach(() => {
       return [[{ booking_id: 900, patient_id: 501, status: 'confirmed', total_amount: 750,
                  amount_paid: 0, payment_status: 'pending', amount_due: 750, collection_status: 'assigned' }]];
     }
-    if (/SELECT product_id, final_price FROM ip_booking_items/.test(sql)) return [KEPT];
+    if (/SELECT booking_item_id, product_id, final_price FROM ip_booking_items WHERE booking_id = \? AND removed_at IS NULL/.test(sql)) return [KEPT];
     if (/SUM\(final_price\)/.test(sql)) return [[{ items_total: 750 }]];
     return /^\s*SELECT/.test(sql) ? [[]] : [{}];
   });

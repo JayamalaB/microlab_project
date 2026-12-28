@@ -90,7 +90,7 @@ describe('IT-C002 — Customer Creates Booking (real server)', () => {
 
     // Booking item — correct package, correct booking_id.
     const itemInsertParams = conn.execute.mock.calls[5][1];
-    expect(itemInsertParams).toEqual([950, 7, 'Complete Blood Count', 501, 878, 878]);
+    expect(itemInsertParams).toEqual([950, 7, 'Complete Blood Count', 501, 878, 878, 501]); // + added_by_user_id
   });
 
   test('missing patientId is rejected before any transaction opens', async () => {

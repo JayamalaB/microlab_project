@@ -496,6 +496,7 @@ async function _uncheckedVisitItems(bookingId) {
             OR (p.visit_group_id IS NOT NULL AND b.visit_group_id = p.visit_group_id))
        AND b.deleted_at IS NULL
        AND b.status <> 'cancelled'
+       AND bi.removed_at IS NULL
        AND COALESCE(bi.item_status, 'pending') NOT IN ('collected', 'completed')
        AND (bi.pending_reason IS NULL OR TRIM(bi.pending_reason) = '')
      ORDER BY b.booking_id, bi.booking_item_id`,
@@ -1989,7 +1990,7 @@ async function _runBookingRequest(io, socket, data = {}) {
     `SELECT EXISTS(
        SELECT 1 FROM ip_booking_items bi
        JOIN ip_products pr ON pr.product_id = bi.product_id
-       WHERE bi.booking_id = ? AND pr.document_required IN (1, '1', 'yes')
+       WHERE bi.booking_id = ? AND bi.removed_at IS NULL AND pr.document_required IN (1, '1', 'yes')
      ) AS doc_required,
      (SELECT b.notes        FROM ip_bookings b WHERE b.booking_id = ?) AS notes,
      (SELECT b.reference_no FROM ip_bookings b WHERE b.booking_id = ?) AS reference_no,
