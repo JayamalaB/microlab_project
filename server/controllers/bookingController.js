@@ -1676,7 +1676,7 @@ exports.getItems = async (req, res) => {
 // item_status = 'completed' must also match 'collected'.
 //
 // body.reason (optional, with 'pending'): why the test was not collected —
-// "Patient refused", "Sample not possible", or the technician's own words.
+// "Patient refused", "Sample not collected", or the technician's own words.
 // Saved in pending_reason; ticking the test clears it. Before the
 // pending_reason migration is run the reason is not stored (logged only).
 const PENDING_REASON_MAX = 255;
@@ -1741,12 +1741,21 @@ exports.saveCollectionProofPhoto = async (req, res) => {
     }
     const uploadedBy = req.user.user_id ?? req.user.userId ?? null;
     const fileName = imageUrl.split('/').pop().split('?')[0] || 'collection_proof.jpg';
-    const [result] = await db.execute(
+    // Same role rule as savePrescription: technician tokens carry userId.
+    const uploadedByRole = req.user.userId != null ? 'technician' : 'customer';
+    const params = [bookingId, booking.patient_id, imageUrl, fileName, uploadedBy];
+    // Old INSERT until the uploaded_by_role column (create_user_sessions.sql) exists.
+    const [result] = await userSessions.withSchemaFallback(db, 'execute',
+      `INSERT INTO ip_booking_documents
+         (booking_id, booking_item_id, patient_id, file_path, file_name,
+          file_description, uploaded_by, uploaded_by_role, doc_status, created_at)
+       VALUES (?, NULL, ?, ?, ?, 'collection_proof', ?, ?, 'pending_review', NOW())`,
+      [...params, uploadedByRole],
       `INSERT INTO ip_booking_documents
          (booking_id, booking_item_id, patient_id, file_path, file_name,
           file_description, uploaded_by, doc_status, created_at)
        VALUES (?, NULL, ?, ?, ?, 'collection_proof', ?, 'pending_review', NOW())`,
-      [bookingId, booking.patient_id, imageUrl, fileName, uploadedBy]
+      params
     );
 
     // No individual Jayamala sync here — the collection photo now reaches

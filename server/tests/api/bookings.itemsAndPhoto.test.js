@@ -150,7 +150,27 @@ describe('POST /api/bookings/:bookingId/collection-photo', () => {
     const [insertSql, insertParams] = db.execute.mock.calls[2];
     expect(insertSql).toMatch(/'collection_proof'/);
     expect(insertParams).toContain('900_proof.jpg'); // query-string stripped from the derived filename
+    expect(insertSql).toMatch(/uploaded_by_role/);
+    expect(insertParams[insertParams.length - 1]).toBe('technician');
     expect(clientSync.syncBookingToClient).not.toHaveBeenCalled();
+  });
+
+  test('falls back to the old INSERT while uploaded_by_role does not exist yet', async () => {
+    primeAuthCheck(db, token);
+    db.execute
+      .mockResolvedValueOnce([[{ patient_id: 501 }]])
+      .mockRejectedValueOnce(Object.assign(new Error("Unknown column 'uploaded_by_role'"), { code: 'ER_BAD_FIELD_ERROR', errno: 1054 }))
+      .mockResolvedValueOnce([{ insertId: 13 }]);
+
+    const res = await request(app).post('/api/bookings/900/collection-photo')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ imageUrl: 'https://cdn.example.com/uploads/900_proof.jpg' });
+
+    expect(res.status).toBe(201);
+    expect(res.body.docId).toBe(13);
+    const [legacySql] = db.execute.mock.calls[3];
+    expect(legacySql).not.toMatch(/uploaded_by_role/);
+    expect(legacySql).toMatch(/'collection_proof'/);
   });
 });
 

@@ -117,3 +117,11 @@ test('older app is not checked for prescriptions', async () => {
   await flush();
   expect(statusWrites()).toBe(1);
 });
+
+test('a removed test (soft-deleted) is not counted as unchecked', async () => {
+  const t = connect();
+  await t.handlers.sample_collected({ bookingId: 707, technicianId: 4301, checklist: true });
+  await flush();
+  const [sql] = db.execute.mock.calls.find(([s]) => /AND \(bi\.pending_reason IS NULL/.test(s));
+  expect(sql).toMatch(/AND bi\.removed_at IS NULL/);
+});
