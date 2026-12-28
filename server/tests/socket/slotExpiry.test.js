@@ -145,6 +145,37 @@ describe('no dispatch once the slot has started', () => {
     expect(offersTo('s-x-5')).toBe(0);
   });
 
+  test('accept tapped after the slot started: refused, popup closed, request expired, search stopped', async () => {
+    const tech = await online('s-x-7', 4401, 13.05);
+    await online('s-x-8', 4402, 13.20);
+    await request(74007);
+    expect(offersTo('s-x-7')).toBe(1);
+    slots.set(74007, PAST); // slot start reached while the offer is on the phone
+    await tech.handlers.booking_accepted({ bookingId: 74007, technicianId: 4401, technicianName: 'Tech 4401' });
+    await flush();
+    const sqls = db.execute.mock.calls.map(([s]) => s);
+    expect(sqls.some((s) => /INSERT INTO ip_technician_collection/.test(s))).toBe(false);
+    expect(sqls.some((s) => /UPDATE ip_bookings\s+SET status = 'assigned'/.test(s))).toBe(false);
+    expect(sqls.some((s) => /UPDATE ip_booking_requests SET request_status = 'expired'/.test(s))).toBe(true);
+    expect(tech.emitted).toContainEqual(['booking_cancelled', { bookingId: 74007 }]);
+    expect(sent).toContainEqual(['74007', 'booking_timeout', { bookingId: 74007, reason: 'slot_passed' }]);
+    expect(offersTo('s-x-8')).toBe(0); // search stopped: nobody else is offered it
+    // A refused accept leaves nothing claimed: the admin can still assign it.
+    await tech.handlers.booking_accepted({ bookingId: 74007, technicianId: 4401, technicianName: 'Tech 4401' });
+    expect(db.execute.mock.calls.some(([s]) => /INSERT INTO ip_technician_collection/.test(s))).toBe(false);
+  });
+
+  test('accept tapped before the slot started: assigned exactly as before', async () => {
+    const tech = await online('s-x-9', 4401, 13.05);
+    await request(74008);
+    await tech.handlers.booking_accepted({ bookingId: 74008, technicianId: 4401, technicianName: 'Tech 4401' });
+    await flush();
+    const sqls = db.execute.mock.calls.map(([s]) => s);
+    expect(sqls.some((s) => /INSERT INTO ip_technician_collection/.test(s))).toBe(true);
+    expect(tech.emitted).not.toContainEqual(['booking_cancelled', { bookingId: 74008 }]);
+    bookingSocket.freeTechnician(4401, 74008);
+  });
+
   test('restart recovery skips an expired booking and restarts an open one', async () => {
     slots.set(74005, PAST);
     const base = db.execute.getMockImplementation();

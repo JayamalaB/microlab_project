@@ -2793,6 +2793,32 @@ module.exports = function bookingSocket(io, socket) {
       console.error(`❌ [booking_accepted] status check failed booking=${bookingId}: ${e.message}`);
     }
 
+    // Strict slot expiry (0 minutes): an offer still open on a phone when the
+    // slot starts can no longer be accepted. The popup closes, the request is
+    // expired, any search still running stops, and the booking stays pending
+    // for the admin. A failed lookup never blocks the accept. Admin manual
+    // assignment does not come through here, so it is not affected.
+    if (technicianId && !driverId) {
+      const slot = await _bookingSlotExpiry(bookingId);
+      if (slot.expired) {
+        acceptedBookings.delete(bookingId);
+        dlog(bookingId, 'ACCEPT_REFUSED', `${actorName}(${actorId}) -- slot ${slot.date ?? '?'} ${slot.time ?? ''} already started`);
+        socket.emit('booking_cancelled', { bookingId });
+        dbRun(
+          `UPDATE ip_booking_requests SET request_status = 'expired', updated_at = NOW()
+           WHERE booking_id = ? AND technician_id = ? AND request_status = 'pending'`,
+          [bookingId, technicianId]
+        );
+        const running = dispatchQueues.get(bookingId);
+        if (running && !running._claiming) {
+          _notifyPatient(io, bookingId, 'booking_timeout', { bookingId, reason: 'slot_passed' });
+          _stopDispatch(io, bookingId);
+        }
+        _logSlotPassed(bookingId, slot, 'accept refused');
+        return;
+      }
+    }
+
     // Self-booking rule (see _dispatchAttempt): refuse a technician accepting
     // a booking made on their own customer account, e.g. from an old push.
     if (technicianId && !driverId && await _isOwnBooking(technicianId, bookingId)) {
