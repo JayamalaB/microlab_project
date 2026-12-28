@@ -2545,9 +2545,9 @@ exports.addCustomerBooking = async (req, res) => {
         totalAmount += finalPrice;
         await conn.execute(
           `INSERT INTO ip_booking_items
-             (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-          [parentBookingId, prod.product_id, prod.product_name, patientId, unitPrice, finalPrice]
+             (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'technician', ?, NOW())`,
+          [parentBookingId, prod.product_id, prod.product_name, patientId, unitPrice, finalPrice, req.user.userId]
         );
       }
     }
@@ -2821,9 +2821,9 @@ exports.addVisitMember = async (req, res) => {
       for (const prod of resolvedProducts) {
         await conn.execute(
           `INSERT INTO ip_booking_items
-             (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, NOW())`,
-          [newBookingId, prod.product_id, prod.product_name, patientId, prod.price, prod.price]
+             (booking_id, product_id, product_name_snapshot, patient_id, unit_price, final_price, added_by_role, added_by_user_id, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, 'technician', ?, NOW())`,
+          [newBookingId, prod.product_id, prod.product_name, patientId, prod.price, prod.price, req.user.userId]
         );
       }
 
