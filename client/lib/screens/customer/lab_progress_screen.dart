@@ -9,6 +9,7 @@ import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 
 enum _LabStage { pending, active, done }
 
@@ -149,7 +150,14 @@ class _LabProgressScreenState extends State<LabProgressScreen> {
         ),
         body: SafeArea(
           top: false,
+          // Pull-to-refresh: reload the lab status (live updates keep coming
+          // through the socket as before).
+          child: PullToRefresh(
+          color: AppColors.brandGreen,
+          scrollable: true,
+          onRefresh: _fetchLabStatus,
           child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.all(CxSpace.gutter),
           child: Center(
           child: ConstrainedBox(
@@ -271,7 +279,7 @@ class _LabProgressScreenState extends State<LabProgressScreen> {
           ),
           ),
           ),
-          ),
+          )),
         ),
       ),
       ),

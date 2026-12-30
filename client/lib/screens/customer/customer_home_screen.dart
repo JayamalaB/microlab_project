@@ -20,6 +20,7 @@ import 'support_chatbot.dart';
 import 'saved_addresses_screen.dart';
 import 'package:microlab/widgets/skeleton_loader.dart';
 import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
 import 'package:microlab/widgets/customer/home_banner_slider.dart';
 
@@ -71,9 +72,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     WidgetsBinding.instance.addObserver(this);
   }
 
+  // Reload on return only after 30 s or more away (utils/refresh_helper.dart).
+  final _resume = ResumeReloadGate();
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (_resume.shouldReload(state)) {
       _loadPatients();
       _loadRecentBooking();
     }
@@ -719,6 +723,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                   members: _members,
                   accountName: _accountName,
                   embedded: true,
+                  onRefresh: _loadPatients,
                   onAddMember: _openAddMember,
                   onEditMember: _openEditMember,
                   onViewMember: _viewMember,

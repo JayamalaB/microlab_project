@@ -49,6 +49,8 @@ class ProfileScreen extends StatelessWidget {
   final VoidCallback? onHealthRecords;
   final VoidCallback? onHelpSupport;
   final VoidCallback? onDeleteAccount;
+  // Pull-to-refresh: reloads the account and family members.
+  final Future<void> Function()? onRefresh;
   final bool embedded;
 
   const ProfileScreen({
@@ -69,6 +71,7 @@ class ProfileScreen extends StatelessWidget {
     this.onDeleteAccount,
     this.isVip = false,
     this.embedded = false,
+    this.onRefresh,
   });
 
   MemberModel? get _self {
@@ -114,7 +117,8 @@ class ProfileScreen extends StatelessWidget {
       ),
     );
 
-    final body = ListView(
+    final list = ListView(
+      physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 12, CxSpace.gutter, 80),
       children: [
         // ── Profile card ──────────────────────────────────────────────────────
@@ -300,6 +304,9 @@ class ProfileScreen extends StatelessWidget {
         const SizedBox(height: 8),
       ],
     );
+    final body = onRefresh == null
+        ? list
+        : RefreshIndicator(color: AppColors.brandGreen, onRefresh: onRefresh!, child: list);
 
     if (embedded) {
       return CustomerThemeScope(

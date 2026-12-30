@@ -7,6 +7,7 @@ import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/services/api_service.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/utils/legal_links.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
@@ -92,9 +93,12 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     if (techId > 0 && mounted) await _loadStats(techId);
   }
 
+  // Reload on return only after 30 s or more away (utils/refresh_helper.dart).
+  final _resume = ResumeReloadGate();
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) {
+    if (_resume.shouldReload(state)) {
       final prefs = SharedPreferences.getInstance();
       prefs.then((p) {
         final techId = p.getInt('user_id') ?? 0;

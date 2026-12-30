@@ -19,6 +19,7 @@ import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/models.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:http/http.dart' as http;
 import 'checkout_screen.dart';
 
@@ -101,6 +102,16 @@ class _BranchSelectionScreenState extends State<BranchSelectionScreen> {
     _pincodeFocus.dispose();
     _placeFocus.dispose();
     super.dispose();
+  }
+
+  // Pull-to-refresh: runs the branch lookup again with what is on screen —
+  // the typed pincode / area, else the GPS position. Typed text is kept.
+  Future<void> _pullRefresh() async {
+    if (_pincodeCtrl.text.trim().isNotEmpty || _placeCtrl.text.trim().isNotEmpty) {
+      await _lookup();
+    } else if (widget.patientLat != null && widget.patientLng != null) {
+      await _autoDetect();
+    }
   }
 
   // ── API call ───────────────────────────────────────────────────────────────
@@ -234,7 +245,12 @@ class _BranchSelectionScreenState extends State<BranchSelectionScreen> {
             child: Container(height: 1, color: AppColors.divider),
           ),
         ),
-        body: SingleChildScrollView(
+        body: PullToRefresh(
+          color: AppColors.brandGreen,
+          scrollable: true,
+          onRefresh: _pullRefresh,
+          child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
           padding: const EdgeInsets.fromLTRB(16, 24, 16, 40),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -409,7 +425,7 @@ class _BranchSelectionScreenState extends State<BranchSelectionScreen> {
               ),
             ],
           ),
-        ),
+        )),
       ),
     );
   }

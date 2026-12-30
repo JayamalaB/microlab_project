@@ -344,6 +344,16 @@ class ApiService {
   }
 
   static Future<List<Map<String, dynamic>>> getMyBookings() async {
+    try {
+      return await getMyBookingsOrThrow();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // Same list, but a failed request throws instead of looking like an empty
+  // list — for screens that must tell "couldn't refresh" from "no bookings".
+  static Future<List<Map<String, dynamic>>> getMyBookingsOrThrow() async {
     final token = await getToken();
     if (token == null) {
       debugPrint('[getMyBookings] No token — user not logged in');
@@ -363,10 +373,11 @@ class ApiService {
         return list;
       }
       debugPrint('[getMyBookings] success=false — ${body['message']}');
+      throw StateError('bookings request failed (HTTP ${res.statusCode})');
     } catch (e, st) {
       debugPrint('[getMyBookings] ERROR: $e\n$st');
+      rethrow;
     }
-    return [];
   }
 
   static Future<Map<String, dynamic>> createBooking(Map<String, dynamic> body) async {

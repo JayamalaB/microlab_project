@@ -7,6 +7,7 @@ import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/models/technician_booking.dart';
 import 'package:microlab/services/api_service.dart';
 import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/widgets/skeleton_loader.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
 
@@ -98,9 +99,35 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
     if (picked != null) setState(() => _dateFilter = picked);
   }
 
+  // Reloads keep the list on screen (utils/refresh_helper.dart): the
+  // skeleton and the error screen are for the first load only.
+  bool _loadedOnce = false;
+  final _refresh = KeepDataRefresh();
+
   Future<void> _loadHistory() async {
-    setState(() { _loading = true; _error = null; });
-    try {
+    if (!mounted) return;
+    if (KeepDataRefresh.fullLoading(hasData: _loadedOnce)) {
+      setState(() { _loading = true; _error = null; });
+    }
+    await _refresh.run(
+      context: context,
+      hasData: _loadedOnce,
+      load: _fetchHistory,
+      onEmptyError: (e) {
+        debugPrint('🔴 [HISTORY] EXCEPTION type=${e.runtimeType} msg=$e');
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+          _error = e is RefreshFailed
+              ? 'We couldn\'t load your job history. Please try again.'
+              : 'We couldn\'t load your job history. ${AppMessages.friendlyError(e)}';
+        });
+      },
+    );
+  }
+
+  Future<void> _fetchHistory() async {
+    {
       final prefs  = await SharedPreferences.getInstance();
       final techId = prefs.getInt('user_id') ?? 0;
       final token  = prefs.getString('auth_token') ?? '';
@@ -182,18 +209,12 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
             );
           }).toList();
           _loading = false;
+          _error = null;
+          _loadedOnce = true;
         });
       } else {
         debugPrint('🔴 [HISTORY] non-200 status=${res.statusCode} body=${res.body.substring(0, res.body.length.clamp(0, 200))}');
-        setState(() { _loading = false; _error = 'We couldn\'t load your job history. Please try again.'; });
-      }
-    } catch (e) {
-      debugPrint('🔴 [HISTORY] EXCEPTION type=${e.runtimeType} msg=$e');
-      if (mounted) {
-        setState(() {
-          _loading = false;
-          _error = 'We couldn\'t load your job history. ${AppMessages.friendlyError(e)}';
-        });
+        throw RefreshFailed('HTTP ${res.statusCode}');
       }
     }
   }

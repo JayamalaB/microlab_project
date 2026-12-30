@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/models.dart';
 import 'package:microlab/services/api_service.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'customer_dashboard_screen.dart';
 
 class OffersScreen extends StatefulWidget {
@@ -28,8 +29,9 @@ class _OffersScreenState extends State<OffersScreen> {
     _loadOffers();
   }
 
-  Future<void> _loadOffers() async {
-    setState(() => _loading = true);
+  // silent: a pull — the offers already on screen stay while reloading.
+  Future<void> _loadOffers({bool silent = false}) async {
+    if (!silent) setState(() => _loading = true);
     try {
       final result = await ApiService.getPackagesPage(offersOnly: true, limit: 100);
       if (mounted) setState(() { _offers = result.items; _loading = false; });
@@ -157,10 +159,18 @@ class _OffersScreenState extends State<OffersScreen> {
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : _filtered.isEmpty
-          ? const Center(
-              child: Text('No offers available',
-                  style: TextStyle(fontSize: 14, color: AppColors.textSecondary)))
-          : ListView.builder(
+          ? PullToRefresh(
+              color: AppColors.brandGreen,
+              onRefresh: () => _loadOffers(silent: true),
+              child: const Center(
+                  child: Text('No offers available',
+                      style: TextStyle(fontSize: 14, color: AppColors.textSecondary))))
+          : PullToRefresh(
+              color: AppColors.brandGreen,
+              scrollable: true,
+              onRefresh: () => _loadOffers(silent: true),
+              child: ListView.builder(
+              physics: const AlwaysScrollableScrollPhysics(),
               padding: EdgeInsets.fromLTRB(16, 16, 16, _cart.isNotEmpty ? 100 : 32),
               itemCount: _filtered.length,
               itemBuilder: (_, i) => _OfferCard(
@@ -169,7 +179,7 @@ class _OffersScreenState extends State<OffersScreen> {
                 inCart: _inCart(_filtered[i]),
                 onToggleCart: () => _toggleCart(_filtered[i]),
               ),
-            ),
+            )),
 
       // Proceed FAB - only when items selected
       floatingActionButton: _cart.isEmpty

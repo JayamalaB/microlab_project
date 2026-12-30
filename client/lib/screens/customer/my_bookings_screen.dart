@@ -25,6 +25,7 @@ import 'package:microlab/services/customer_refresh_notifier.dart';
 import 'package:microlab/services/razorpay_service.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/utils/phlebo_logger.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'booking_widgets.dart';
 import 'package:microlab/models.dart';
 import 'tracking_map_screen.dart';
@@ -82,30 +83,46 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
     _handedSub    = SocketService.instance.onHandedToLab.listen((_) => _loadBookings());
   }
 
+  // Reloads keep the list on screen (utils/refresh_helper.dart): the
+  // full-screen spinner and error are for the first load only.
+  bool _loadedOnce = false;
+  final _refresh = KeepDataRefresh();
+  final _resume  = ResumeReloadGate();
+
   Future<void> _loadBookings() async {
-    setState(() { _isLoading = true; _error = null; });
-    try {
-      final raw = await ApiService.getMyBookings();
-      debugPrint('[MyBookings] raw rows: ${raw.length}');
-      final mapped = <BookingModel>[];
-      for (final row in raw) {
-        try {
-          mapped.add(_fromApi(row));
-        } catch (e) {
-          debugPrint('[MyBookings] _fromApi failed for row: $row\nError: $e');
-        }
-      }
-      if (widget.initialBooking != null &&
-          !mapped.any((b) => b.id == widget.initialBooking!.id)) {
-        mapped.insert(0, widget.initialBooking!);
-      }
-      debugPrint('[MyBookings] mapped ${mapped.length} booking(s)');
-      setState(() { _bookings = mapped; _isLoading = false; });
-      _maybePromptFeedback();
-    } catch (e, st) {
-      debugPrint('[MyBookings] _loadBookings error: $e\n$st');
-      setState(() { _error = 'Could not load bookings'; _isLoading = false; });
+    if (!mounted) return;
+    if (KeepDataRefresh.fullLoading(hasData: _loadedOnce)) {
+      setState(() { _isLoading = true; _error = null; });
     }
+    await _refresh.run(
+      context: context,
+      hasData: _loadedOnce,
+      load: _fetchBookings,
+      onEmptyError: (_) {
+        if (mounted) setState(() { _error = 'Could not load bookings'; _isLoading = false; });
+      },
+    );
+  }
+
+  Future<void> _fetchBookings() async {
+    final raw = await ApiService.getMyBookingsOrThrow();
+    debugPrint('[MyBookings] raw rows: ${raw.length}');
+    final mapped = <BookingModel>[];
+    for (final row in raw) {
+      try {
+        mapped.add(_fromApi(row));
+      } catch (e) {
+        debugPrint('[MyBookings] _fromApi failed for row: $row\nError: $e');
+      }
+    }
+    if (widget.initialBooking != null &&
+        !mapped.any((b) => b.id == widget.initialBooking!.id)) {
+      mapped.insert(0, widget.initialBooking!);
+    }
+    debugPrint('[MyBookings] mapped ${mapped.length} booking(s)');
+    if (!mounted) return;
+    setState(() { _bookings = mapped; _isLoading = false; _error = null; _loadedOnce = true; });
+    _maybePromptFeedback();
   }
 
   static String _mapStatus(String raw) {
@@ -386,7 +403,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _loadBookings();
+    if (_resume.shouldReload(state)) _loadBookings();
   }
 
   void _onFcmRefresh() {
@@ -1904,9 +1921,11 @@ class _BookingDetailSheetState extends State<_BookingDetailSheet>
     }
   }
 
+  final _resume = ResumeReloadGate();
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refreshTechStatus();
+    if (_resume.shouldReload(state)) _refreshTechStatus();
   }
 
   Future<void> _refreshTechStatus() async {

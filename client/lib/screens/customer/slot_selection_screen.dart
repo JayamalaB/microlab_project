@@ -16,6 +16,7 @@ import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/models.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:http/http.dart' as http;
 import 'checkout_screen.dart';
 
@@ -132,11 +133,18 @@ class _SlotSelectionScreenState extends State<SlotSelectionScreen> {
     }
   }
 
+  // Pull-to-refresh: reload the chosen day's slots (nothing to do before a
+  // day is picked). The slots on screen stay while it reloads.
+  Future<void> _pullRefresh() async {
+    final date = _selectedDate;
+    if (date != null) await _loadSlots(date, silent: true);
+  }
+
   // ── Load slots from API ────────────────────────────────────────────────────
 
-  Future<void> _loadSlots(DateTime date) async {
+  Future<void> _loadSlots(DateTime date, {bool silent = false}) async {
     setState(() {
-      _loadingSlots = true;
+      if (!silent) _loadingSlots = true;
       _slotError    = '';
     });
 
@@ -261,7 +269,12 @@ class _SlotSelectionScreenState extends State<SlotSelectionScreen> {
         body: Column(
           children: [
             Expanded(
-              child: SingleChildScrollView(
+              child: PullToRefresh(
+                color: AppColors.brandGreen,
+                scrollable: true,
+                onRefresh: _pullRefresh,
+                child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 20, 16, 20),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -380,7 +393,7 @@ class _SlotSelectionScreenState extends State<SlotSelectionScreen> {
                     ),
                   ],
                 ),
-              ),
+              )),
             ),
 
             // ── Bottom bar ───────────────────────────────────────────────

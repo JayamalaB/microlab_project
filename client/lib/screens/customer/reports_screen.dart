@@ -13,6 +13,7 @@ import 'package:microlab/services/api_service.dart';
 import 'package:microlab/services/customer_refresh_notifier.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
 
 // ─── Reports screen ───────────────────────────────────────────────────────────
@@ -58,9 +59,14 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     super.dispose();
   }
 
+  // Reloads keep the list on screen (utils/refresh_helper.dart).
+  bool _loadedOnce = false;
+  final _refresh = KeepDataRefresh();
+  final _resume  = ResumeReloadGate();
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _loadReports();
+    if (_resume.shouldReload(state)) _loadReports();
   }
 
   void _onFcmRefresh() {
@@ -70,25 +76,36 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
   }
 
   Future<void> _loadReports() async {
-    try {
-      final raw = await ApiService.getMyBookings();
-      final reportable = raw.where((b) =>
-        b['report_url'] != null ||
-        ((b['released_results_count'] as num?) ?? 0) > 0 ||
-        ((b['asmx_report_count'] as num?) ?? 0) > 0
-      ).toList();
-      final bookings = reportable.map(_fromApi).toList()
-        ..sort((a, b) => b.date.compareTo(a.date));
-      if (mounted) setState(() { _bookings = bookings; _isLoading = false; });
-    } catch (e) {
-      debugPrint('[Reports] load failed: $e');
-      if (mounted) {
-        setState(() {
-          _error = 'We couldn\'t load your reports. ${AppMessages.friendlyError(e)}';
-          _isLoading = false;
-        });
-      }
+    if (!mounted) return;
+    if (KeepDataRefresh.fullLoading(hasData: _loadedOnce) && !_isLoading) {
+      setState(() { _isLoading = true; _error = null; });
     }
+    await _refresh.run(
+      context: context,
+      hasData: _loadedOnce,
+      load: () async {
+        final raw = await ApiService.getMyBookingsOrThrow();
+        final reportable = raw.where((b) =>
+          b['report_url'] != null ||
+          ((b['released_results_count'] as num?) ?? 0) > 0 ||
+          ((b['asmx_report_count'] as num?) ?? 0) > 0
+        ).toList();
+        final bookings = reportable.map(_fromApi).toList()
+          ..sort((a, b) => b.date.compareTo(a.date));
+        if (mounted) {
+          setState(() { _bookings = bookings; _isLoading = false; _error = null; _loadedOnce = true; });
+        }
+      },
+      onEmptyError: (e) {
+        debugPrint('[Reports] load failed: $e');
+        if (mounted) {
+          setState(() {
+            _error = 'We couldn\'t load your reports. ${AppMessages.friendlyError(e)}';
+            _isLoading = false;
+          });
+        }
+      },
+    );
   }
 
   static BookingModel _fromApi(Map<String, dynamic> b) {

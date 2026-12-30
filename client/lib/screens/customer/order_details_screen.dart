@@ -4,6 +4,7 @@ import 'package:microlab/models.dart';
 import 'package:microlab/services/api_service.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/theme/app_theme.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
 import 'support_chatbot.dart';
 
@@ -44,9 +45,14 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> with WidgetsBin
     _connectedSub = SocketService.instance.onConnected.listen((_) => _refresh());
   }
 
+  // The booking is always on screen: a failed refresh keeps it and says so
+  // once until the next success (utils/refresh_helper.dart).
+  final _refreshNotice = KeepDataRefresh();
+  final _resume = ResumeReloadGate();
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refresh();
+    if (_resume.shouldReload(state)) _refresh();
   }
 
   @override
@@ -65,14 +71,21 @@ class _OrderDetailsScreenState extends State<OrderDetailsScreen> with WidgetsBin
     if (id == null || _refreshing) return;
     setState(() => _refreshing = true);
     try {
-      final data = await ApiService.fetchBookingStatus(id);
-      if (!mounted || data == null) return;
-      setState(() {
-        _collectionStatus = data['collection_status'] as String? ?? _collectionStatus;
-        _technicianName   = data['tech_name']         as String? ?? _technicianName;
-        _technicianPhoto  = data['tech_photo']         as String? ?? _technicianPhoto;
-        _hasReport        = data['has_report'] as bool? ?? _hasReport;
-      });
+      await _refreshNotice.run(
+        context: context,
+        hasData: true,
+        load: () async {
+          final data = await ApiService.fetchBookingStatus(id);
+          if (data == null) throw const RefreshFailed('no booking status');
+          if (!mounted) return;
+          setState(() {
+            _collectionStatus = data['collection_status'] as String? ?? _collectionStatus;
+            _technicianName   = data['tech_name']         as String? ?? _technicianName;
+            _technicianPhoto  = data['tech_photo']         as String? ?? _technicianPhoto;
+            _hasReport        = data['has_report'] as bool? ?? _hasReport;
+          });
+        },
+      );
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }

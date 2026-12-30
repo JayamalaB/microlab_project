@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:microlab/models.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:microlab/services/api_service.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/utils/geocode.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
@@ -44,8 +45,9 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
     );
   }
 
-  Future<void> _load() async {
-    setState(() => _loading = true);
+  // silent: a pull — the addresses already on screen stay while reloading.
+  Future<void> _load({bool silent = false}) async {
+    if (!silent) setState(() => _loading = true);
     final list = await ApiService.getAddresses();
     if (mounted) setState(() { _addresses = list; _loading = false; });
   }
@@ -140,7 +142,10 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : _addresses.isEmpty
-                ? Center(
+                ? PullToRefresh(
+                    color: AppColors.brandGreen,
+                    onRefresh: () => _load(silent: true),
+                    child: Center(
                     child: CxEmptyState(
                       icon: Icons.location_on_outlined,
                       title: 'No saved addresses',
@@ -148,8 +153,13 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
                       actionLabel: 'Add Address',
                       onAction: () => _openSheet(),
                     ),
-                  )
-                : ListView.separated(
+                  ))
+                : PullToRefresh(
+                    color: AppColors.brandGreen,
+                    scrollable: true,
+                    onRefresh: () => _load(silent: true),
+                    child: ListView.separated(
+                    physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
                     itemCount: _addresses.length,
                     separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -163,7 +173,7 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
                           ? () => Navigator.pop(context, _addresses[i])
                           : null,
                     ),
-                  ),
+                  )),
         floatingActionButton: FloatingActionButton.extended(
           onPressed: () => _openSheet(),
           backgroundColor: AppColors.brandGreen,

@@ -21,6 +21,7 @@ import 'package:flutter/services.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/utils/booking_day.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
 import 'package:microlab/widgets/tech/tech_summary_cards.dart';
 import 'package:microlab/services/socket_service.dart';
@@ -432,7 +433,16 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     });
   }
 
+  // A failed load (pull, 60 s timer, live event) keeps the cards and says so
+  // once until the next success (utils/refresh_helper.dart).
+  final _refresh = KeepDataRefresh();
+
   Future<void> _loadActiveBookings() async {
+    if (!mounted) return;
+    await _refresh.run(context: context, hasData: true, load: _fetchActiveBookings);
+  }
+
+  Future<void> _fetchActiveBookings() async {
     debugPrint('\n🔵 [ACTIVE-BOOKINGS] ── starting load ──');
     try {
       final prefs  = await SharedPreferences.getInstance();
@@ -465,7 +475,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
       }
       if (res.statusCode != 200) {
         debugPrint('🔴 [ACTIVE-BOOKINGS] non-200 status=${res.statusCode} — route may not exist on VPS yet');
-        return;
+        throw RefreshFailed('HTTP ${res.statusCode}');
       }
 
       final body = jsonDecode(res.body) as Map<String, dynamic>;
@@ -539,6 +549,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     } catch (e, st) {
       debugPrint('🔴 [ACTIVE-BOOKINGS] EXCEPTION type=${e.runtimeType}  msg=$e');
       debugPrint('   stacktrace: ${st.toString().split('\n').take(4).join(' | ')}');
+      rethrow;
     }
   }
 
