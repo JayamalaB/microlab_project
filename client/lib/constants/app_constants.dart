@@ -28,3 +28,9 @@ class AppConstants {
   // Max time to wait for a technician before showing "not found" to customer
   static const int bookingSearchTimeoutSeconds = 400;
 }
+
+
+
+
+
+
