@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'app_messages.dart';
@@ -92,6 +94,38 @@ class RefreshFailed implements Exception {
   final String reason;
   @override
   String toString() => 'RefreshFailed: $reason';
+}
+
+/// Runs one reload at a time for a screen that is asked to reload from many
+/// places (pull, live events, return to the app).
+///
+/// A request made while a reload is running is not dropped, because the reply
+/// on its way may be older than the event that asked: one more reload runs
+/// after the current one, however many requests came in. As reloads never
+/// overlap, an older reply can't overwrite a newer one.
+///
+/// [_load] must end by itself (the API calls have timeouts), or later
+/// requests would keep waiting.
+class RefreshQueue {
+  RefreshQueue(this._load);
+
+  final Future<void> Function() _load;
+  bool _running = false;
+  Completer<void>? _followUp;
+
+  /// Completes when a reload that started at or after this call has ended.
+  Future<void> request() async {
+    if (_running) return (_followUp ??= Completer<void>()).future;
+    _running = true;
+    try {
+      await _load();
+    } finally {
+      _running = false;
+      final next = _followUp;
+      _followUp = null;
+      if (next != null) next.complete(request());
+    }
+  }
 }
 
 /// Decides whether coming back to the app should reload: only after

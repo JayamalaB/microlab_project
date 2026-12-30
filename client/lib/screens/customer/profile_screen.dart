@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/models.dart';
+import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
+import 'package:microlab/widgets/skeleton_loader.dart';
 import 'package:microlab/utils/legal_links.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -51,6 +54,10 @@ class ProfileScreen extends StatelessWidget {
   final VoidCallback? onDeleteAccount;
   // Pull-to-refresh: reloads the account and family members.
   final Future<void> Function()? onRefresh;
+  // The account's first load: under way, or failed (retried with [onRetry]).
+  final bool loading;
+  final bool loadFailed;
+  final VoidCallback? onRetry;
   final bool embedded;
 
   const ProfileScreen({
@@ -72,6 +79,9 @@ class ProfileScreen extends StatelessWidget {
     this.isVip = false,
     this.embedded = false,
     this.onRefresh,
+    this.loading = false,
+    this.loadFailed = false,
+    this.onRetry,
   });
 
   MemberModel? get _self {
@@ -84,6 +94,8 @@ class ProfileScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final topPad = embedded ? MediaQuery.of(context).padding.top : 0.0;
     final self = _self;
+    final showSkeleton = loading && self == null;
+    final showError    = loadFailed && !loading && self == null;
 
     final header = Container(
       color: AppColors.brandGreen,
@@ -133,7 +145,9 @@ class ProfileScreen extends StatelessWidget {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
+              if (showSkeleton)
+                const _ProfileNameSkeleton()
+              else Row(
                 children: [
                   _Avatar(member: self, size: 48),
                   const SizedBox(width: 12),
@@ -166,6 +180,21 @@ class ProfileScreen extends StatelessWidget {
               ),
               const Divider(height: 18, thickness: 1, color: CxColors.border),
               _InfoRow(icon: Icons.phone_outlined, label: 'Mobile', value: '+91 $mobile'),
+              if (showSkeleton)
+                for (var i = 0; i < 2; i++) ...const [
+                  Divider(height: 18, thickness: 1, color: CxColors.border),
+                  _InfoRowSkeleton(),
+                ],
+              if (showError) ...[
+                const SizedBox(height: 12),
+                Padding(
+                  padding: const EdgeInsets.only(right: 8), // same inset as the left side
+                  child: CxRetryBanner(
+                    message: 'We couldn\'t load your profile. Check your internet and try again.',
+                    onRetry: () => (onRetry ?? onRefresh)?.call(),
+                  ),
+                ),
+              ],
               if (self != null) ...[
                 if (self.email != null && self.email!.isNotEmpty) ...[
                   const Divider(height: 18, thickness: 1, color: CxColors.border),
@@ -485,6 +514,41 @@ class _InfoRow extends StatelessWidget {
       );
 }
 
+// Placeholders for the parts of the profile card that come from the server.
+class _ProfileNameSkeleton extends StatelessWidget {
+  const _ProfileNameSkeleton();
+
+  @override
+  Widget build(BuildContext context) => CxShimmer(
+        label: 'Loading your profile',
+        child: Row(children: [
+          const SkeletonBox.circle(size: 48),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              CxSkeletonLine(width: 150, style: CxText.pageTitle.copyWith(fontSize: 17)),
+              const SizedBox(height: 2),
+              const CxSkeletonLine(width: 90, style: CxText.bodySecondary),
+            ]),
+          ),
+        ]),
+      );
+}
+
+class _InfoRowSkeleton extends StatelessWidget {
+  const _InfoRowSkeleton();
+
+  @override
+  Widget build(BuildContext context) => const CxShimmer(
+        child: Row(children: [
+          SkeletonBox.circle(size: 18),
+          SizedBox(width: 12),
+          SizedBox(width: 100, child: CxSkeletonLine(width: 70, style: CxText.bodySecondary)),
+          Expanded(child: CxSkeletonLine(width: 110, style: TextStyle(fontSize: 14))),
+        ]),
+      );
+}
+
 // ─── Avatar ───────────────────────────────────────────────────────────────────
 
 class _Avatar extends StatelessWidget {
@@ -525,6 +589,10 @@ class FamilyMembersScreen extends StatefulWidget {
   final Future<MemberModel?> Function(MemberModel) onEdit;
   /// Returns true if the member was deleted.
   final Future<bool> Function(MemberModel) onRemove;
+  /// Reloads the members (without the account holder); throws when it fails.
+  final Future<List<MemberModel>> Function() onReload;
+  /// False when the members had not loaded yet when this screen was opened.
+  final bool initiallyLoaded;
 
   const FamilyMembersScreen({
     super.key,
@@ -533,6 +601,8 @@ class FamilyMembersScreen extends StatefulWidget {
     required this.onAdd,
     required this.onEdit,
     required this.onRemove,
+    required this.onReload,
+    this.initiallyLoaded = true,
   });
 
   @override
@@ -541,11 +611,47 @@ class FamilyMembersScreen extends StatefulWidget {
 
 class _FamilyMembersScreenState extends State<FamilyMembersScreen> {
   late List<MemberModel> _members;
+  late bool _loaded = widget.initiallyLoaded; // a list (even an empty one) has been shown
+  String? _error;                             // only while nothing has loaded yet
+  // Counts adds, edits and removes: a reload asked before one of them is out
+  // of date and could bring a removed member back.
+  int _changes = 0;
 
   @override
   void initState() {
     super.initState();
     _members = List.from(widget.initialMembers);
+    if (!_loaded) _load();
+  }
+
+  // Reloads keep the members on screen (utils/refresh_helper.dart).
+  late final _reloads = RefreshQueue(_reload);
+  Future<void> _load() => _reloads.request();
+
+  Future<void> _reload() async {
+    if (!mounted) return;
+    final changes = _changes;
+    if (!_loaded) setState(() => _error = null);
+    await KeepDataRefresh().run(
+      context: context,
+      hasData: _loaded,
+      load: () async {
+        final list = await widget.onReload();
+        if (!mounted) return;
+        if (changes != _changes) { _load(); return; } // runs after this one
+        setState(() { _members = List.from(list); _loaded = true; _error = null; });
+      },
+      onEmptyError: (e) {
+        if (mounted) setState(() => _error = AppMessages.friendlyError(e));
+      },
+    );
+  }
+
+  // After an add, edit or remove. Without a loaded list the screen still
+  // shows the skeleton or the error, so load it now.
+  void _changed() {
+    _changes++;
+    if (!_loaded) _load();
   }
 
   List<MemberModel> get _patients =>
@@ -570,6 +676,7 @@ class _FamilyMembersScreenState extends State<FamilyMembersScreen> {
     final result = await widget.onAdd();
     if (result != null && mounted) {
       setState(() => _members.add(result));
+      _changed();
       _showSuccess('Profile added successfully');
     }
   }
@@ -581,6 +688,7 @@ class _FamilyMembersScreenState extends State<FamilyMembersScreen> {
         final idx = _members.indexWhere((x) => x.id == result.id);
         if (idx != -1) _members[idx] = result;
       });
+      _changed();
       _showSuccess('Profile updated successfully');
     }
   }
@@ -589,6 +697,7 @@ class _FamilyMembersScreenState extends State<FamilyMembersScreen> {
     final ok = await widget.onRemove(m);
     if (ok && mounted) {
       setState(() => _members.removeWhere((x) => x.id == m.id));
+      _changed();
       _showSuccess('Profile removed successfully');
     }
   }
@@ -615,17 +724,44 @@ class _FamilyMembersScreenState extends State<FamilyMembersScreen> {
             ),
           ],
         ),
-        body: patients.isEmpty
-            ? Center(
-                child: CxEmptyState(
-                  icon: Icons.people_outline_rounded,
-                  title: 'No family members added yet',
-                  message: 'Tap "Add" to add a family member.',
-                  actionLabel: 'Add Member',
-                  onAction: _add,
+        body: _error != null
+            ? PullToRefresh(
+                color: AppColors.brandGreen,
+                onRefresh: _load,
+                child: CxErrorState(
+                  title: 'Couldn\'t load family members',
+                  message: _error!,
+                  retryLabel: 'Retry',
+                  onRetry: _load,
                 ),
               )
-            : ListView.separated(
+            : !_loaded
+            ? CxSkeletonCardList(
+                label: 'Loading family members',
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
+                gap: 10,
+                itemBuilder: (_, __) => const CxMemberCardSkeleton(),
+              )
+            : patients.isEmpty
+            ? PullToRefresh(
+                color: AppColors.brandGreen,
+                onRefresh: _load,
+                child: Center(
+                  child: CxEmptyState(
+                    icon: Icons.people_outline_rounded,
+                    title: 'No family members added yet',
+                    message: 'Tap "Add" to add a family member.',
+                    actionLabel: 'Add Member',
+                    onAction: _add,
+                  ),
+                ),
+              )
+            : PullToRefresh(
+                color: AppColors.brandGreen,
+                scrollable: true,
+                onRefresh: _load,
+                child: ListView.separated(
+                physics: const AlwaysScrollableScrollPhysics(),
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 40),
                 itemCount: patients.length,
                 separatorBuilder: (_, __) => const SizedBox(height: 10),
@@ -638,7 +774,7 @@ class _FamilyMembersScreenState extends State<FamilyMembersScreen> {
                   // can't be told about a delete, so its members stay.
                   onRemove: patients[i].isReadOnly ? null : () => _remove(patients[i]),
                 ),
-              ),
+              )),
       ),
     );
   }

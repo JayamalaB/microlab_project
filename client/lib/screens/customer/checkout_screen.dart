@@ -13,6 +13,7 @@ import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/services/socket_service.dart';
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
+import 'package:microlab/widgets/skeleton_loader.dart';
 import 'my_bookings_screen.dart';
 import 'booking_widgets.dart';
 import 'customer_dashboard_screen.dart' show TestDetailSheet;
@@ -385,7 +386,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
               }
               });
             } else {
-              setState(() { _branchSlotsRaw = []; _branchSlots = []; _loadingSlots = false; _slotsError = 'No upcoming slots available. Please contact us.'; });
+              setState(() { _branchSlotsRaw = []; _branchSlots = []; _loadingSlots = false; _slotsError = _noUpcomingSlots; });
             }
           } else {
             setState(() {
@@ -412,6 +413,7 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
     debugPrint('────────────────────────────────────────────────────\n');
   }
 
+  static const String _noUpcomingSlots = 'No upcoming slots available. Please contact us.';
   static const String _slotsLoadFailed = 'We couldn\'t load the available slots. Please try again.';
 
   void _selectTime(Map<String, dynamic> t) {
@@ -525,8 +527,11 @@ class _CheckoutScreenState extends State<CheckoutScreen> {
         Text('Select a date to see available times', style: CxText.caption),
       ]);
     }
-    if (_loadingSlots) return const CxLoading(label: 'Finding available slots…');
-    if (_slotsError.isNotEmpty) return CxBanner(tone: CxTone.error, message: _slotsError);
+    if (_loadingSlots) return const CxSlotGridSkeleton();
+    if (_slotsError == _noUpcomingSlots) return CxBanner(tone: CxTone.error, message: _slotsError);
+    if (_slotsError.isNotEmpty) {
+      return CxRetryBanner(message: _slotsError, onRetry: () => _loadBranchSlots(_selectedDate!));
+    }
 
     final times = _allAvailableTimes;
     if (times.isEmpty) {
@@ -3594,6 +3599,7 @@ class _AddTestToCartSheetState extends State<_AddTestToCartSheet> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => TestDetailSheet(
+        skeletonLoading: true,
         test: t,
         inCart: checked,
         onToggleCart: () => setState(() {
@@ -3710,7 +3716,10 @@ class _AddTestToCartSheetState extends State<_AddTestToCartSheet> {
     final canLoadMore = _pager.hasMore && !_pager.loading;
 
     Widget list = isLoading
-        ? const Center(child: CircularProgressIndicator())
+        ? const CxSkeletonViewport(
+            padding: EdgeInsets.symmetric(horizontal: CxSpace.gutter, vertical: 4),
+            child: CxTestListSkeleton(style: CxTestRowStyle.sheet, count: 14),
+          )
         : _pager.failed
             ? Center(
                 child: Column(mainAxisSize: MainAxisSize.min, children: [
@@ -3896,6 +3905,7 @@ class _AddMemberSheet extends StatefulWidget {
 
 class _AddMemberSheetState extends State<_AddMemberSheet> {
   bool _loadingPatients = true;
+  String? _patientsError; // the first load failed
   List<PatientModel> _patients = [];
   PatientModel? _selected;
   // Selected tests by id. Kept apart from the loaded page, so a test picked
@@ -3940,7 +3950,7 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
   @override
   void initState() {
     super.initState();
-    _loadPatients();
+    _openPatients();
     _pager.addListener(_onPagerChanged);
     _pager.refresh();
     _testSearchCtrl.addListener(() => _pager.setSearch(_testSearchCtrl.text));
@@ -3996,8 +4006,18 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     super.dispose();
   }
 
+  // Opening the sheet, and Retry.
+  Future<void> _openPatients() async {
+    if (_patientsError != null) setState(() { _loadingPatients = true; _patientsError = null; });
+    try {
+      await _loadPatients();
+    } catch (e) {
+      if (mounted) setState(() { _loadingPatients = false; _patientsError = AppMessages.friendlyError(e); });
+    }
+  }
+
   Future<void> _loadPatients() async {
-    final all = await ApiService.getPatients();
+    final all = await ApiService.getPatientsOrThrow();
     if (!mounted) return;
     setState(() {
       _patients = all.where((p) =>
@@ -4231,10 +4251,31 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
 
   Widget _buildPatientStep(ScrollController scroll) {
     if (_loadingPatients) {
-      return const Center(child: Padding(
-        padding: EdgeInsets.all(32),
-        child: CircularProgressIndicator(color: AppColors.brandGreen, strokeWidth: 2),
-      ));
+      return CxSkeletonViewport(
+        padding: const EdgeInsets.fromLTRB(CxSpace.gutter, 10, CxSpace.gutter, CxSpace.md),
+        child: CxSkeletonRows(
+          label: 'Loading family members',
+          rowBuilder: (_) => const CxSkeletonRow(
+            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            leading: 32,
+            leadingGap: 10,
+            titleStyle: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            subtitleWidth: 0,
+            trailing: SkeletonBox.circle(size: 22),
+          ),
+        ),
+      );
+    }
+    if (_patientsError != null) {
+      return SingleChildScrollView(
+        controller: scroll,
+        child: CxErrorState(
+          title: 'Couldn\'t load family members',
+          message: _patientsError!,
+          retryLabel: 'Retry',
+          onRetry: _openPatients,
+        ),
+      );
     }
 
     // ── Inline create form ───────────────────────────────────
@@ -4478,7 +4519,10 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
     final tests = _pager.items;
     Widget list;
     if (_pager.loading) {
-      list = const CxLoading(label: 'Loading tests…');
+      list = const CxSkeletonViewport(
+        padding: EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        child: CxTestListSkeleton(style: CxTestRowStyle.sheet, count: 14),
+      );
     } else if (tests.isEmpty) {
       list = _pager.failed
           ? CxErrorState(
@@ -4632,6 +4676,7 @@ class _AddMemberSheetState extends State<_AddMemberSheet> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => TestDetailSheet(
+        skeletonLoading: true,
         test: t,
         inCart: checked,
         onToggleCart: () {

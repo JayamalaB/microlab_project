@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:microlab/models.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:microlab/services/api_service.dart';
+import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/utils/geocode.dart';
@@ -23,6 +24,8 @@ class SavedAddressesScreen extends StatefulWidget {
 class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
   List<AddressModel> _addresses = [];
   bool _loading = true;
+  bool _loadedOnce = false; // a list (even an empty one) has been shown
+  String? _error;           // only while nothing has loaded yet
 
   @override
   void initState() {
@@ -30,8 +33,14 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
     _load();
   }
 
+  // Counts the customer's saved changes (add, edit, delete, set default).
+  int _changes = 0;
+  bool _changeNotReloaded = false; // no reload has succeeded since the last one
+
   void _showSuccess(String msg) {
-    ScaffoldMessenger.of(context).showSnackBar(
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars() // an older message must not hold this one back
+      ..showSnackBar(
       SnackBar(
         content: Row(children: [
           const Icon(Icons.check_circle_outline, color: Colors.white, size: 18),
@@ -45,11 +54,61 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
     );
   }
 
-  // silent: a pull — the addresses already on screen stay while reloading.
-  Future<void> _load({bool silent = false}) async {
-    if (!silent) setState(() => _loading = true);
-    final list = await ApiService.getAddresses();
-    if (mounted) setState(() { _addresses = list; _loading = false; });
+  // The addresses already on screen stay while reloading, and also when the
+  // reload fails. The spinner and the error screen are for the first load.
+  // Every call here follows something the customer did (a pull, a save), so
+  // each failure is reported: a new KeepDataRefresh per call.
+  //
+  // One request at a time, then one more if anything asked meanwhile.
+  late final _reloads = RefreshQueue(_reload);
+  Future<void> _load() => _reloads.request();
+
+  // After a change is saved: replies already on their way are out of date.
+  void _reloadAfterChange() {
+    _changes++;
+    _changeNotReloaded = true;
+    _load();
+  }
+
+  Future<void> _reload() async {
+    if (!mounted) return;
+    final changes = _changes;
+    // Asked before the latest change: it could bring a deleted address back.
+    // Ignored, as the change has its own reload waiting.
+    bool outdated() => changes != _changes;
+    if (!_loadedOnce) setState(() { _loading = true; _error = null; });
+    await KeepDataRefresh().run(
+      context: context,
+      hasData: _loadedOnce,
+      load: () async {
+        final List<AddressModel> list;
+        try {
+          list = await ApiService.getAddressesOrThrow();
+        } catch (_) {
+          if (!mounted || outdated()) return;
+          if (!_loadedOnce || !_changeNotReloaded) rethrow;
+          // The change itself worked: its message stays, this one follows.
+          _changeNotReloaded = false;
+          _showReloadFailedAfterChange();
+          return;
+        }
+        if (!mounted || outdated()) return;
+        _changeNotReloaded = false;
+        setState(() { _addresses = list; _loading = false; _loadedOnce = true; _error = null; });
+      },
+      onEmptyError: (e) {
+        if (mounted) setState(() { _loading = false; _error = AppMessages.friendlyError(e); });
+      },
+    );
+  }
+
+  // Queued behind the success message instead of replacing it.
+  void _showReloadFailedAfterChange() {
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      content: Text('Your change is saved, but the list couldn\'t be refreshed. Pull down to try again.'),
+      behavior: SnackBarBehavior.floating,
+      duration: Duration(seconds: 4),
+    ));
   }
 
   Future<void> _openSheet({AddressModel? editing}) async {
@@ -70,7 +129,7 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
       if (!mounted) return;
       if (ok) {
         _showSuccess(editing == null ? 'Address saved successfully' : 'Address updated successfully');
-        _load();
+        _reloadAfterChange();
       } else {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Failed to save address')),
@@ -102,8 +161,10 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
     final ok = await ApiService.deleteAddress(a.id);
     if (!mounted) return;
     if (ok) {
+      // Off the list right away: a failed reload keeps what is on screen.
+      setState(() => _addresses = _addresses.where((x) => x.id != a.id).toList());
       _showSuccess('Address deleted successfully');
-      _load();
+      _reloadAfterChange();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Failed to delete address')),
@@ -115,8 +176,12 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
     final ok = await ApiService.setDefaultAddress(a.id);
     if (!mounted) return;
     if (ok) {
+      // Shown right away, for the same reason as a delete.
+      setState(() => _addresses = [
+        for (final x in _addresses) x.copyWith(isDefault: x.id == a.id),
+      ]);
       _showSuccess('Default address updated');
-      _load();
+      _reloadAfterChange();
     } else {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Failed to set default')),
@@ -140,11 +205,24 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
           iconTheme: const IconThemeData(color: Colors.white),
         ),
         body: _loading
-            ? const Center(child: CircularProgressIndicator())
+            ? CxSkeletonCardList(
+                label: 'Loading your addresses',
+                padding: const EdgeInsets.all(16),
+                gap: 10,
+                // The default address comes first, without "Set as Default".
+                itemBuilder: (_, i) => CxAddressCardSkeleton(hasAction: i > 0),
+              )
+            : _error != null
+            ? CxErrorState(
+                title: 'Couldn\'t load addresses',
+                message: _error!,
+                retryLabel: 'Retry',
+                onRetry: _load,
+              )
             : _addresses.isEmpty
                 ? PullToRefresh(
                     color: AppColors.brandGreen,
-                    onRefresh: () => _load(silent: true),
+                    onRefresh: _load,
                     child: Center(
                     child: CxEmptyState(
                       icon: Icons.location_on_outlined,
@@ -157,7 +235,7 @@ class _SavedAddressesScreenState extends State<SavedAddressesScreen> {
                 : PullToRefresh(
                     color: AppColors.brandGreen,
                     scrollable: true,
-                    onRefresh: () => _load(silent: true),
+                    onRefresh: _load,
                     child: ListView.separated(
                     physics: const AlwaysScrollableScrollPhysics(),
                     padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),

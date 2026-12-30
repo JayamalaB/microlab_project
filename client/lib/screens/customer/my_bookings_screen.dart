@@ -89,7 +89,12 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
   final _refresh = KeepDataRefresh();
   final _resume  = ResumeReloadGate();
 
-  Future<void> _loadBookings() async {
+  // Pulls, live events and pushes can arrive together: one request at a time,
+  // then one more if anything asked meanwhile.
+  late final _reloads = RefreshQueue(_reloadBookings);
+  Future<void> _loadBookings() => _reloads.request();
+
+  Future<void> _reloadBookings() async {
     if (!mounted) return;
     if (KeepDataRefresh.fullLoading(hasData: _loadedOnce)) {
       setState(() { _isLoading = true; _error = null; });
@@ -468,35 +473,54 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
 
   Widget _buildBody() {
     if (_isLoading) {
-      return const ColoredBox(
+      // The filters and the list start where they will be once loaded.
+      return ColoredBox(
         color: CxColors.page,
-        child: CxLoading(label: 'Loading your bookings…'),
+        child: Column(children: [
+          _buildFilters(),
+          const Padding(
+            padding: EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, 4),
+            child: CxShimmer(child: CxSkeletonLine(width: 80, style: TextStyle(fontSize: 13))),
+          ),
+          Expanded(
+            child: CxSkeletonCardList(
+              label: 'Loading your bookings',
+              padding: const EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+              gap: 10,
+              itemBuilder: (_, __) => const CxBookingCardSkeleton(),
+            ),
+          ),
+        ]),
       );
     }
     if (_error != null) {
       return ColoredBox(
         color: CxColors.page,
-        child: CxErrorState(
-          title: 'Couldn\'t load bookings',
-          message: _error!,
-          retryLabel: 'Retry',
-          onRetry: _loadBookings,
+        child: PullToRefresh(
+          onRefresh: _loadBookings,
+          color: AppColors.brandGreen,
+          child: CxErrorState(
+            title: 'Couldn\'t load bookings',
+            message: _error!,
+            retryLabel: 'Retry',
+            onRetry: _loadBookings,
+          ),
         ),
       );
     }
 
     final flatItems = _visibleFlatBookings();
 
-    return Column(children: [
-      _buildFilters(),
-      Expanded(
-        child: RefreshIndicator(
+    return RefreshIndicator(
           onRefresh: () async => _loadBookings(),
           color: AppColors.brandGreen,
           child: ColoredBox(
             color: CxColors.page,
             child: CustomScrollView(
               slivers: [
+                // Pinned, not above the scroll view, so that a pull that
+                // starts on the filters refreshes too.
+                PinnedHeaderSliver(child: _buildFilters()),
                 SliverToBoxAdapter(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.md, CxSpace.gutter, 4),
@@ -539,9 +563,7 @@ class _MyBookingsScreenState extends State<MyBookingsScreen> with WidgetsBinding
               ],
             ),
           ),
-        ),
-      ),
-    ]);
+    );
   }
 
   Widget _buildFilters() {
@@ -798,6 +820,7 @@ class _RescheduleSheetState extends State<_RescheduleSheet> {
   DateTime? _date;
   Map<String, dynamic>? _slot; // {time_slot_id, label, time, remaining}
   List<Map<String, dynamic>> _slots = [];
+  static const _noSlotsText = 'No slots available for this date.';
   bool _loadingSlots = false;
   bool _submitting   = false;
   String _slotError  = '';
@@ -852,7 +875,7 @@ class _RescheduleSheetState extends State<_RescheduleSheet> {
         setState(() {
           _slots        = list;
           _loadingSlots = false;
-          _slotError    = list.isEmpty ? 'No slots available for this date.' : '';
+          _slotError    = list.isEmpty ? _noSlotsText : '';
         });
       } else {
         setState(() { _loadingSlots = false; _slotError = AppMessages.serverMessage(body['message'],
@@ -916,9 +939,12 @@ class _RescheduleSheetState extends State<_RescheduleSheet> {
 
           // Slots
           if (_loadingSlots)
-            const CxLoading(label: 'Finding available slots…')
-          else if (_slotError.isNotEmpty)
+            const CxSlotGridSkeleton(
+                count: 6, spacing: 8, minHeight: 44, verticalPadding: 11, fontSize: 14)
+          else if (_slotError == _noSlotsText)
             CxBanner(tone: CxTone.error, message: _slotError)
+          else if (_slotError.isNotEmpty)
+            CxRetryBanner(message: _slotError, onRetry: () => _loadSlots(_date!))
           else if (_slots.isNotEmpty) ...[
             const Text('Choose a time', style: CxText.label),
             const SizedBox(height: CxSpace.sm),
@@ -3049,6 +3075,15 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
   Iterable<String> get _selectedIds => _selectedTests.keys;
   Set<String> _initialIds = {};
   bool _loading = true;
+  // The booking's own tests: always listed, so one unticked by mistake can be
+  // ticked again even when the catalog didn't load.
+  Map<String, TestModel> _bookingTests = {};
+  // The last catalog page didn't load. Stays true during Retry: until a page
+  // loads, the pager's items belong to an older search or filter.
+  bool _catalogFailed = false;
+  // The booking's own tests didn't load: they can't be shown as selected, so
+  // Retry instead of a list where they look unselected.
+  bool _currentTestsFailed = false;
   bool _saving = false;
   final TextEditingController _searchCtrl = TextEditingController();
   String _searchQuery = '';
@@ -3125,6 +3160,7 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => TestDetailSheet(
+        skeletonLoading: true,
         test: t,
         inCart: selected,
         onToggleCart: () {
@@ -3142,7 +3178,14 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
   }
 
   void _onPagerChanged() {
-    if (mounted) setState(() {});
+    if (!mounted) return;
+    setState(() {
+      if (_pager.failed) {
+        _catalogFailed = true;
+      } else if (!_pager.loading) {
+        _catalogFailed = false;
+      }
+    });
   }
 
   @override
@@ -3157,7 +3200,7 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
   // Loads the booking's current tests (by id) for preselection, and the
   // first catalog page, together.
   Future<void> _loadTests() async {
-    setState(() => _loading = true);
+    setState(() { _loading = true; _currentTestsFailed = false; });
     final firstPage = _pager.refresh();
     try {
       // Real product_id matches (id != '0')
@@ -3176,6 +3219,11 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
       for (final t in await ApiService.getPackagesByIds(realIds)) {
         preselected[t.id] = t;
       }
+      // No longer in the catalog: kept as booked (the server accepts a booked
+      // test at its booked price), or saving would remove it.
+      for (final t in widget.booking.tests) {
+        if (t.id != '0') preselected.putIfAbsent(t.id, () => t);
+      }
       for (final name in fallbackNames) {
         final page = await ApiService.getPackagesPage(search: name, limit: 10);
         final match = page.items.cast<TestModel?>().firstWhere(
@@ -3189,23 +3237,26 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
       if (!mounted) return;
       setState(() {
         _selectedTests.addAll(preselected);
+        _bookingTests = preselected;
         _initialIds = Set.from(preselected.keys);
         _loading = false;
       });
     } catch (_) {
       await firstPage;
-      if (mounted) setState(() => _loading = false);
+      if (mounted) setState(() { _loading = false; _currentTestsFailed = true; });
     }
   }
 
-  // Without a search, the booking's selected tests come first (they may not
-  // be on the loaded page), then the catalog page. With a search, only the
-  // server's matches.
+  // Without a search, the booking's tests and the selected ones come first
+  // (they may not be on the loaded page), then the catalog page. With a
+  // search, only the server's matches.
   List<TestModel> get _filtered {
-    if (_searchQuery.trim().isNotEmpty) return _pager.items;
+    final catalog = _catalogFailed ? const <TestModel>[] : _pager.items;
+    if (_searchQuery.trim().isNotEmpty) return catalog;
+    final first = {..._bookingTests, ..._selectedTests};
     return [
-      ..._selectedTests.values,
-      ..._pager.items.where((t) => !_selectedTests.containsKey(t.id)),
+      ...first.values,
+      ...catalog.where((t) => !first.containsKey(t.id)),
     ];
   }
 
@@ -3695,21 +3746,63 @@ class _EditTestsSheetState extends State<_EditTestsSheet> {
             ),
           const SizedBox(height: 4),
           Expanded(
-            child: _loading
-                ? const CxLoading(label: 'Loading tests…')
+            child: _loading || (_pager.loading && _filtered.isEmpty)
+                ? CxSkeletonCardList(
+                    label: 'Loading tests',
+                    padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
+                    gap: CxSpace.sm,
+                    count: 10,
+                    itemBuilder: (_, __) => const CxTestCardSkeleton(),
+                  )
+                : _currentTestsFailed || (_catalogFailed && _filtered.isEmpty)
+                ? SingleChildScrollView(
+                    child: CxErrorState(
+                      title: 'Couldn\'t load tests',
+                      message: 'Check your internet and try again.',
+                      retryLabel: 'Retry',
+                      onRetry: _currentTestsFailed ? _loadTests : _pager.refresh,
+                    ),
+                  )
                 : _filtered.isEmpty
                     ? const CxEmptyState(
                         icon: Icons.search_off_rounded,
                         title: 'No tests found',
                       )
                     : NotificationListener<ScrollNotification>(
-                      onNotification: _pager.onScroll,
+                      onNotification: (n) => !_catalogFailed && _pager.onScroll(n),
                       child: ListView.builder(
                         padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
                         // One extra row at the end while more pages exist:
-                        // the next page's spinner, or "Show more".
-                        itemCount: _filtered.length + (_pager.hasMore ? 1 : 0),
-                        itemBuilder: (_, i) {
+                        // the next page's spinner, or "Show more". When the
+                        // catalog didn't load: a message with Retry on top, or
+                        // skeleton cards at the end while it is retried.
+                        itemCount: _filtered.length + (_catalogFailed || _pager.hasMore ? 1 : 0),
+                        itemBuilder: (_, index) {
+                          var i = index;
+                          if (_catalogFailed && !_pager.loading) {
+                            if (i == 0) {
+                              return Padding(
+                                padding: const EdgeInsets.only(bottom: CxSpace.md),
+                                child: CxRetryBanner(
+                                  message: 'We couldn\'t load the other tests. Your selected tests are still here.',
+                                  onRetry: _pager.refresh,
+                                ),
+                              );
+                            }
+                            i--;
+                          }
+                          if (i >= _filtered.length && _catalogFailed) {
+                            return Semantics(
+                              label: 'Loading more tests',
+                              child: const Column(children: [
+                                CxTestCardSkeleton(),
+                                SizedBox(height: CxSpace.sm),
+                                CxTestCardSkeleton(),
+                                SizedBox(height: CxSpace.sm),
+                                CxTestCardSkeleton(),
+                              ]),
+                            );
+                          }
                           if (i >= _filtered.length) {
                             return Padding(
                               padding: const EdgeInsets.symmetric(vertical: 8),

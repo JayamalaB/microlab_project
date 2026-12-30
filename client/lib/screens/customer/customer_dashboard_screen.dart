@@ -15,6 +15,7 @@ import 'package:microlab/services/notification_service.dart';
 import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/utils/geocode.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/widgets/customer/cx_widgets.dart';
 import '../shared/location_picker_screen.dart';
 import 'customer_home_screen.dart';
@@ -99,6 +100,10 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
 
   // ── Tests/Packages ────────────────────────────────────────
   bool _loadingTests = false;
+  // The first page for the current search + filters failed: Retry is shown,
+  // not "No tests found" and not the previous search's list.
+  bool _testsFailed = false;
+  bool _refreshingTests = false; // pull-to-refresh: reloading behind the list
   String _searchQuery = '';
   int?   _selectedPackageCategoryId;  // null = All
   bool _showOffersOnly = false;
@@ -209,11 +214,30 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
     );
   }
 
-  // First page for the current search + filters (also pull-to-refresh).
-  Future<void> _loadTests() async {
+  // Pull-to-refresh: the tests on screen stay while reloading and when the
+  // reload fails (with a short message). Reported on every pull, so a new
+  // KeepDataRefresh each time.
+  Future<void> _pullRefresh() async {
+    await KeepDataRefresh().run(
+      context: context,
+      hasData: true,
+      load: () => Future.wait([_loadTests(pull: true), _loadCategories()]),
+    );
+  }
+
+  // First page for the current search + filters.
+  // pull: the list on screen is kept while loading, and a failure is thrown
+  // for _pullRefresh to report.
+  Future<void> _loadTests({bool pull = false}) async {
     _searchDebounce?.cancel();
     final requestId = ++_testsRequestId;
-    setState(() { _loadingTests = true; _loadingMoreTests = false; });
+    final keepList = pull && !_loadingTests && !_testsFailed && _allTests.isNotEmpty;
+    setState(() {
+      _loadingTests     = !keepList;
+      _testsFailed      = false;
+      _refreshingTests  = keepList;
+      _loadingMoreTests = false;
+    });
     try {
       final page = await ApiService.getPackagesPage(
         search:             _searchQuery,
@@ -228,16 +252,19 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
         _totalTests   = page.total;
         _hasMoreTests = page.hasMore;
         _loadingTests = false;
+        _refreshingTests = false;
       });
     } catch (e) {
       debugPrint('[Tests] first page failed: $e');
-      if (mounted && requestId == _testsRequestId) setState(() => _loadingTests = false);
+      if (!mounted || requestId != _testsRequestId) return;
+      setState(() { _loadingTests = false; _refreshingTests = false; _testsFailed = !keepList; });
+      if (pull) rethrow;
     }
   }
 
   // Next page, when the customer scrolls near the end of the list.
   Future<void> _loadMoreTests() async {
-    if (_loadingTests || _loadingMoreTests || !_hasMoreTests) return;
+    if (_loadingTests || _refreshingTests || _testsFailed || _loadingMoreTests || !_hasMoreTests) return;
     final requestId = _testsRequestId;
     setState(() => _loadingMoreTests = true);
     try {
@@ -265,7 +292,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
 
   Future<void> _loadCategories() async {
     try {
-      final cats = await ApiService.getPackageCategories();
+      final cats = await ApiService.getPackageCategoriesOrThrow();
       if (mounted) setState(() => _packageCategories = cats);
     } catch (e) {
       debugPrint('[Tests] categories failed: $e');
@@ -768,6 +795,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       builder: (_) => TestDetailSheet(
+        skeletonLoading: true,
         test: test,
         inCart: _inCart(test),
         onToggleCart: () => _toggleCart(test),
@@ -1118,9 +1146,7 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
         ),
       ],
       body: RefreshIndicator(
-        onRefresh: () async {
-          await Future.wait([_loadTests(), _loadCategories()]);
-        },
+        onRefresh: _pullRefresh,
         color: AppColors.brandGreen,
         backgroundColor: Colors.white,
         child: NotificationListener<ScrollNotification>(
@@ -1164,9 +1190,24 @@ class _CustomerDashboardScreenState extends State<CustomerDashboardScreen> {
                   ),
                 )
               else if (_loadingTests)
+                // Title line, then rows, placed like the list below.
                 const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 40),
-                  child: CxLoading(label: 'Loading tests…'),
+                  padding: EdgeInsets.symmetric(horizontal: CxSpace.gutter),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    CxShimmer(child: CxSkeletonLine(width: 130, style: CxText.sectionTitle)),
+                    SizedBox(height: 10),
+                    CxTestListSkeleton(),
+                  ]),
+                )
+              else if (_testsFailed)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: CxSpace.xl),
+                  child: CxErrorState(
+                    title: 'Couldn\'t load tests',
+                    message: 'Check your internet and try again.',
+                    retryLabel: 'Retry',
+                    onRetry: _loadTests,
+                  ),
                 )
               else if (_filteredTests.isEmpty)
                 const Padding(
@@ -3305,8 +3346,12 @@ class TestDetailSheet extends StatefulWidget {
   final TestModel test;
   final bool inCart;
   final VoidCallback onToggleCart;
+  // Customer screens: skeleton while loading and Retry when it fails. Off for
+  // the technician screen that opens this sheet too, which stays as it was.
+  final bool skeletonLoading;
   const TestDetailSheet({
     super.key,
+    this.skeletonLoading = false,
     required this.test,
     required this.inCart,
     required this.onToggleCart,
@@ -3318,6 +3363,7 @@ class TestDetailSheet extends StatefulWidget {
 
 class TestDetailSheetState extends State<TestDetailSheet> {
   bool _loading = false;
+  bool _failed  = false;
   List<Map<String, dynamic>> _sections = [];
   List<Map<String, dynamic>> _flatItems = [];
   final Set<String> _expandedSections = {};
@@ -3336,7 +3382,7 @@ class TestDetailSheetState extends State<TestDetailSheet> {
 
   Future<void> _loadComponents() async {
     debugPrint('[components] loading  id=${widget.test.id}  testCode=${widget.test.testCode}  packageType=${widget.test.packageType}');
-    setState(() => _loading = true);
+    setState(() { _loading = true; _failed = false; });
     final data = await ApiService.getTestComponents(widget.test.id);
     if (!mounted) return;
     if (data != null) {
@@ -3347,6 +3393,7 @@ class TestDetailSheetState extends State<TestDetailSheet> {
       });
     } else {
       debugPrint('[components] API returned null — network error or server error');
+      _failed = widget.skeletonLoading;
     }
     setState(() => _loading = false);
   }
@@ -3354,7 +3401,7 @@ class TestDetailSheetState extends State<TestDetailSheet> {
   @override
   Widget build(BuildContext context) {
     final test = widget.test;
-    final hasComponents = _loading || _sections.isNotEmpty || _flatItems.isNotEmpty;
+    final hasComponents = _loading || _failed || _sections.isNotEmpty || _flatItems.isNotEmpty;
 
     return CustomerThemeScope(
       child: Align(
@@ -3417,7 +3464,17 @@ class TestDetailSheetState extends State<TestDetailSheet> {
                       ),
                     ),
 
-                    if (_loading)
+                    if (_loading && widget.skeletonLoading)
+                      const CxTestDetailsSkeleton()
+                    else if (_failed)
+                      Padding(
+                        padding: const EdgeInsets.only(top: CxSpace.md),
+                        child: CxRetryBanner(
+                          message: 'Couldn\'t load the tests in this package.',
+                          onRetry: _loadComponents,
+                        ),
+                      )
+                    else if (_loading)
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: CxSpace.xl),
                         child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
@@ -4418,7 +4475,18 @@ class _PrescriptionUploadSheetState extends State<PrescriptionUploadSheet> {
 
                   // ── Previous prescriptions ───────────────
                   if (_loadingHistory)
-                    const CxLoading(label: 'Loading previous uploads…')
+                    // Small: many customers have none, and it then goes away.
+                    const Padding(
+                      padding: EdgeInsets.only(top: CxSpace.xxl),
+                      child: CxShimmer(
+                        label: 'Loading previous uploads',
+                        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                          CxSkeletonLine(width: 110, style: CxText.label),
+                          SizedBox(height: CxSpace.sm),
+                          CxSkeletonLine(width: 200, style: CxText.cardTitle),
+                        ]),
+                      ),
+                    )
                   else if (_previous.isNotEmpty) ...[
                     const SizedBox(height: CxSpace.xxl),
                     const Text('Previous Uploads', style: CxText.label),

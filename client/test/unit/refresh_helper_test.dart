@@ -171,4 +171,66 @@ void main() {
       expect(gate.shouldReload(AppLifecycleState.resumed), isFalse);
     });
   });
+
+  group('RefreshQueue', () {
+    late List<Completer<void>> loads;
+    late RefreshQueue queue;
+    setUp(() {
+      loads = [];
+      queue = RefreshQueue(() {
+        loads.add(Completer<void>());
+        return loads.last.future;
+      });
+    });
+
+    test('many requests during a reload: one follow-up, never two at once', () async {
+      final first = queue.request();
+      var laterDone = false;
+      final later = Future.wait([queue.request(), queue.request(), queue.request()]).then((_) => laterDone = true);
+      expect(loads, hasLength(1));
+
+      loads[0].complete();
+      await first;
+      await pumpEventQueue();
+      expect(loads, hasLength(2));
+      expect(laterDone, isFalse); // they wait for the reload that is new enough
+
+      loads[1].complete();
+      await later;
+      await pumpEventQueue();
+      expect(loads, hasLength(2));
+    });
+
+    test('a request during the follow-up gets its own follow-up', () async {
+      unawaited(queue.request());
+      unawaited(queue.request());
+      loads[0].complete();
+      await pumpEventQueue();
+      unawaited(queue.request());
+      loads[1].complete();
+      await pumpEventQueue();
+      expect(loads, hasLength(3));
+    });
+
+    test('nothing asked meanwhile: no follow-up, and the next request runs at once', () async {
+      final first = queue.request();
+      loads[0].complete();
+      await first;
+      await pumpEventQueue();
+      expect(loads, hasLength(1));
+      unawaited(queue.request());
+      expect(loads, hasLength(2));
+    });
+
+    test('a failed reload does not block the follow-up', () async {
+      final first = expectLater(queue.request(), throwsStateError);
+      final later = queue.request();
+      loads[0].completeError(StateError('x'));
+      await first;
+      await pumpEventQueue();
+      expect(loads, hasLength(2));
+      loads[1].complete();
+      await later;
+    });
+  });
 }

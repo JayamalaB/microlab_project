@@ -75,7 +75,11 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
     }
   }
 
-  Future<void> _loadReports() async {
+  // One request at a time, then one more if anything asked meanwhile.
+  late final _reloads = RefreshQueue(_reloadReports);
+  Future<void> _loadReports() => _reloads.request();
+
+  Future<void> _reloadReports() async {
     if (!mounted) return;
     if (KeepDataRefresh.fullLoading(hasData: _loadedOnce) && !_isLoading) {
       setState(() { _isLoading = true; _error = null; });
@@ -333,17 +337,31 @@ class _ReportsScreenState extends State<ReportsScreen> with WidgetsBindingObserv
 
   Widget _buildBody(BuildContext context, List<BookingModel> reports) {
     if (_isLoading) {
-      return const CxLoading(label: 'Loading your reports…');
+      // The filters and the list start where they will be once loaded.
+      return Column(children: [
+        _buildFilterRow(),
+        Expanded(
+          child: CxSkeletonCardList(
+            label: 'Loading your reports',
+            padding: const EdgeInsets.fromLTRB(CxSpace.gutter, CxSpace.sm, CxSpace.gutter, 0),
+            itemBuilder: (_, __) => const CxReportCardSkeleton(),
+          ),
+        ),
+      ]);
     }
     if (_error != null) {
-      return CxErrorState(
-        title: 'Couldn\'t load reports',
-        message: _error!,
-        retryLabel: 'Retry',
-        onRetry: () {
-          setState(() { _isLoading = true; _error = null; });
-          _loadReports();
-        },
+      return PullToRefresh(
+        onRefresh: _loadReports,
+        color: AppColors.brandGreen,
+        child: CxErrorState(
+          title: 'Couldn\'t load reports',
+          message: _error!,
+          retryLabel: 'Retry',
+          onRetry: () {
+            setState(() { _isLoading = true; _error = null; });
+            _loadReports();
+          },
+        ),
       );
     }
     if (reports.isEmpty) {
@@ -555,6 +573,8 @@ class _ReportDetailPage extends StatefulWidget {
 class _ReportDetailPageState extends State<_ReportDetailPage> {
   List<Map<String, dynamic>> _results = [];
   bool _resultsLoading = true;
+  bool _resultsLoaded  = false; // an answer (even an empty one) has been shown
+  String? _resultsError;        // only while nothing has loaded yet
   // per-report busy: index -> 'share' | 'download' | null
   final Map<int, String?> _busy = {};
 
@@ -564,23 +584,31 @@ class _ReportDetailPageState extends State<_ReportDetailPage> {
     _loadResults();
   }
 
+  // silent: a pull — no spinner in the page. A failed reload keeps the reports
+  // on screen; the error with Retry is only for when none have loaded yet.
   Future<void> _loadResults({bool silent = false}) async {
     final id = widget.booking.bookingIdNum;
     if (id == null) { setState(() => _resultsLoading = false); return; }
-    if (!silent) setState(() => _resultsLoading = true);
-    try {
-      final data = await ApiService.getBookingResults(id);
-      if (mounted) {
+    if (!silent) setState(() { _resultsLoading = true; _resultsError = null; });
+    await KeepDataRefresh().run(
+      context: context,
+      hasData: _resultsLoaded,
+      load: () async {
+        final data = await ApiService.getBookingResultsOrThrow(id);
+        if (!mounted) return;
         setState(() {
           _results = data.where((r) =>
             r['report_url'] != null || r['source'] == 'asmx'
           ).toList();
           _resultsLoading = false;
+          _resultsLoaded  = true;
+          _resultsError   = null;
         });
-      }
-    } catch (_) {
-      if (mounted) setState(() => _resultsLoading = false);
-    }
+      },
+      onEmptyError: (e) {
+        if (mounted) setState(() { _resultsLoading = false; _resultsError = AppMessages.friendlyError(e); });
+      },
+    );
   }
 
   BookingModel get booking => widget.booking;
@@ -867,7 +895,18 @@ class _ReportDetailPageState extends State<_ReportDetailPage> {
             const SizedBox(height: CxSpace.md),
 
             if (_resultsLoading)
-              const CxLoading(label: 'Loading reports…')
+              for (var i = 0; i < 2; i++)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: CxSpace.md),
+                  child: CxReportFileSkeleton(),
+                )
+            else if (_resultsError != null)
+              CxErrorState(
+                title: 'Couldn\'t load reports',
+                message: _resultsError!,
+                retryLabel: 'Retry',
+                onRetry: _loadResults,
+              )
             else if (_results.isEmpty)
               Container(
                 decoration: BoxDecoration(

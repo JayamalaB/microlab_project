@@ -84,6 +84,30 @@ class CxErrorState extends StatelessWidget {
       );
 }
 
+/// A failed load of one section (time slots, a list inside a sheet): the
+/// message in an error banner with a Retry button under it.
+class CxRetryBanner extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  const CxRetryBanner({super.key, required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          CxBanner(tone: CxTone.error, message: message),
+          const SizedBox(height: CxSpace.sm),
+          CxButton.secondary(
+            onPressed: onRetry,
+            icon: Icons.refresh_rounded,
+            label: 'Retry',
+            compact: true,
+          ),
+        ],
+      );
+}
+
 class CxLoading extends StatelessWidget {
   final String? label;
   const CxLoading({super.key, this.label});

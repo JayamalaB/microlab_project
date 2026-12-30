@@ -9,6 +9,17 @@ import 'package:microlab/constants/app_constants.dart';
 import 'package:microlab/screens/shared/onboarding_screen.dart';
 import 'package:microlab/services/socket_service.dart';
 
+/// The server answered, but not with success. Thrown by the `…OrThrow`
+/// loaders so a screen can tell "the request failed" from "there is nothing
+/// to show".
+class ApiRequestFailed implements Exception {
+  const ApiRequestFailed(this.what, this.statusCode);
+  final String what;
+  final int statusCode;
+  @override
+  String toString() => 'ApiRequestFailed: $what (HTTP $statusCode)';
+}
+
 class ApiService {
   static const String baseUrl = AppConstants.serverUrl;
 
@@ -252,6 +263,15 @@ class ApiService {
 
   // Package categories for the filter chips, loaded from ip_package_categories.
   static Future<List<({int id, String name})>> getPackageCategories() async {
+    try {
+      return await getPackageCategoriesOrThrow();
+    } on ApiRequestFailed {
+      return [];
+    }
+  }
+
+  // Same list, but an unsuccessful reply throws instead of looking empty.
+  static Future<List<({int id, String name})>> getPackageCategoriesOrThrow() async {
     final res = await http
         .get(Uri.parse('$baseUrl/api/tests/categories'))
         .timeout(const Duration(seconds: 15));
@@ -262,10 +282,19 @@ class ApiService {
         return (id: (m['id'] as num).toInt(), name: m['name'].toString());
       }).toList();
     }
-    return [];
+    throw ApiRequestFailed('categories', res.statusCode);
   }
 
   static Future<List<PatientModel>> getPatients() async {
+    try {
+      return await getPatientsOrThrow();
+    } on ApiRequestFailed {
+      return [];
+    }
+  }
+
+  // Same list, but an unsuccessful reply throws instead of looking empty.
+  static Future<List<PatientModel>> getPatientsOrThrow() async {
     final token = await getToken();
     if (token == null) return [];
     final res = await _client
@@ -280,7 +309,7 @@ class ApiService {
           .map((p) => PatientModel.fromJson(p as Map<String, dynamic>))
           .toList();
     }
-    return [];
+    throw ApiRequestFailed('patients', res.statusCode);
   }
 
   static Future<Map<String, dynamic>> savePatient(Map<String, dynamic> body) async {
@@ -1322,18 +1351,25 @@ class ApiService {
 
   static Future<List<Map<String, dynamic>>> getBookingResults(int bookingId) async {
     try {
-      final token = await getToken();
-      if (token == null) return [];
-      final res = await _client.get(
-        Uri.parse('$baseUrl/api/bookings/$bookingId/results'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      if (body['success'] == true) {
-        return List<Map<String, dynamic>>.from(body['results'] as List);
-      }
-    } catch (_) {}
-    return [];
+      return await getBookingResultsOrThrow(bookingId);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // Same list, but a failed request throws instead of looking empty.
+  static Future<List<Map<String, dynamic>>> getBookingResultsOrThrow(int bookingId) async {
+    final token = await getToken();
+    if (token == null) return [];
+    final res = await _client.get(
+      Uri.parse('$baseUrl/api/bookings/$bookingId/results'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 15));
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    if (body['success'] == true) {
+      return List<Map<String, dynamic>>.from(body['results'] as List);
+    }
+    throw ApiRequestFailed('booking results', res.statusCode);
   }
 
   static Future<Map<String, dynamic>?> fetchBookingStatus(int bookingId) async {
@@ -1816,37 +1852,49 @@ class ApiService {
   /// screen keeps its built-in slides.
   static Future<List<Map<String, dynamic>>> getSliders(String placement) async {
     try {
-      final res = await http
-          .get(Uri.parse('$baseUrl/api/sliders?placement=$placement'))
-          .timeout(const Duration(seconds: 8));
-      if (res.statusCode != 200) return [];
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      if (data['success'] != true) return [];
-      final base = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
-      return (data['data'] as List)
-          .map((e) => Map<String, dynamic>.from(e as Map))
-          .map((s) => {...s, 'image_url': '$base${s['image_url']}'})
-          .toList();
+      return await getSlidersOrThrow(placement);
     } catch (_) {
       return [];
     }
   }
 
+  // Same slides, but a failed request throws instead of looking empty.
+  static Future<List<Map<String, dynamic>>> getSlidersOrThrow(String placement) async {
+    final res = await http
+        .get(Uri.parse('$baseUrl/api/sliders?placement=$placement'))
+        .timeout(const Duration(seconds: 8));
+    if (res.statusCode != 200) throw ApiRequestFailed('sliders', res.statusCode);
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (data['success'] != true) throw ApiRequestFailed('sliders', res.statusCode);
+    final base = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+    return (data['data'] as List)
+        .map((e) => Map<String, dynamic>.from(e as Map))
+        .map((s) => {...s, 'image_url': '$base${s['image_url']}'})
+        .toList();
+  }
+
   static Future<List<AddressModel>> getAddresses() async {
     try {
-      final token = await getToken();
-      final res = await _client.get(
-        Uri.parse('$baseUrl/api/addresses'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 10));
-      final data = jsonDecode(res.body) as Map<String, dynamic>;
-      if (data['success'] == true) {
-        return (data['addresses'] as List)
-            .map((j) => AddressModel.fromJson(j as Map<String, dynamic>))
-            .toList();
-      }
-    } catch (_) {}
-    return [];
+      return await getAddressesOrThrow();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  // Same list, but a failed request throws instead of looking empty.
+  static Future<List<AddressModel>> getAddressesOrThrow() async {
+    final token = await getToken();
+    final res = await _client.get(
+      Uri.parse('$baseUrl/api/addresses'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 10));
+    final data = jsonDecode(res.body) as Map<String, dynamic>;
+    if (data['success'] == true) {
+      return (data['addresses'] as List)
+          .map((j) => AddressModel.fromJson(j as Map<String, dynamic>))
+          .toList();
+    }
+    throw ApiRequestFailed('addresses', res.statusCode);
   }
 
   static Future<int?> addAddress(Map<String, dynamic> body) async {

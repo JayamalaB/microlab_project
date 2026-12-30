@@ -60,6 +60,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
   // Home "Your Recent Bookings": the latest booking of anyone on the account.
   Map<String, dynamic>? _recentBooking;
   bool _loadingRecent = true;
+  // Set once a load has succeeded; until then a failure shows "tap to retry"
+  // instead of looking like an account with no bookings / no members.
+  bool _recentLoaded   = false;
+  bool _recentFailed   = false;
+  bool _patientsLoaded = false;
+  bool _patientsFailed = false;
   // Bumped on pull-to-refresh so the home banner reloads.
   int _bannerTick = 0;
 
@@ -106,17 +112,50 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     return _selfMember ?? (_members.isNotEmpty ? _members.first : null);
   }
 
+  // Background reload (opening, coming back): a failure is quiet and keeps
+  // what is on screen.
   Future<void> _loadRecentBooking() async {
     try {
-      final list = await ApiService.getMyBookings(); // newest first
+      await _fetchRecentBooking();
+    } catch (_) {}
+  }
+
+  // Throws when the request failed; the booking on screen is kept.
+  Future<void> _fetchRecentBooking() async {
+    try {
+      final list = await ApiService.getMyBookingsOrThrow(); // newest first
       if (!mounted) return;
       setState(() {
         _recentBooking = list.isNotEmpty ? list.first : null;
         _loadingRecent = false;
+        _recentLoaded  = true;
+        _recentFailed  = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingRecent = false);
+      if (mounted) setState(() { _loadingRecent = false; _recentFailed = !_recentLoaded; });
+      rethrow;
     }
+  }
+
+  // Pulls: the same loads, but a failure is reported on every pull (a new
+  // KeepDataRefresh each time), with one message even when both fail.
+  Future<void> _pullHome() async {
+    setState(() => _bannerTick++);   // home banners reload too
+    await KeepDataRefresh().run(
+      context: context,
+      hasData: true,
+      load: () => Future.wait([_fetchPatients(), _fetchRecentBooking()]),
+    );
+  }
+
+  Future<void> _pullPatients() async {
+    await KeepDataRefresh().run(context: context, hasData: true, load: _fetchPatients);
+  }
+
+  // Retry after a failed first load: back to the loading state meanwhile.
+  Future<void> _retryPatients() {
+    setState(() => _loadingPatients = true);
+    return _pullPatients();
   }
 
   // "Book Test" / quick actions: opens the booking screen for the selected
@@ -151,6 +190,10 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
 
   void _pickBookingFor() {
     if (_loadingPatients) return;
+    if (_patientsFailed && _members.isEmpty) {
+      _retryPatients();
+      return;
+    }
     final current = _bookingFor;
     showModalBottomSheet(
       context: context,
@@ -215,19 +258,30 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     );
   }
 
+  // Background reload: a failure is quiet and keeps the members on screen.
   Future<void> _loadPatients() async {
+    try {
+      await _fetchPatients();
+    } catch (_) {}
+  }
+
+  // Throws when the request failed; the members on screen are kept.
+  Future<void> _fetchPatients() async {
     try {
       final prefs   = await SharedPreferences.getInstance();
       final accName = prefs.getString('user_name');
-      final patients = await ApiService.getPatients();
+      final patients = await ApiService.getPatientsOrThrow();
       if (!mounted) return;
       setState(() {
         _members      = patients.map(_patientToMember).toList();
         _accountName  = accName;
         _loadingPatients = false;
+        _patientsLoaded  = true;
+        _patientsFailed  = false;
       });
     } catch (_) {
-      if (mounted) setState(() => _loadingPatients = false);
+      if (mounted) setState(() { _loadingPatients = false; _patientsFailed = !_patientsLoaded; });
+      rethrow;
     }
   }
 
@@ -330,14 +384,23 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
     }
   }
 
+  List<MemberModel> get _nonSelfMembers {
+    final selfId = _selfMember?.id ?? '';
+    return _members.where((m) => m.id != selfId).toList();
+  }
+
   void _openFamilyMembers() {
     final self = _selfMember;
-    final nonSelf = _members.where((m) => m.id != (self?.id ?? '')).toList();
     Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => FamilyMembersScreen(
-          initialMembers: nonSelf,
+          initialMembers: _nonSelfMembers,
+          initiallyLoaded: _patientsLoaded,
+          onReload: () async {
+            await _fetchPatients();
+            return _nonSelfMembers;
+          },
           selfId: self?.id ?? '',
           onAdd: () => _openAddMember(),
           onEdit: (m) async {
@@ -723,7 +786,10 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                   members: _members,
                   accountName: _accountName,
                   embedded: true,
-                  onRefresh: _loadPatients,
+                  onRefresh: _pullPatients,
+                  loading: _loadingPatients,
+                  loadFailed: _patientsFailed,
+                  onRetry: _retryPatients,
                   onAddMember: _openAddMember,
                   onEditMember: _openEditMember,
                   onViewMember: _viewMember,
@@ -804,10 +870,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
   Widget _homeBody() {
     return RefreshIndicator(
       color: AppColors.brandGreen,
-      onRefresh: () {
-        setState(() => _bannerTick++);   // home banners reload too
-        return Future.wait([_loadPatients(), _loadRecentBooking()]);
-      },
+      onRefresh: _pullHome,
       // Sections (with the side margin) → banners (edge to edge, so the side
       // banners peek in) → the rest of the screen, with the chat button in
       // the middle of it. On a short screen the chat simply follows the
@@ -883,11 +946,20 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
                                   fontWeight: FontWeight.w400,
                                   color: AppColors.textSecondary),
                             ),
-                            TextSpan(
-                              text: _loadingPatients
-                                  ? '…'
-                                  : _bookingFor == null
-                                      ? 'Add member'
+                            if (_loadingPatients)
+                              const WidgetSpan(
+                                alignment: PlaceholderAlignment.middle,
+                                child: SizedBox(
+                                  width: 110,
+                                  child: CxShimmer(
+                                    label: 'Loading',
+                                    child: SkeletonBox(height: 12, borderRadius: BorderRadius.all(Radius.circular(4))),
+                                  ),
+                                ),
+                              )
+                            else TextSpan(
+                              text: _bookingFor == null
+                                      ? (_patientsFailed ? 'Tap to retry' : 'Add member')
                                       : _bookingFor!.name,
                               style: const TextStyle(
                                   fontSize: 15,
@@ -1012,6 +1084,22 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> with WidgetsBin
       );
     }
     final b = _recentBooking;
+    if (b == null && _recentFailed) {
+      return _HomeCard(
+        onTap: () {
+          setState(() => _loadingRecent = true);
+          _loadRecentBooking();
+        },
+        child: const Row(children: [
+          CxIconBadge(icon: Icons.wifi_off_rounded, tone: CxTone.neutral, size: 44),
+          SizedBox(width: 12),
+          Expanded(
+            child: Text('Couldn\'t load your bookings. Tap to retry.', style: CxText.body),
+          ),
+          Icon(Icons.refresh_rounded, color: CxColors.textHint),
+        ]),
+      );
+    }
     if (b == null) {
       return _HomeCard(
         onTap: _startBooking,
@@ -1626,6 +1714,19 @@ class _NearestBranchSheetState extends State<_NearestBranchSheet> {
               const Padding(
                 padding: EdgeInsets.symmetric(vertical: 24),
                 child: Center(child: Text('No branches found.', style: CxText.bodySecondary)),
+              )
+            else if (_sorted.isEmpty)
+              CxSkeletonRows(
+                label: 'Loading branches',
+                count: 4,
+                boxed: false,
+                rowBuilder: (_) => const CxSkeletonRow(
+                  padding: EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+                  leading: 44,
+                  leadingRadius: CxRadius.mdAll,
+                  leadingGap: CxSpace.lg,
+                  subtitleWidth: 200,
+                ),
               )
             else
               Column(

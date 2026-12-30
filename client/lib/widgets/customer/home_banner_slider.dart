@@ -48,7 +48,12 @@ class _HomeBannerSliderState extends State<HomeBannerSlider> {
   }
 
   Future<void> _load() async {
-    final rows = await ApiService.getSliders('home');
+    final List<Map<String, dynamic>> rows;
+    try {
+      rows = await ApiService.getSlidersOrThrow('home');
+    } catch (_) {
+      return; // keep the banners already shown
+    }
     if (!mounted) return;
     setState(() {
       _slides = rows;
