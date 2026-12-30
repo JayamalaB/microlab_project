@@ -20,6 +20,7 @@ import 'package:microlab/utils/dob_age.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
 import 'package:microlab/widgets/tech/tech_branch_picker_sheet.dart';
 import 'package:microlab/widgets/tech/tech_sample_checklist_sheet.dart';
+import 'package:microlab/utils/booking_day.dart';
 import 'technician_active_job_screen.dart';
 // ₹ amount for display — whole rupees as "1229", and paise kept as
 // "1229.50" (never cut off, so a due like ₹0.50 doesn't show as ₹0).
@@ -420,8 +421,14 @@ class _TechnicianBookingDetailScreenState
   //   • Journey Started → Resume (reopens the live map)
   //   • otherwise       → the next step (OTP step reads "Enter OTP")
   //   • Handed to Lab   → no step left (the bottom button shows "Done")
+  // Not started yet and booked for a later day: the journey can't start
+  // until that day (the bottom button shows it dimmed, with the day).
+  bool get _startLocked =>
+      _nextStatus == 'Journey Started' && isAfterToday(widget.booking.date);
+
   ({String label, VoidCallback onTap})? get _currentAction {
     if (!_canAdvance) return null;
+    if (_startLocked) return null;
     if (_currentStatus == 'Journey Started') {
       return (label: 'Resume Journey', onTap: _resumeJourney);
     }
@@ -1355,6 +1362,7 @@ class _TechnicianBookingDetailScreenState
 
 void _advanceStatus() {
   if (_currentStatus == 'Handed to Lab') return;
+  if (_startLocked) return;
 
   final next = _nextStatus;
   if (next == null) return;
@@ -5201,7 +5209,16 @@ void _resumeJourney() {
                 heightFactor: 1,
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 640),
-                  child: TechButton(
+                  child: !_isCompleted && _startLocked
+                      // Booked for a later day: shown dimmed (disabled).
+                      ? TechButton(
+                          icon: Icons.event_rounded,
+                          onPressed: null,
+                          label: shortDayLabel(widget.booking.date) == 'tomorrow'
+                              ? 'Journey starts tomorrow'
+                              : 'Journey starts on ${shortDayLabel(widget.booking.date)}',
+                        )
+                      : TechButton(
                     icon: _isCompleted || _currentAction == null
                         ? Icons.check_rounded
                         : Icons.arrow_forward_rounded,

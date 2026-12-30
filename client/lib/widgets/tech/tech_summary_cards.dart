@@ -25,6 +25,7 @@ class TechSummaryCards extends StatefulWidget {
   static const periods = {
     'all':        'All Time',
     'today':      'Today',
+    'tomorrow':   'Tomorrow',
     'yesterday':  'Yesterday',
     'this_week':  'This Week',
     'last_week':  'Last Week',
@@ -41,6 +42,7 @@ class TechSummaryCards extends StatefulWidget {
     DateTimeRange r(DateTime from, DateTime to) => DateTimeRange(start: from, end: to);
     switch (period) {
       case 'all':        return null;
+      case 'tomorrow':   return r(DateTime(y, m, d + 1), DateTime(y, m, d + 1)); // jobs booked ahead
       case 'yesterday':  return r(DateTime(y, m, d - 1), DateTime(y, m, d - 1));
       case 'this_week':  return r(DateTime(y, m, monday), DateTime(y, m, d));
       case 'last_week':  return r(DateTime(y, m, monday - 7), DateTime(y, m, monday - 1));

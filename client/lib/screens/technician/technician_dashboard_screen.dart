@@ -20,6 +20,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:microlab/theme/app_theme.dart';
 import 'package:microlab/utils/app_messages.dart';
+import 'package:microlab/utils/booking_day.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
 import 'package:microlab/widgets/tech/tech_summary_cards.dart';
 import 'package:microlab/services/socket_service.dart';
@@ -953,6 +954,13 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
   }
 
   void _startJourney(TechnicianBooking booking) {
+    // A booking for a later day can't be started yet (the Start button is
+    // dimmed for it); say when it can.
+    if (isAfterToday(booking.date)) {
+      AppMessages.info(context,
+          'This booking is for ${shortDayLabel(booking.date)}. You can start the journey on that day.');
+      return;
+    }
     final bookingId = int.tryParse(booking.id) ?? 0;
 
     // Immediately notify customer that tech is on the way, before the screen
@@ -1519,6 +1527,8 @@ class _PendingBookingCard extends StatelessWidget {
                          booking.status == 'Destination Reached' ||
                          booking.status == 'Collection Started';
     final isConfirmed = booking.status == 'Confirmed';
+    // Booked for a later day: Start is dimmed until that day (a tap says when).
+    final startLocked = isConfirmed && isAfterToday(booking.date);
     final ref = booking.numbersLabel;   // Booking No. · Ref No.
     final address = [booking.address, booking.city, booking.pincode]
         .where((s) => s.isNotEmpty).join(', ');
@@ -1652,6 +1662,7 @@ class _PendingBookingCard extends StatelessWidget {
                       icon: Icons.directions_bike_rounded,
                       onTap: isConfirmed ? onStartCollection : onResume,
                       filled: true,
+                      dimmed: startLocked,
                     ),
                   ],
                 ]),
@@ -1722,21 +1733,27 @@ class _CardAction extends StatelessWidget {
   final IconData icon;
   final VoidCallback onTap;
   final bool filled;
+  // Greyed out: not available yet (still tappable, to say why).
+  final bool dimmed;
   const _CardAction({
     required this.label,
     required this.icon,
     required this.onTap,
     required this.filled,
+    this.dimmed = false,
   });
 
   @override
   Widget build(BuildContext context) {
-    final fg = filled ? Colors.white : TechColors.brand;
+    // Locked look: a quiet outlined button with a lock, no filter tricks.
+    final fg = dimmed ? TechColors.textHint : (filled ? Colors.white : TechColors.brand);
     return Material(
-      color: filled ? TechColors.brand : Colors.white,
+      color: dimmed ? TechColors.surfaceMuted : (filled ? TechColors.brand : Colors.white),
       shape: RoundedRectangleBorder(
         borderRadius: TechRadius.mdAll,
-        side: filled ? BorderSide.none : const BorderSide(color: TechColors.brand, width: 1.2),
+        side: dimmed
+            ? const BorderSide(color: TechColors.border, width: 1.2)
+            : filled ? BorderSide.none : const BorderSide(color: TechColors.brand, width: 1.2),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -1745,7 +1762,7 @@ class _CardAction extends StatelessWidget {
           height: TechSize.minTouch,
           width: double.infinity,
           child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-            Icon(icon, size: 16, color: fg),
+            Icon(dimmed ? Icons.lock_outline_rounded : icon, size: 16, color: fg),
             const SizedBox(width: 4),
             Flexible(
               child: Text(label,

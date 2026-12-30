@@ -10,6 +10,7 @@ void main() {
   test('periods', () {
     expect(TechSummaryCards.rangeOf('all', now), isNull);
     expect(TechSummaryCards.rangeOf('today', now), r(DateTime(2026, 11, 18), DateTime(2026, 11, 18)));
+    expect(TechSummaryCards.rangeOf('tomorrow', now), r(DateTime(2026, 11, 19), DateTime(2026, 11, 19)));
     expect(TechSummaryCards.rangeOf('yesterday', now), r(DateTime(2026, 11, 17), DateTime(2026, 11, 17)));
     expect(TechSummaryCards.rangeOf('this_week', now), r(DateTime(2026, 11, 16), DateTime(2026, 11, 18)));
     expect(TechSummaryCards.rangeOf('last_week', now), r(DateTime(2026, 11, 9), DateTime(2026, 11, 15)));
@@ -18,6 +19,8 @@ void main() {
   });
 
   test('month and year edges', () {
+    expect(TechSummaryCards.rangeOf('tomorrow', DateTime(2026, 12, 31, 9)),
+        r(DateTime(2027, 1, 1), DateTime(2027, 1, 1)));
     expect(TechSummaryCards.rangeOf('yesterday', DateTime(2027, 1, 1, 9)),
         r(DateTime(2026, 12, 31), DateTime(2026, 12, 31)));
     expect(TechSummaryCards.rangeOf('last_month', DateTime(2027, 1, 10)),
