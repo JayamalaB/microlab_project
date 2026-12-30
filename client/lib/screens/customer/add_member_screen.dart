@@ -458,23 +458,23 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                           _FieldLabel(label: 'Gender', required: true),
                           DropdownButtonFormField<String>(
                             value: _gender,
-                            hint: const Text('Select', style: TextStyle(fontSize: 13, color: AppColors.textHint)),
+                            hint: const Text('Select', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: AppColors.textHint)),
                             decoration: const InputDecoration(
-                              prefixIcon: Icon(Icons.wc_outlined, size: 18, color: AppColors.textHint),
                               filled: true,
                               fillColor: AppColors.white,
                               border: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.border)),
                               enabledBorder: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.border)),
                               focusedBorder: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.brand, width: 1.5)),
                               isDense: true,
-                              prefixIconConstraints: BoxConstraints(minWidth: 40, minHeight: 40),
-                              contentPadding: EdgeInsets.fromLTRB(0, 12, 10, 12),
+                              // No icon: the box is narrow, the text needs the room.
+                              contentPadding: EdgeInsets.fromLTRB(12, 12, 6, 12),
                             ),
                             isDense: true,
+                            isExpanded: true, // fits the box instead of its longest option
                             style: const TextStyle(fontSize: 13, color: AppColors.textPrimary),
                             dropdownColor: AppColors.white,
                             borderRadius: BorderRadius.circular(12),
-                            items: _genders.map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
+                            items: _genders.map((g) => DropdownMenuItem(value: g, child: Text(g, maxLines: 1, overflow: TextOverflow.ellipsis))).toList(),
                             onChanged: (v) => setState(() => _gender = v),
                           ),
                         ],
@@ -573,23 +573,23 @@ class _AddMemberScreenState extends State<AddMemberScreen> {
                           const _FieldLabel(label: 'Relation'),
                           DropdownButtonFormField<String>(
                             value: _relation,
-                            hint: const Text('Select', style: TextStyle(fontSize: 13, color: AppColors.textHint)),
+                            hint: const Text('Select', maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: AppColors.textHint)),
                             decoration: const InputDecoration(
-                              prefixIcon: Icon(Icons.people_outline, size: 18, color: AppColors.textHint),
                               filled: true,
                               fillColor: AppColors.white,
                               border: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.border)),
                               enabledBorder: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.border)),
                               focusedBorder: OutlineInputBorder(borderRadius: CxRadius.mdAll, borderSide: BorderSide(color: CxColors.brand, width: 1.5)),
                               isDense: true,
-                              prefixIconConstraints: BoxConstraints(minWidth: 40, minHeight: 40),
-                              contentPadding: EdgeInsets.fromLTRB(0, 12, 10, 12),
+                              // No icon: the box is narrow, the text needs the room.
+                              contentPadding: EdgeInsets.fromLTRB(12, 12, 6, 12),
                             ),
                             isDense: true,
+                            isExpanded: true, // fits the box instead of its longest option
                             style: const TextStyle(fontSize: 13, color: AppColors.textPrimary),
                             dropdownColor: AppColors.white,
                             borderRadius: BorderRadius.circular(12),
-                            items: _relations.map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
+                            items: _relations.map((r) => DropdownMenuItem(value: r, child: Text(r, maxLines: 1, overflow: TextOverflow.ellipsis))).toList(),
                             onChanged: _isSelf ? null : (v) => setState(() => _relation = v),
                           ),
                         ],
@@ -910,8 +910,11 @@ class _SectionCard extends StatelessWidget {
               child: Row(children: [
                 Icon(icon, size: 18, color: AppColors.brandGreen),
                 const SizedBox(width: 8),
-                Text(title,
-                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                // Wraps on a narrow phone or with large text.
+                Flexible(
+                  child: Text(title,
+                      style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: AppColors.textPrimary)),
+                ),
                 if (optional) ...[
                   const SizedBox(width: 4),
                   const Text('(Optional)',
