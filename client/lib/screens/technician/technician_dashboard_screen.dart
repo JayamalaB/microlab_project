@@ -327,6 +327,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
         _bookings.any((b) => b.id == booking.bookingId.toString());
     if (!alreadyLoaded) {
       setState(() {
+        _localJobChanges++;
         _bookings.insert(
           0,
           TechnicianBooking(
@@ -434,15 +435,37 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
   }
 
   // A failed load (pull, 60 s timer, live event) keeps the cards and says so
-  // once until the next success (utils/refresh_helper.dart).
+  // once until the next success (utils/refresh_helper.dart). Until a load has
+  // succeeded, an empty list means "not known", not "no jobs".
   final _refresh = KeepDataRefresh();
+  bool _jobsLoaded = false;
+  bool _jobsFailed = false; // no load has succeeded and the last one failed
+  // Loads can overlap (pull, timer, live event): a reply is not shown when a
+  // later request was already answered, nor when a job was accepted, started
+  // or finished here after it was asked for.
+  int _loadsStarted = 0;
+  int _lastShownLoad = 0;
+  int _localJobChanges = 0;
 
   Future<void> _loadActiveBookings() async {
     if (!mounted) return;
-    await _refresh.run(context: context, hasData: true, load: _fetchActiveBookings);
+    final ok = await _refresh.run(
+      context: context,
+      hasData: _jobsLoaded,
+      load: _fetchActiveBookings,
+      onEmptyError: (_) => setState(() => _jobsFailed = true),
+    );
+    if (ok && mounted && !_jobsLoaded) setState(() { _jobsLoaded = true; _jobsFailed = false; });
+  }
+
+  Future<void> _retryJobs() {
+    setState(() => _jobsFailed = false); // back to loading
+    return _manualRefresh();
   }
 
   Future<void> _fetchActiveBookings() async {
+    final load    = ++_loadsStarted;
+    final changes = _localJobChanges;
     debugPrint('\n🔵 [ACTIVE-BOOKINGS] ── starting load ──');
     try {
       final prefs  = await SharedPreferences.getInstance();
@@ -452,7 +475,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
 
       if (techId == 0) {
         debugPrint('🔴 [ACTIVE-BOOKINGS] techId=0 — session missing, aborting');
-        return;
+        throw const RefreshFailed('no technician id');
       }
 
       final baseUrl = AppConstants.serverUrl.endsWith('/')
@@ -478,7 +501,16 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
         throw RefreshFailed('HTTP ${res.statusCode}');
       }
 
+      if (load < _lastShownLoad) return; // a newer list is on screen
+      if (changes != _localJobChanges) {
+        // The next pull or timer brings the list; only the very first one is
+        // asked for again now, as the other jobs are not on screen yet.
+        debugPrint('   list changed here meanwhile — reply ignored');
+        if (!_jobsLoaded) return _fetchActiveBookings();
+        return;
+      }
       final body = jsonDecode(res.body) as Map<String, dynamic>;
+      _lastShownLoad = load;
       final rows = body['data'] as List<dynamic>? ?? [];
       debugPrint('   parsed rows=${rows.length}');
 
@@ -553,8 +585,13 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     }
   }
 
-  Future<void> _manualRefresh() async {
-    if (_isRefreshing) return;
+  // Pull, Retry, and after a reschedule. Asked for while one is running, one
+  // more runs after it: the running one may be older than the reschedule.
+  Future<void> _manualRefresh() => _manualQueue.request();
+  late final _manualQueue = RefreshQueue(_runManualRefresh);
+
+  Future<void> _runManualRefresh() async {
+    if (!mounted) return;
     setState(() => _isRefreshing = true);
     await _loadActiveBookings();
     if (mounted) setState(() { _isRefreshing = false; _summaryTick++; });
@@ -1002,6 +1039,8 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
       if (wasCompleted == true) {
         // OTP verified → collection complete → remove card from dashboard
         setState(() {
+          _finishedTick++;
+          _localJobChanges++;
           _bookings.removeWhere((b) => b.id == booking.id);
           _cachedPending = null; // ✅ Invalidate cache
         });
@@ -1011,6 +1050,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
       final idx = _bookings.indexWhere((b) => b.id == booking.id);
       if (idx != -1 && _bookings[idx].status == 'Confirmed') {
         setState(() {
+          _localJobChanges++;
           _bookings[idx] = booking.withStatus('Journey Started');
           _cachedPending = null; // ✅ Invalidate cache
         });
@@ -1041,6 +1081,8 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
     ).then((wasCompleted) {
       if (wasCompleted == true && mounted) {
         setState(() {
+          _finishedTick++;
+          _localJobChanges++;
           _bookings.removeWhere((b) => b.id == booking.id);
           _cachedPending = null; // ✅ Invalidate cache
         });
@@ -1092,12 +1134,16 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
   }
 
   int _profileTick = 0; // bumped when the Profile tab opens → it reloads
+  int _historyTick = 0; // the same for the History tab
+  int _finishedTick = 0; // bumped when a job leaves this list → History is out of date
 
   // Tabs: 0 Home · 1 History · 2 Profile.
+  static const _historyTab = 1;
   static const _profileTab = 2;
 
   void _onNavTap(int index) => setState(() {
         if (index == _profileTab && _selectedIndex != _profileTab) _profileTick++;
+        if (index == _historyTab && _selectedIndex != _historyTab) _historyTick++;
         _selectedIndex = index;
       });
 
@@ -1247,7 +1293,8 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                 // Show offline wall only when there are no pending jobs.
               // If the technician has pre-assigned bookings, show them with a
               // slim banner — new requests are still blocked while offline.
-              !_isOnline && _allPending.isEmpty
+              // Not before the jobs are known: they could be waiting.
+              !_isOnline && _allPending.isEmpty && _jobsLoaded
                     ? _pullToRefresh(_offlineState())
                     : Column(
                         children: [
@@ -1255,11 +1302,20 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                           Expanded(
                             child: _pending.isEmpty
                                 ? Column(children: [
-                                    Padding(
-                                      padding: const EdgeInsets.fromLTRB(TechSpace.lg, TechSpace.lg, TechSpace.lg, 0),
-                                      child: _summaryCards(),
+                                    // Offline with no known jobs: no summary, as on
+                                    // the offline screen that may follow.
+                                    if (_isOnline || _allPending.isNotEmpty)
+                                      Padding(
+                                        padding: const EdgeInsets.fromLTRB(TechSpace.lg, TechSpace.lg, TechSpace.lg, 0),
+                                        child: _summaryCards(),
+                                      ),
+                                    Expanded(
+                                      child: _jobsLoaded || _jobsFailed || _allPending.isNotEmpty
+                                          ? _pullToRefresh(_jobsLoaded || _allPending.isNotEmpty
+                                              ? _emptyState(_emptyListMessage(), Icons.calendar_today_outlined)
+                                              : _jobsErrorState())
+                                          : const TechJobListSkeleton(label: 'Loading your bookings'),
                                     ),
-                                    Expanded(child: _pullToRefresh(_emptyState(_emptyListMessage(), Icons.calendar_today_outlined))),
                                   ])
                                 : RefreshIndicator(
                                     onRefresh: _manualRefresh,
@@ -1287,6 +1343,7 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                                               booking: b,
                                               onNewBooking: (newBooking) {
                                                 setState(() {
+                                                  _localJobChanges++;
                                                   _bookings.insert(0, newBooking);
                                                   _cachedPending = null;
                                                 });
@@ -1298,12 +1355,15 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                                           )).then((wasCompleted) {
                                             if (wasCompleted == true && mounted) {
                                               setState(() {
+                                                _finishedTick++;
+                                                _localJobChanges++;
                                                 _bookings.removeWhere((bk) => bk.id == b.id);
                                                 _cachedPending = null;
                                               });
                                             } else if (wasCompleted == kRescheduled && mounted) {
                                               // Technician moved it to another of their
                                               // times: show it at the new date/time.
+                                              setState(() => _finishedTick++);
                                               _manualRefresh();
                                             }
                                           });
@@ -1319,7 +1379,12 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
                 SafeArea(
                     top: false,
                     bottom: false,
-                    child: TechnicianHistoryScreen(embedded: true, mobile: widget.mobile)),
+                    child: TechnicianHistoryScreen(
+                      embedded: true,
+                      mobile: widget.mobile,
+                      refreshTick: _historyTick,
+                      outdatedTick: _finishedTick,
+                    )),
                 SafeArea(
                     top: false,
                     bottom: false,
@@ -1403,6 +1468,13 @@ class _TechnicianDashboardScreenState extends State<TechnicianDashboardScreen>
             ],
           ),
         ),
+      );
+
+  Widget _jobsErrorState() => TechErrorState(
+        title: "Couldn't load your bookings",
+        message: 'You may have bookings waiting. Check your internet and try again.',
+        retryLabel: 'Retry',
+        onRetry: _retryJobs,
       );
 
   Widget _emptyState(String msg, IconData icon) {

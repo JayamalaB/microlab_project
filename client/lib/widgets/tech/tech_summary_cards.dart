@@ -58,6 +58,8 @@ class TechSummaryCards extends StatefulWidget {
 
 class _TechSummaryCardsState extends State<TechSummaryCards> {
   bool _loading = true;
+  bool _failed = false;   // the last load failed
+  String? _loadedPeriod;  // the period the numbers below belong to
   int _assigned = 0, _completed = 0, _pending = 0, _rescheduled = 0, _totalDone = 0;
   int _loadSeq = 0; // a slow answer for an older period must not overwrite
 
@@ -74,7 +76,8 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
   void didUpdateWidget(covariant TechSummaryCards old) {
     super.didUpdateWidget(old);
     if (old.period != widget.period) {
-      setState(() => _loading = true);
+      _loading = true;
+      _failed = false;
       _load();
     } else if (old.refreshTick != widget.refreshTick) {
       _load();
@@ -85,8 +88,17 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
     if (p != _period) widget.onPeriodChanged(p);
   }
 
+  void _retry() {
+    setState(() { _loading = true; _failed = false; });
+    _load();
+  }
+
+  // A failure keeps the numbers of this period; without any, the cards give
+  // way to a message, so zeros or another period's numbers are never shown.
   Future<void> _load() async {
     final seq = ++_loadSeq;
+    final period = _period;
+    var ok = false;
     try {
       final prefs = await SharedPreferences.getInstance();
       final techId = prefs.getInt('user_id') ?? 0;
@@ -94,14 +106,15 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
       if (techId == 0) return;
       final res = await http
           .get(
-            Uri.parse('${AppConstants.serverUrl}/api/technicians/$techId/profile?period=$_period'),
+            Uri.parse('${AppConstants.serverUrl}/api/technicians/$techId/profile?period=$period'),
             headers: {'Authorization': 'Bearer $token'},
           )
           .timeout(const Duration(seconds: 8));
       if (!mounted || seq != _loadSeq) return;
       if (res.statusCode == 200) {
         final body = jsonDecode(res.body) as Map<String, dynamic>;
-        final s = body['stats'] as Map<String, dynamic>? ?? {};
+        final s = body['stats'] as Map<String, dynamic>?;
+        if (s == null) return;
         int n(String k) => int.tryParse('${s[k] ?? 0}') ?? 0;
         setState(() {
           _assigned    = n('assigned_today');
@@ -109,18 +122,20 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
           _pending     = n('pending_today');
           _rescheduled = n('rescheduled');
           _totalDone   = n('total_done');
+          _loadedPeriod = period;
         });
+        ok = true;
       }
     } catch (_) {
-      // keep last numbers
+      // reported below
     } finally {
-      if (mounted && seq == _loadSeq) setState(() => _loading = false);
+      if (mounted && seq == _loadSeq) setState(() { _loading = false; _failed = !ok; });
     }
   }
 
   @override
   Widget build(BuildContext context) {
-    final v = _loading ? '–' : null;
+    final hasNumbers = _loadedPeriod == _period;
     Widget gap() => const SizedBox(width: 6);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -178,14 +193,16 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
           ),
         ]),
         const SizedBox(height: 10),
-        if (_loading)
-          const TechLoadingState(label: 'Loading summary…')
+        if (_loading && !hasNumbers)
+          const TechSummarySkeleton()
+        else if (!hasNumbers)
+          TechRetryBanner(message: "We couldn't load the summary.", onRetry: _retry)
         else ...[
           Row(children: [
             Expanded(
               child: _Card(
                 label: 'Assigned',
-                value: v ?? '$_assigned',
+                value: '$_assigned',
                 icon: Icons.calendar_today_outlined,
                 color: AppColors.brandGreen,
               ),
@@ -194,7 +211,7 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
             Expanded(
               child: _Card(
                 label: 'Completed',
-                value: v ?? '$_completed',
+                value: '$_completed',
                 icon: Icons.check_circle_outline,
                 color: TechColors.info,
               ),
@@ -203,7 +220,7 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
             Expanded(
               child: _Card(
                 label: 'Pending',
-                value: v ?? '$_pending',
+                value: '$_pending',
                 icon: Icons.pending_outlined,
                 color: TechColors.warning,
               ),
@@ -212,7 +229,7 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
             Expanded(
               child: _Card(
                 label: 'Rescheduled',
-                value: v ?? '$_rescheduled',
+                value: '$_rescheduled',
                 icon: Icons.update_rounded,
                 color: const Color(0xFF1565C0),
               ),
@@ -222,9 +239,19 @@ class _TechSummaryCardsState extends State<TechSummaryCards> {
           Row(children: [
             const Icon(Icons.star_outline_rounded, size: 16, color: Color(0xFF6A1B9A)),
             const SizedBox(width: 6),
-            Text('All-time completed: $_totalDone',
-                style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+            Expanded(
+              child: Text('All-time completed: $_totalDone',
+                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+            ),
           ]),
+          // These numbers are from an earlier load.
+          if (_failed)
+            Row(children: [
+              const Icon(Icons.error_outline_rounded, size: 16, color: TechColors.warning),
+              const SizedBox(width: 6),
+              const Expanded(child: Text("Couldn't update the summary", style: TechText.caption)),
+              TextButton(onPressed: _retry, child: const Text('Retry')),
+            ]),
         ],
       ],
     );

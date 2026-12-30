@@ -59,7 +59,7 @@ class TechErrorState extends StatelessWidget {
 }
 
 /// A centred spinner with an optional label (for actions and short waits;
-/// first-time list loading keeps using the skeleton loaders).
+/// first-time loading uses the placeholders in tech_skeletons.dart).
 class TechLoadingState extends StatelessWidget {
   final String? label;
   const TechLoadingState({super.key, this.label});
@@ -141,6 +141,29 @@ class TechBanner extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(child: Text(message, style: TechText.bodySecondary.copyWith(color: TechColors.textPrimary))),
         ]),
+      );
+}
+
+/// A failed load of one section: the message with a Retry button under it.
+class TechRetryBanner extends StatelessWidget {
+  final String message;
+  final VoidCallback onRetry;
+  const TechRetryBanner({super.key, required this.message, required this.onRetry});
+
+  @override
+  Widget build(BuildContext context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TechBanner(tone: TechTone.error, message: message),
+          const SizedBox(height: TechSpace.sm),
+          TechButton.secondary(
+            onPressed: onRetry,
+            icon: Icons.refresh_rounded,
+            label: 'Retry',
+            compact: true,
+          ),
+        ],
       );
 }
 

@@ -8,14 +8,19 @@ import 'package:microlab/models/technician_booking.dart';
 import 'package:microlab/services/api_service.dart';
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/utils/refresh_helper.dart';
-import 'package:microlab/widgets/skeleton_loader.dart';
+import 'package:microlab/widgets/skeleton_loader.dart' show SkeletonBox;
 import 'package:microlab/widgets/tech/tech_widgets.dart';
 
 class TechnicianHistoryScreen extends StatefulWidget {
   final String mobile;
   final bool embedded;
+  /// Bumped by the Dashboard each time the History tab is opened.
+  final int refreshTick;
+  /// Bumped by the Dashboard when a job is finished or moved: the next opening
+  /// of the tab always reloads.
+  final int outdatedTick;
   const TechnicianHistoryScreen(
-      {super.key, required this.mobile, this.embedded = false});
+      {super.key, required this.mobile, this.embedded = false, this.refreshTick = 0, this.outdatedTick = 0});
 
   @override
   State<TechnicianHistoryScreen> createState() =>
@@ -71,6 +76,27 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
     _loadHistory();
   }
 
+  @override
+  void didUpdateWidget(covariant TechnicianHistoryScreen old) {
+    super.didUpdateWidget(old);
+    if (widget.outdatedTick != old.outdatedTick) _loadedAt = null;
+    if (widget.refreshTick != old.refreshTick) _reloadOnOpen();
+  }
+
+  // Opening the tab again and again must not send a request each time: not
+  // while one is running, nor within a few seconds of the last good one.
+  static const _reopenGap = Duration(seconds: 10);
+  DateTime? _loadedAt;
+  bool _running = false;
+  int? _runningFor; // outdatedTick when the running load began
+
+  void _reloadOnOpen() {
+    final at = _loadedAt;
+    if (_running && _runningFor == widget.outdatedTick) return; // brings it
+    if (!_running && (at != null && DateTime.now().difference(at) < _reopenGap)) return;
+    _loadHistory();
+  }
+
   bool _sameDay(DateTime a, DateTime b) =>
       a.year == b.year && a.month == b.month && a.day == b.day;
 
@@ -104,12 +130,19 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
   bool _loadedOnce = false;
   final _refresh = KeepDataRefresh();
 
-  Future<void> _loadHistory() async {
+  // One request at a time, so an old reply never replaces a newer one. Asked
+  // for while one is running, one more runs after it.
+  Future<void> _loadHistory() => _queue.request();
+  late final _queue = RefreshQueue(_runLoad);
+
+  Future<void> _runLoad() async {
     if (!mounted) return;
     if (KeepDataRefresh.fullLoading(hasData: _loadedOnce)) {
       setState(() { _loading = true; _error = null; });
     }
-    await _refresh.run(
+    _running = true;
+    final loadingFor = _runningFor = widget.outdatedTick;
+    final ok = await _refresh.run(
       context: context,
       hasData: _loadedOnce,
       load: _fetchHistory,
@@ -118,12 +151,17 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
         if (!mounted) return;
         setState(() {
           _loading = false;
-          _error = e is RefreshFailed
+          _error = e is _SessionMissing
+              ? 'Session expired. Please login again.'
+              : e is RefreshFailed
               ? 'We couldn\'t load your job history. Please try again.'
               : 'We couldn\'t load your job history. ${AppMessages.friendlyError(e)}';
         });
       },
     );
+    _running = false;
+    // Still out of date if a job was finished while this ran.
+    if (ok && mounted && loadingFor == widget.outdatedTick) _loadedAt = DateTime.now();
   }
 
   Future<void> _fetchHistory() async {
@@ -136,8 +174,7 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
 
       if (techId == 0) {
         debugPrint('🔴 [HISTORY] techId=0 → session expired');
-        setState(() { _loading = false; _error = 'Session expired. Please login again.'; });
-        return;
+        throw const _SessionMissing();
       }
 
       final url = '${AppConstants.serverUrl}/api/technicians/$techId/history';
@@ -237,14 +274,16 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
     final tabLists = [completed, rescheduled, cancelled];
 
     Widget body;
-    if (_loading) {
-      body = const _HistoryListSkeleton();
-    } else if (_error != null) {
-      body = TechErrorState(
-        title: "Couldn't load history",
-        message: _error!,
-        retryLabel: 'Retry',
-        onRetry: _loadHistory,
+    if (_error != null) {
+      body = PullToRefresh(
+        onRefresh: _loadHistory,
+        color: AppColors.brandGreen,
+        child: TechErrorState(
+          title: "Couldn't load history",
+          message: _error!,
+          retryLabel: 'Retry',
+          onRetry: _loadHistory,
+        ),
       );
     } else {
       body = Column(
@@ -264,7 +303,7 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
                     Expanded(
                       child: _HistoryTabButton(
                         label: 'Completed',
-                        count: completed.length,
+                        count: _loading ? null : completed.length,
                         icon: Icons.check_circle_outline_rounded,
                         selected: _activeTab == 0,
                         onTap: () => setState(() => _activeTab = 0),
@@ -274,7 +313,7 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
                     Expanded(
                       child: _HistoryTabButton(
                         label: 'Rescheduled',
-                        count: rescheduled.length,
+                        count: _loading ? null : rescheduled.length,
                         icon: Icons.update_rounded,
                         selected: _activeTab == 1,
                         onTap: () => setState(() => _activeTab = 1),
@@ -284,7 +323,7 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
                     Expanded(
                       child: _HistoryTabButton(
                         label: 'Cancelled',
-                        count: cancelled.length,
+                        count: _loading ? null : cancelled.length,
                         icon: Icons.cancel_outlined,
                         selected: _activeTab == 2,
                         onTap: () => setState(() => _activeTab = 2),
@@ -321,10 +360,13 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
           Expanded(
             child: ColoredBox(
               color: AppColors.background,
-              child: _BookingList(
+              child: _loading
+                  ? const TechJobListSkeleton(label: 'Loading history', actions: 1)
+                  : _BookingList(
                 bookings: tabLists[_activeTab.clamp(0, 2)],
                 formatDate: _formatDate,
                 onRefresh: _loadHistory,
+                filtered: _dateFilter != null || _range != 'All Time',
               ),
             ),
           ),
@@ -421,28 +463,33 @@ class _TechnicianHistoryScreenState extends State<TechnicianHistoryScreen> {
 
 // ─── Booking List ─────────────────────────────────────────────────────────────
 
+class _SessionMissing extends RefreshFailed {
+  const _SessionMissing() : super('no technician id');
+}
+
 class _BookingList extends StatelessWidget {
   final List<TechnicianBooking> bookings;
   final String Function(DateTime) formatDate;
-  final VoidCallback onRefresh;
+  final Future<void> Function() onRefresh;
+  final bool filtered; // a date or period filter is on
 
   const _BookingList(
-      {required this.bookings, required this.formatDate, required this.onRefresh});
+      {required this.bookings, required this.formatDate, required this.onRefresh, required this.filtered});
 
   @override
   Widget build(BuildContext context) {
     if (bookings.isEmpty) {
       return RefreshIndicator(
-        onRefresh: () async => onRefresh(),
+        onRefresh: onRefresh,
         color: AppColors.brandGreen,
-        child: const SingleChildScrollView(
-          physics: AlwaysScrollableScrollPhysics(),
+        child: SingleChildScrollView(
+          physics: const AlwaysScrollableScrollPhysics(),
           child: SizedBox(
             height: 400,
             child: TechEmptyState(
               icon: Icons.history_outlined,
-              title: 'No records yet',
-              message: 'Pull down to refresh.',
+              title: filtered ? 'No records for this period' : 'No records yet',
+              message: filtered ? 'Choose All Time to see every record.' : 'Pull down to refresh.',
             ),
           ),
         ),
@@ -450,7 +497,7 @@ class _BookingList extends StatelessWidget {
     }
 
     return RefreshIndicator(
-      onRefresh: () async => onRefresh(),
+      onRefresh: onRefresh,
       color: AppColors.brandGreen,
       child: ListView.builder(
         padding: const EdgeInsets.fromLTRB(TechSpace.lg, TechSpace.lg, TechSpace.lg, 32),
@@ -490,6 +537,9 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
   // it read-only here for a past booking.
   String? _collectionProofUrl;
   bool _collectionProofLoading = true;
+  // A failed load says so, with Retry, instead of "nothing here".
+  bool _itemsFailed = false;
+  bool _proofFailed = false;
 
   TechnicianBooking get b => widget.booking;
 
@@ -537,11 +587,12 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
       if (mounted) setState(() => _itemsLoading = false);
       return;
     }
+    setState(() { _itemsLoading = true; _itemsFailed = false; });
     try {
-      final items = await ApiService.getBookingItems(bookingId);
+      final items = await ApiService.getBookingItemsOrThrow(bookingId);
       if (mounted) setState(() { _items = items; _itemsLoading = false; });
     } catch (_) {
-      if (mounted) setState(() => _itemsLoading = false);
+      if (mounted) setState(() { _itemsLoading = false; _itemsFailed = true; });
     }
   }
 
@@ -551,8 +602,9 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
       if (mounted) setState(() => _collectionProofLoading = false);
       return;
     }
+    setState(() { _collectionProofLoading = true; _proofFailed = false; });
     try {
-      final doc = await ApiService.getCollectionProofPhoto(bookingId);
+      final doc = await ApiService.getCollectionProofPhotoOrThrow(bookingId);
       if (mounted) {
         setState(() {
           _collectionProofUrl     = doc?['file_path'] as String?;
@@ -560,7 +612,7 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
         });
       }
     } catch (_) {
-      if (mounted) setState(() => _collectionProofLoading = false);
+      if (mounted) setState(() { _collectionProofLoading = false; _proofFailed = true; });
     }
   }
 
@@ -694,7 +746,7 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
 
                   // Tests & Packages
                   Text(
-                    'Tests & Packages${_itemsLoading ? '' : ' (${_items.length})'}',
+                    'Tests & Packages${_itemsLoading || _itemsFailed ? '' : ' (${_items.length})'}',
                     style: TechText.sectionTitle,
                   ),
                   const SizedBox(height: TechSpace.sm),
@@ -706,7 +758,9 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
                       border: Border.all(color: TechColors.border),
                     ),
                     child: _itemsLoading
-                        ? const TechLoadingState()
+                        ? const TechTestRowsSkeleton(bordered: false)
+                        : _itemsFailed
+                            ? TechRetryBanner(message: "We couldn't load the tests.", onRetry: _fetchItems)
                         : _items.isEmpty
                             ? const Text('No test details available', style: TechText.bodySecondary)
                             : Column(
@@ -753,7 +807,15 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
                       border: Border.all(color: TechColors.border),
                     ),
                     child: _collectionProofLoading
-                        ? const TechLoadingState()
+                        ? const Align(
+                            alignment: Alignment.centerLeft,
+                            child: TechShimmer(
+                              label: 'Loading photo',
+                              child: SkeletonBox(width: 56, height: 56, borderRadius: TechRadius.smAll),
+                            ),
+                          )
+                        : _proofFailed
+                            ? TechRetryBanner(message: "We couldn't load the photo.", onRetry: _fetchCollectionProof)
                         : _collectionProofUrl == null
                             ? const Text('No collection photo captured', style: TechText.bodySecondary)
                             : InkWell(
@@ -810,64 +872,6 @@ class _TechHistoryDetailSheetState extends State<_TechHistoryDetailSheet> {
         ],
       ),
       ),
-      ),
-    );
-  }
-}
-
-// ─── Skeleton loading state — shown while _loadHistory() is in flight ───────
-
-class _HistoryListSkeleton extends StatelessWidget {
-  const _HistoryListSkeleton();
-
-  @override
-  Widget build(BuildContext context) {
-    return ListView(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 32),
-      physics: const NeverScrollableScrollPhysics(),
-      children: List.generate(4, (_) => const _HistoryCardSkeleton()),
-    );
-  }
-}
-
-class _HistoryCardSkeleton extends StatelessWidget {
-  const _HistoryCardSkeleton();
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: TechSpace.md),
-      decoration: BoxDecoration(
-        color: Colors.white,
-        borderRadius: TechRadius.lgAll,
-        border: Border.all(color: TechColors.border),
-      ),
-      // Same shape as the card: time box | lines | button.
-      child: SkeletonShimmer(
-        child: Padding(
-          padding: const EdgeInsets.all(12),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              SkeletonBox(width: 76, height: 64, borderRadius: BorderRadius.circular(10)),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    SkeletonBox(width: 130, height: 13, borderRadius: BorderRadius.circular(4)),
-                    const SizedBox(height: 8),
-                    SkeletonBox(width: 70, height: 10, borderRadius: BorderRadius.circular(4)),
-                    const SizedBox(height: 8),
-                    SkeletonBox(width: 150, height: 10, borderRadius: BorderRadius.circular(4)),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              SkeletonBox(width: 72, height: 40, borderRadius: BorderRadius.circular(8)),
-            ],
-          ),
-        ),
       ),
     );
   }
@@ -1236,7 +1240,7 @@ class _PeriodChip extends StatelessWidget {
 // label and the whole thing scales down (never clips) on narrow phones.
 class _HistoryTabButton extends StatelessWidget {
   final String label;
-  final int count;
+  final int? count; // null = not known yet
   final IconData icon;
   final bool selected;
   final VoidCallback onTap;
@@ -1255,7 +1259,7 @@ class _HistoryTabButton extends StatelessWidget {
     return Semantics(
       button: true,
       selected: selected,
-      label: '$label, $count',
+      label: count == null ? label : '$label, $count',
       excludeSemantics: true,
       child: Material(
         color: selected ? TechColors.brand : Colors.transparent,
@@ -1271,7 +1275,7 @@ class _HistoryTabButton extends StatelessWidget {
                 Row(mainAxisSize: MainAxisSize.min, children: [
                   Icon(icon, size: 16, color: fg),
                   const SizedBox(width: 4),
-                  Text('$count',
+                  Text(count == null ? '–' : '$count',
                       style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: fg)),
                 ]),
                 const SizedBox(height: 1),

@@ -17,6 +17,7 @@ import 'package:microlab/models.dart' show BranchModel, TestModel;
 import '../customer/customer_dashboard_screen.dart' show TestDetailSheet;
 import 'package:microlab/utils/app_messages.dart';
 import 'package:microlab/utils/dob_age.dart';
+import 'package:microlab/utils/refresh_helper.dart';
 import 'package:microlab/widgets/tech/tech_widgets.dart';
 import 'package:microlab/widgets/tech/tech_branch_picker_sheet.dart';
 import 'package:microlab/widgets/tech/tech_sample_checklist_sheet.dart';
@@ -47,6 +48,12 @@ const kExitToDashboard = 'exit_to_dashboard';
 // Popped by Manage Booking after the technician moved the job to another of
 // their times (they keep it): the Dashboard reloads its list.
 const kRescheduled = 'rescheduled';
+
+// A test picker whose list couldn't be loaded.
+Widget _pickerError(PackagePager pager) => Padding(
+      padding: const EdgeInsets.all(TechSpace.md),
+      child: TechRetryBanner(message: "We couldn't load the test list.", onRetry: pager.refresh),
+    );
 
 // ─── Prescription doc model ──────────────────────────────────────────────────
 
@@ -186,7 +193,7 @@ class _TechnicianBookingDetailScreenState
   // IDs of tests that existed in the booking at screen open — used to block
   // deletion of paid original tests without affecting newly added ones.
   Set<String> _originalItemIds = {};
-  bool _itemsLoading = true;
+  bool get _itemsLoading => !_loaded.contains('items') && !_failed.contains('items');
   final PackagePager _techPager = PackagePager();
   List<({int id, String name})> _techCategories = [];
   bool _showAddTest = false;
@@ -316,6 +323,101 @@ class _TechnicianBookingDetailScreenState
   bool _isResendingOtp  = false;
   bool _otpError        = false;
   String _otpErrorText  = 'Invalid OTP. Please try again.';
+
+  // ── Loading ───────────────────────────────────────────────
+  // Every section loads through _loadPart, under its own key: 'items',
+  // 'bill', 'members', 'docs', 'charges', 'items<bookingId>' for a member's
+  // tests and 'proof<bookingId>' for a photo.
+  final Set<String> _loaded = {}; // has loaded at least once
+  final Set<String> _failed = {}; // nothing loaded yet and the last try failed
+  final Map<String, int> _startedLoads = {};
+  final Map<String, int> _appliedLoads = {};
+  // Saves of tests, documents and members still on their way to the server.
+  int _writesRunning = 0;
+  int _writesStarted = 0;
+  Completer<void>? _writesIdle;
+  Future<void> _memberLoads = Future.value(); // the members' tests and photos
+  bool _refreshingPayment = false;
+
+  // The figures of the bill are only right once all three are known.
+  static const _billParts = ['items', 'bill', 'members'];
+  bool get _billReady => _loaded.containsAll(_billParts);
+  bool get _billFailed => !_billReady && _failed.any(_billParts.contains);
+
+  /// Loads one section: [fetch] asks the server (and throws on failure),
+  /// [apply] puts the reply on screen inside setState. Returns whether the
+  /// section is up to date.
+  ///  - A failure changes nothing on screen.
+  ///  - A reply that is older than one already shown is dropped.
+  ///  - A reply that may be older than a change made here meanwhile ([local]
+  ///    describes what is on screen) is dropped and asked for again.
+  Future<bool> _loadPart<T>(
+    String key,
+    Future<T> Function() fetch,
+    void Function(T data) apply, {
+    String Function()? local,
+  }) async {
+    final id = _startedLoads[key] = (_startedLoads[key] ?? 0) + 1;
+    try {
+      for (var attempt = 0; attempt < 3; attempt++) {
+        while (_writesRunning > 0) {
+          await (_writesIdle ??= Completer<void>()).future;
+        }
+        if (!mounted) return false;
+        final writes = _writesStarted;
+        final before = local?.call();
+        final data = await fetch();
+        if (!mounted) return false;
+        if ((_appliedLoads[key] ?? 0) > id) return true;
+        if (writes != _writesStarted || local?.call() != before) continue;
+        setState(() {
+          apply(data);
+          _loaded.add(key);
+          _failed.remove(key);
+        });
+        _appliedLoads[key] = id;
+        return true;
+      }
+      throw const RefreshFailed('changed on screen while loading');
+    } catch (e) {
+      debugPrint('[_loadPart] $key ERROR: $e');
+      if (mounted && !_loaded.contains(key)) setState(() => _failed.add(key));
+      return false;
+    }
+  }
+
+  /// Wraps a save, so that no reload is shown that the server answered before
+  /// the save was done.
+  Future<T> _saving<T>(Future<T> save) async {
+    _writesStarted++;
+    _writesRunning++;
+    try {
+      return await save;
+    } finally {
+      if (--_writesRunning == 0) {
+        _writesIdle?.complete();
+        _writesIdle = null;
+      }
+    }
+  }
+
+  /// Retry buttons: loads the sections of [keys] that failed.
+  void _retry(List<String> keys) {
+    final again = keys.where(_failed.contains).toList();
+    setState(() {
+      _failed.removeAll(again);
+      if (again.contains('docs')) _docsLoading = true;
+    });
+    for (final key in again) {
+      switch (key) {
+        case 'items':   _loadItems();
+        case 'bill':    _refreshPaymentInfo();
+        case 'members': _loadLinkedPatients();
+        case 'docs':    _loadDocs();
+        case 'charges': _loadAdditionalCharges();
+      }
+    }
+  }
 
   // ── Computed ──────────────────────────────────────────────
 
@@ -505,12 +607,12 @@ class _TechnicianBookingDetailScreenState
 
   // Charge packages on this visit and the service charge product name, for
   // the Billing Summary and the charge cards.
-  Future<void> _loadAdditionalCharges() async {
+  Future<bool> _loadAdditionalCharges() {
     final bookingId = int.tryParse(widget.booking.id) ?? 0;
-    if (bookingId == 0) return;
-    final data = await ApiService.getAdditionalCharges(bookingId);
-    if (!mounted || data == null) return;
-    setState(() {
+    return _loadPart('charges', () async {
+      final data = await ApiService.getAdditionalCharges(bookingId);
+      return data ?? (throw const RefreshFailed('charges'));
+    }, (data) {
       _chargePackages           = (data['charges'] as List? ?? []).cast<Map<String, dynamic>>();
       _serviceChargeProductName = data['serviceChargeProductName'] as String?;
       _serviceChargeInfo        = data['serviceCharge'] as Map<String, dynamic>?;
@@ -899,10 +1001,31 @@ class _TechnicianBookingDetailScreenState
         .toList();
     final showMember = members.isNotEmpty;
 
+    // Not before every figure is known: a part would look like the total.
+    if (!_billReady) {
+      return _SectionCard(
+        title: 'Billing Summary',
+        icon: Icons.calculate_outlined,
+        child: _billFailed
+            ? TechRetryBanner(
+                message: "We couldn't load the bill. Check the amount before collecting a payment.",
+                onRetry: () => _retry(_billParts),
+              )
+            : const TechBillSkeleton(),
+      );
+    }
+
     return _SectionCard(
       title: 'Billing Summary',
       icon: Icons.calculate_outlined,
       child: Column(children: [
+        if (_failed.contains('charges')) ...[
+          TechRetryBanner(
+            message: "We couldn't load the charge details. The total is right, but charges may be missing from the list.",
+            onRetry: () => _retry(const ['charges']),
+          ),
+          const SizedBox(height: TechSpace.md),
+        ],
         _BillRow('${widget.booking.customerName} (Tests)', '₹${_inr(_testsTotal)}'),
         for (final m in members) ...[
           const SizedBox(height: 4),
@@ -951,26 +1074,36 @@ class _TechnicianBookingDetailScreenState
 
   // Fetches fresh payment_status + amount_paid from the server so the screen
   // never shows stale data from the time the dashboard last loaded bookings.
-  Future<void> _refreshPaymentInfo() async {
+  Future<bool> _refreshPaymentInfo() {
     final bookingId = int.tryParse(widget.booking.id) ?? 0;
-    if (bookingId == 0) return;
-    try {
+    return _loadPart('bill', () async {
       final data = await ApiService.getBookingPaymentInfo(bookingId);
-      if (!mounted || data == null) return;
-      setState(() {
-        _livePaymentStatus      = data['payment_status'] as String? ?? _livePaymentStatus;
-        _liveAmountPaid         = double.tryParse(data['amount_paid']?.toString() ?? '') ?? _liveAmountPaid;
-        _totalAmount            = double.tryParse(data['total_amount']?.toString() ?? '') ?? _totalAmount;
-        _additionalCharge       = double.tryParse(data['additional_charge_amount']?.toString() ?? '') ?? 0.0;
-        _additionalChargeReason = data['additional_charge_reason'] as String?;
-        _discount               = double.tryParse(data['technician_discount_amount']?.toString() ?? '') ?? 0.0;
-        _discountReason         = data['technician_discount_reason'] as String?;
-        // Server value now includes everything paid — session tracking is redundant
-        _sessionPaymentCollected = 0.0;
-      });
-    } catch (e) {
-      debugPrint('[_refreshPaymentInfo] $e');
-    }
+      return data ?? (throw const RefreshFailed('payment info'));
+    }, (data) {
+      _livePaymentStatus      = data['payment_status'] as String? ?? _livePaymentStatus;
+      _liveAmountPaid         = double.tryParse(data['amount_paid']?.toString() ?? '') ?? _liveAmountPaid;
+      _totalAmount            = double.tryParse(data['total_amount']?.toString() ?? '') ?? _totalAmount;
+      _additionalCharge       = double.tryParse(data['additional_charge_amount']?.toString() ?? '') ?? 0.0;
+      _additionalChargeReason = data['additional_charge_reason'] as String?;
+      _discount               = double.tryParse(data['technician_discount_amount']?.toString() ?? '') ?? 0.0;
+      _discountReason         = data['technician_discount_reason'] as String?;
+      // Server value now includes everything paid — session tracking is redundant
+      _sessionPaymentCollected = 0.0;
+    },
+        // A payment collected (or a test removed) while the request ran.
+        local: () => '$_sessionPaymentCollected|$_liveAmountPaid|$_livePaymentStatus|$_totalAmount|$_additionalCharge|$_discount');
+  }
+
+  // "Refresh payment status": says how it went.
+  Future<void> _refreshPaymentStatus() async {
+    if (_refreshingPayment) return;
+    setState(() => _refreshingPayment = true);
+    final ok = await Future.wait([_refreshPaymentInfo(), _loadLinkedPatients()]);
+    if (!mounted) return;
+    setState(() => _refreshingPayment = false);
+    ok.every((x) => x)
+        ? AppMessages.success(context, 'Payment status updated', duration: const Duration(seconds: 2))
+        : AppMessages.error(context, KeepDataRefresh.failMessage);
   }
 
   // Header row 2: "Booking No. 10000122 · Ref No. 182154" across the full width,
@@ -1036,74 +1169,78 @@ class _TechnicianBookingDetailScreenState
     }
   }
 
+  // Pull and the refresh icon. What is on screen stays until the new data is
+  // there; a section that can't be reloaded keeps what it has.
   Future<void> _reloadBookingData() async {
     if (_isReloading) return;
-    setState(() {
-      _isReloading = true;
-      // The customer's prescription upload finishes after the booking is
-      // made, so it can land after this screen opened. Refresh picks it up
-      // (cleared first — _loadDocs adds). Uploads still in progress keep
-      // their placeholder; a refresh during one is skipped for docs.
-      if (!_docUploads.any((d) => d.docId == null)) {
-        _docUploads.clear();
-        _docsLoading = true;
-      }
-    });
+    setState(() => _isReloading = true);
+    var ok = false;
     try {
-      final bookingId = int.tryParse(widget.booking.id) ?? 0;
-      await Future.wait([
-        if (_docsLoading) _loadDocs(),
+      final results = await Future.wait([
+        _loadDocs(),
         _refreshPaymentInfo(),
         _loadLinkedPatients(),
         _loadItems(),
         _loadAdditionalCharges(),
-        // Fetch live journey status from DB
-        if (bookingId > 0)
-          ApiService.fetchBookingStatus(bookingId).then((data) {
-            if (!mounted || data == null) return;
-            final mapped = _mapCollectionStatus(data['collection_status'] as String?);
-            if (mapped != null) setState(() => _currentStatus = mapped);
-          }),
+        _loadCollectionProof(),
+        _reloadStatus(),
       ]);
+      await _memberLoads;
+      ok = results.every((x) => x);
     } finally {
       if (mounted) setState(() => _isReloading = false);
     }
     if (!mounted) return;
-    AppMessages.success(context, 'Booking details refreshed', duration: const Duration(seconds: 2));
+    ok
+        ? AppMessages.success(context, 'Booking details refreshed', duration: const Duration(seconds: 2))
+        : AppMessages.error(context, KeepDataRefresh.failMessage);
   }
 
-  Future<void> _loadDocs() async {
+  // Fetch live journey status from DB. A step taken here while the request
+  // ran is newer than the reply, so it stays.
+  Future<bool> _reloadStatus() async {
     final bookingId = int.tryParse(widget.booking.id) ?? 0;
-    debugPrint('[_loadDocs] fetching prescriptions for bookingId=$bookingId');
-    if (bookingId == 0) {
-      if (mounted) setState(() => _docsLoading = false);
-      return;
-    }
-    try {
-      final docs = await ApiService.getPrescriptions(bookingId);
-      debugPrint('[_loadDocs] received ${docs.length} doc(s) — '
-          'patientIds=${docs.map((d) => d['patient_id']).toSet()}');
-      if (!mounted) return;
-      setState(() {
-        for (final d in docs) {
-          _docUploads.add(_TechPresDoc(
-            docId:      (d['doc_id'] as num?)?.toInt(),
+    if (bookingId == 0) return false;
+    final before = _currentStatus;
+    final data = await ApiService.fetchBookingStatus(bookingId);
+    if (!mounted || data == null) return false;
+    final mapped = _mapCollectionStatus(data['collection_status'] as String?);
+    if (mapped != null && _currentStatus == before) setState(() => _currentStatus = mapped);
+    return true;
+  }
+
+  // The saved documents replace those on screen; uploads still in progress
+  // keep their placeholder. (_docsLoading is set by a caller that cleared
+  // the list, so a failure then has nothing to show.)
+  Future<bool> _loadDocs() async {
+    final bookingId = int.tryParse(widget.booking.id) ?? 0;
+    if (_docsLoading) _loaded.remove('docs');
+    final ok = await _loadPart('docs', () => ApiService.getPrescriptionsOrThrow(bookingId), (docs) {
+      final shown = {for (final d in _docUploads) if (d.docId != null) d.docId: d};
+      final uploading = _docUploads.where((d) => d.docId == null).toList();
+      _docUploads
+        ..clear()
+        ..addAll(docs.map((d) {
+          final docId  = (d['doc_id'] as num?)?.toInt();
+          final status = d['doc_status'] as String? ?? 'pending_review';
+          // The same object, for a verify that is still going through them.
+          final same = shown[docId];
+          if (same != null) return same..docStatus = status;
+          return _TechPresDoc(
+            docId:      docId,
             url:        d['file_path'] as String?,
             fileName:   d['file_name'] as String? ?? 'document',
             uploadedAt: DateTime.tryParse(d['created_at']?.toString() ?? '') ?? DateTime.now(),
-            docStatus:  d['doc_status'] as String? ?? 'pending_review',
+            docStatus:  status,
             patientId:  (d['patient_id'] as num?)?.toInt(),
             uploadedBy: d['uploaded_by_role'] as String?,
-          ));
-        }
-        _docVerified = _docUploads.isNotEmpty && _docUploads.every((d) => d.isVerified);
-        _docsLoading = false;
-      });
-      debugPrint('[_loadDocs] render state — _docUploads=${_docUploads.length} _docVerified=$_docVerified');
-    } catch (e) {
-      debugPrint('[_loadDocs] ERROR: $e');
-      if (mounted) setState(() => _docsLoading = false);
-    }
+          );
+        }))
+        ..addAll(uploading);
+      _docVerified = _docUploads.isNotEmpty && _docUploads.every((d) => d.isVerified);
+    }, local: () => _docUploads.map((d) => '${d.docId}:${d.docStatus}').join('|'));
+    if (mounted && _docsLoading) setState(() => _docsLoading = false);
+    return ok;
   }
 
   // Brings the Prescription card into view. The list builds lazily, so the
@@ -1122,109 +1259,85 @@ class _TechnicianBookingDetailScreenState
     }
   }
 
-  Future<void> _loadCollectionProof() async {
-    final bookingId = int.tryParse(widget.booking.id) ?? 0;
-    if (bookingId == 0) {
-      if (mounted) setState(() => _collectionProofLoading = false);
-      return;
-    }
-    try {
-      final doc = await ApiService.getCollectionProofPhoto(bookingId);
-      if (!mounted) return;
-      setState(() {
-        _proofUrlByBookingId[bookingId] = doc?['file_path'] as String?;
-        _collectionProofLoading = false;
-      });
-    } catch (e) {
-      debugPrint('[_loadCollectionProof] ERROR: $e');
-      if (mounted) setState(() => _collectionProofLoading = false);
-    }
+  Future<bool> _loadCollectionProof() async {
+    final ok = await _loadProof(int.tryParse(widget.booking.id) ?? 0);
+    if (mounted && _collectionProofLoading) setState(() => _collectionProofLoading = false);
+    return ok;
   }
 
-  // Each family member has their own booking_id, so their collection-proof
-  // photo (see _loadCollectionProof for the primary) must be fetched and
-  // keyed separately — otherwise every patient would show whichever photo
-  // happened to load last.
-  Future<void> _loadFamilyCollectionProofs(List<Map<String, dynamic>> patients) async {
-    for (final p in patients) {
-      final bid = (p['booking_id'] as num?)?.toInt();
-      if (bid == null) continue;
-      try {
-        final doc = await ApiService.getCollectionProofPhoto(bid);
-        if (mounted) {
-          setState(() => _proofUrlByBookingId[bid] = doc?['file_path'] as String?);
-        }
-      } catch (e) {
-        debugPrint('[_loadFamilyCollectionProofs] booking=$bid ERROR: $e');
+  // The photo of one patient, under their own booking id. Family members have
+  // their own bookings — otherwise every patient would show whichever photo
+  // happened to load last. A photo being taken or removed is left alone.
+  Future<bool> _loadProof(int bookingId) async {
+    if (_capturingProofBookingId == bookingId || _removingProofBookingId == bookingId) return true;
+    return _loadPart('proof$bookingId', () => ApiService.getCollectionProofPhotoOrThrow(bookingId),
+        (doc) => _proofUrlByBookingId[bookingId] = doc?['file_path'] as String?,
+        local: () => '${_proofUrlByBookingId[bookingId]}|$_proofCaptureToken|$_removingProofBookingId');
+  }
+
+  // One booking's tests as the rows this screen shows.
+  static List<Map<String, String>> _itemRows(List<Map<String, dynamic>> items) => items.map((i) => {
+        'bookingItemId': i['booking_item_id']?.toString() ?? '',
+        'id':            i['product_id']?.toString() ?? '',
+        'name':          i['name']?.toString()     ?? '',
+        'category':      i['category']?.toString() ?? 'General',
+        // MySQL DECIMAL comes back as a String from mysql2 — parse it safely
+        'price':         double.tryParse(i['price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
+        // Per-item collection checklist state (item_status: 'collected' /
+        // 'pending'; see _itemState).
+        'collected':     _itemState(i['item_status']),
+        'pendingReason': i['pending_reason']?.toString() ?? '',
+        'offer':         i['offer']?.toString() ?? 'no',
+        'original_price': double.tryParse(i['original_price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
+        'offer_pct':     double.tryParse(i['offer_pct']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
+      }).toList();
+
+  static bool _needsDoc(List<Map<String, dynamic>> items) => items.any((i) {
+        final v = i['doc_required'];
+        return v == 1 || v == true || v == '1' || v == 'yes';
+      });
+
+  Future<bool> _loadItems() async {
+    final bookingId = int.tryParse(widget.booking.id) ?? 0;
+    _loadCategories();
+    final ok = await _loadPart('items', () => ApiService.getBookingItemsOrThrow(bookingId), (items) {
+      _selectedTests = _itemRows(items);
+      _originalItemIds = items.map((i) => i['product_id']?.toString() ?? '').toSet();
+      // Recalculate from actual items — covers tests added/removed during
+      // the visit. Scoped to this booking's own items only; family
+      // members' own requirements are tracked separately (see
+      // _loadFamilyDocRequirements) since their tests live on their own
+      // booking_id, not this one.
+      _docRequired = _needsDoc(items);
+      if (widget.booking.patientId != null) {
+        _patientDocRequired[widget.booking.patientId!] = _docRequired;
       }
+    }, local: () => '$_selectedTests$_originalItemIds');
+    // The add-test catalogue; more pages load on demand.
+    if (mounted) _techPager.refresh();
+    return ok;
+  }
+
+  // Filter chips of the add-test picker. Without them the picker still works.
+  Future<void> _loadCategories() async {
+    try {
+      final categories = await ApiService.getPackageCategoriesOrThrow();
+      if (mounted) setState(() => _techCategories = categories);
+    } catch (e) {
+      debugPrint('[_loadCategories] ERROR: $e');
     }
   }
 
-  Future<void> _loadItems() async {
+  Future<bool> _loadLinkedPatients() {
     final bookingId = int.tryParse(widget.booking.id) ?? 0;
-    if (bookingId == 0) {
-      if (mounted) setState(() => _itemsLoading = false);
-      return;
-    }
-    try {
-      // Booking items + categories in parallel; catalogue is loaded on-demand via _techPager
-      final results = await Future.wait([
-        ApiService.getBookingItems(bookingId),
-        ApiService.getPackageCategories(),
+    return _loadPart('members', () => ApiService.getLinkedPatientsOrThrow(bookingId), (patients) {
+      _linkedPatients = patients;
+      _memberLoads = Future.wait([
+        _loadFamilyDocRequirements(patients),
+        for (final p in patients)
+          if ((p['booking_id'] as num?) != null) _loadProof((p['booking_id'] as num).toInt()),
       ]);
-      if (!mounted) return;
-      final items      = results[0] as List<Map<String, dynamic>>;
-      final categories = results[1] as List<({int id, String name})>;
-      setState(() {
-        _selectedTests = items.map((i) => {
-          'bookingItemId': i['booking_item_id']?.toString() ?? '',
-          'id':            i['product_id']?.toString() ?? '',
-          'name':          i['name']?.toString()     ?? '',
-          'category':      i['category']?.toString() ?? 'General',
-          // MySQL DECIMAL comes back as a String from mysql2 — parse it safely
-          'price':         double.tryParse(i['price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
-          // Per-item collection checklist state (item_status: 'collected' /
-          // 'pending'; see _itemState).
-          'collected':     _itemState(i['item_status']),
-          'pendingReason': i['pending_reason']?.toString() ?? '',
-          'offer':         i['offer']?.toString() ?? 'no',
-          'original_price': double.tryParse(i['original_price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
-          'offer_pct':     double.tryParse(i['offer_pct']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
-        }).toList();
-        _originalItemIds = items.map((i) => i['product_id']?.toString() ?? '').toSet();
-        _techCategories  = categories;
-        _itemsLoading    = false;
-        // Recalculate from actual items — covers tests added/removed during
-        // the visit. Scoped to this booking's own items only; family
-        // members' own requirements are tracked separately (see
-        // _loadFamilyDocRequirements) since their tests live on their own
-        // booking_id, not this one.
-        _docRequired = items.any((i) {
-          final v = i['doc_required'];
-          return v == 1 || v == true || v == '1' || v == 'yes';
-        });
-        if (widget.booking.patientId != null) {
-          _patientDocRequired[widget.booking.patientId!] = _docRequired;
-        }
-      });
-      _techPager.refresh();
-    } catch (e) {
-      debugPrint('[_loadItems] ERROR: $e');
-      if (mounted) setState(() => _itemsLoading = false);
-    }
-  }
-
-  Future<void> _loadLinkedPatients() async {
-    final bookingId = int.tryParse(widget.booking.id) ?? 0;
-    if (bookingId == 0) return;
-    try {
-      final patients = await ApiService.getLinkedPatients(bookingId);
-      if (mounted) setState(() => _linkedPatients = patients);
-      _loadFamilyDocRequirements(patients);
-      _loadFamilyCollectionProofs(patients);
-    } catch (e) {
-      debugPrint('[_loadLinkedPatients] ERROR: $e');
-    }
+    }, local: () => '$_linkedPatients');
   }
 
   // Each family member's tests live on their OWN booking_id, never this
@@ -1232,38 +1345,19 @@ class _TechnicianBookingDetailScreenState
   // to _docRequired/_patientDocRequired. Fetches each member's own items
   // (same endpoint _loadItems already uses for the primary) to find out.
   Future<void> _loadFamilyDocRequirements(List<Map<String, dynamic>> patients) async {
-    for (final p in patients) {
-      final pid = (p['patient_id'] as num?)?.toInt();
-      final bid = (p['booking_id'] as num?)?.toInt();
-      if (pid == null || bid == null) continue;
-      try {
-        final items = await ApiService.getBookingItems(bid);
-        final needsDoc = items.any((i) {
-          final v = i['doc_required'];
-          return v == 1 || v == true || v == '1' || v == 'yes';
-        });
-        final rows = items.map((i) => {
-          'bookingItemId': i['booking_item_id']?.toString() ?? '',
-          'id':            i['product_id']?.toString() ?? '',
-          'name':          i['name']?.toString()     ?? '',
-          'category':      i['category']?.toString() ?? 'General',
-          'price':         double.tryParse(i['price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
-          'collected':     _itemState(i['item_status']),
-          'pendingReason': i['pending_reason']?.toString() ?? '',
-          'offer':         i['offer']?.toString() ?? 'no',
-          'original_price': double.tryParse(i['original_price']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
-          'offer_pct':     double.tryParse(i['offer_pct']?.toString() ?? '0')?.toStringAsFixed(0) ?? '0',
-        }).toList();
-        if (mounted) {
-          setState(() {
-            _patientDocRequired[pid] = needsDoc;
-            _familyItems[bid] = rows;
-          });
-        }
-      } catch (e) {
-        debugPrint('[_loadFamilyDocRequirements] patient=$pid ERROR: $e');
-      }
-    }
+    await Future.wait([
+      for (final p in patients)
+        if (p['patient_id'] != null && p['booking_id'] != null) _loadMemberItems(p),
+    ]);
+  }
+
+  Future<bool> _loadMemberItems(Map<String, dynamic> member) {
+    final pid = (member['patient_id'] as num).toInt();
+    final bid = (member['booking_id'] as num).toInt();
+    return _loadPart('items$bid', () => ApiService.getBookingItemsOrThrow(bid), (items) {
+      _patientDocRequired[pid] = _needsDoc(items);
+      _familyItems[bid] = _itemRows(items);
+    }, local: () => '${_familyItems[bid]}');
   }
 
   Future<void> _openAddVisitMemberSheet() async {
@@ -1294,16 +1388,10 @@ class _TechnicianBookingDetailScreenState
       _refreshPaymentInfo();
       _loadLinkedPatients();
       // Prescriptions attached in the sheet: reload the list so they show in
-      // the Prescription section right away (cleared first — _loadDocs adds).
+      // the Prescription section right away.
       final presUploaded = result['presUploaded'] as int? ?? 0;
       final presFailed   = result['presFailed']   as int? ?? 0;
-      if (presUploaded > 0) {
-        setState(() {
-          _docUploads.clear();
-          _docsLoading = true;
-        });
-        _loadDocs();
-      }
+      if (presUploaded > 0) _loadDocs();
       if (mounted) {
         if (presFailed > 0) {
           AppMessages.warning(context,
@@ -2160,7 +2248,7 @@ void _resumeJourney() {
     });
     if (bookingItemId != null && bookingItemId > 0) {
       final bookingId = int.tryParse(widget.booking.id) ?? 0;
-      await ApiService.removeBookingItem(bookingId: bookingId, bookingItemId: bookingItemId);
+      await _saving(ApiService.removeBookingItem(bookingId: bookingId, bookingItemId: bookingItemId));
     }
   }
 
@@ -2202,7 +2290,7 @@ void _resumeJourney() {
     setState(() => items.removeWhere((t) => t['id'] == testId));
     _updateFamilyAmountDue(familyBookingId, -price);
     if (bookingItemId != null && bookingItemId > 0) {
-      await ApiService.removeBookingItem(bookingId: familyBookingId, bookingItemId: bookingItemId);
+      await _saving(ApiService.removeBookingItem(bookingId: familyBookingId, bookingItemId: bookingItemId));
     }
   }
 
@@ -2225,7 +2313,7 @@ void _resumeJourney() {
     );
     if (confirmed != true || !mounted) return;
 
-    final result = await ApiService.removeVisitMember(bookingId: memberBookingId);
+    final result = await _saving(ApiService.removeVisitMember(bookingId: memberBookingId));
     if (!mounted) return;
     final ok = result['success'] == true;
     final removeMsg = (result['message'] as String?) ?? (ok ? '$name removed' : 'Could not remove $name');
@@ -2255,7 +2343,7 @@ void _resumeJourney() {
     _updateFamilyAmountDue(familyBookingId, price);
     final productId = int.tryParse(t['id'] ?? '') ?? 0;
     if (familyBookingId == 0 || productId == 0) return;
-    final result = await ApiService.addBookingItem(bookingId: familyBookingId, productId: productId);
+    final result = await _saving(ApiService.addBookingItem(bookingId: familyBookingId, productId: productId));
     if (!mounted) return;
     if (result != null) {
       setState(() {
@@ -2418,8 +2506,12 @@ void _resumeJourney() {
                       return NotificationListener<ScrollNotification>(
                         onNotification: familyPager.onScroll,
                         child: Container(
-                          height: (familyPager.loading || results.isEmpty)
-                              ? 80
+                          height: familyPager.loading
+                              ? 240
+                              : familyPager.failed
+                              ? null
+                              : results.isEmpty
+                              ? 170
                               : (results.length * 48.0).clamp(48.0, 320.0),
                           decoration: BoxDecoration(
                             color: Colors.white,
@@ -2428,7 +2520,9 @@ void _resumeJourney() {
                           ),
                           clipBehavior: Clip.antiAlias,
                           child: familyPager.loading
-                              ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                              ? const TechPickerSkeleton()
+                              : familyPager.failed
+                              ? _pickerError(familyPager)
                               : results.isEmpty
                                   ? const TechEmptyState(
                                       icon: Icons.search_off_rounded,
@@ -2550,7 +2644,7 @@ void _resumeJourney() {
     final bookingId = int.tryParse(widget.booking.id) ?? 0;
     final productId = int.tryParse(t['id'] ?? '') ?? 0;
     if (bookingId == 0 || productId == 0) return;
-    final result = await ApiService.addBookingItem(bookingId: bookingId, productId: productId);
+    final result = await _saving(ApiService.addBookingItem(bookingId: bookingId, productId: productId));
     if (!mounted) return;
     if (result != null) {
       // Stamp the real bookingItemId on the optimistic entry
@@ -2657,11 +2751,11 @@ void _resumeJourney() {
         if (newValue) list[idx]['pendingReason'] = ''; // the server clears it too
       }
     });
-    final ok = await ApiService.setBookingItemCollected(
+    final ok = await _saving(ApiService.setBookingItemCollected(
       bookingId: bookingId,
       bookingItemId: bookingItemId,
       collected: newValue,
-    );
+    ));
     if (!mounted) return;
     if (!ok) {
       // Revert on failure.
@@ -3028,9 +3122,9 @@ void _resumeJourney() {
         return;
       }
       // Step 2: save URL linked to booking → get docId
-      final docId = await ApiService.savePrescriptionDoc(
+      final docId = await _saving(ApiService.savePrescriptionDoc(
         bookingId: bookingId, patientId: patientId, imageUrl: url,
-      );
+      ));
       debugPrint('[_uploadDoc] savePrescriptionDoc result — docId=$docId');
       if (!mounted) return;
       setState(() {
@@ -3080,7 +3174,7 @@ void _resumeJourney() {
     if (doc.isUploading) return; // wait for upload to finish first
     debugPrint('[_deleteDocImage] deleting docId=${doc.docId} patientId=${doc.patientId}');
     if (doc.docId != null) {
-      final ok = await ApiService.deletePrescription(doc.docId!);
+      final ok = await _saving(ApiService.deletePrescription(doc.docId!));
       if (!ok || !mounted) return;
     }
     setState(() {
@@ -3095,7 +3189,7 @@ void _resumeJourney() {
     bool anyFailed = false;
     for (final doc in only ?? List.of(_docUploads)) {
       if (doc.docId != null && !doc.isVerified) {
-        final ok = await ApiService.verifyPrescription(doc.docId!);
+        final ok = await _saving(ApiService.verifyPrescription(doc.docId!));
         if (ok && mounted) {
           setState(() => doc.docStatus = 'verified');
         } else {
@@ -4410,8 +4504,15 @@ void _resumeJourney() {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (_failed.contains('members'))
+                  TechRetryBanner(
+                    message: "We couldn't load the family members of this visit.",
+                    onRetry: () => _retry(const ['members']),
+                  )
+                else if (_linkedPatients.isEmpty && !_loaded.contains('members'))
+                  const TechMemberSkeleton()
                 // Explainer only while there are no members yet.
-                if (_linkedPatients.isEmpty)
+                else if (_linkedPatients.isEmpty)
                   const Text(
                     'Family members at this address who also need a test during this visit.',
                     style: TechText.bodySecondary,
@@ -4524,6 +4625,19 @@ void _resumeJourney() {
                                   : () => _removeFamilyTest(t['id'] ?? '', memberBookingId),
                             ),
                         ],
+                        if (memberBookingId != null && memberItems == null && c['patient_id'] != null)
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(0, TechSpace.sm, TechSpace.sm, 0),
+                            child: _failed.contains('items$memberBookingId')
+                                ? TechRetryBanner(
+                                    message: "We couldn't load this member's tests.",
+                                    onRetry: () {
+                                      setState(() => _failed.remove('items$memberBookingId'));
+                                      _loadMemberItems(c);
+                                    },
+                                  )
+                                : const TechTestRowsSkeleton(count: 1, bordered: false),
+                          ),
                         if (!_isFinalized && memberBookingId != null)
                           Align(
                             alignment: Alignment.centerLeft,
@@ -4573,11 +4687,19 @@ void _resumeJourney() {
                   )
                 : null,
             child: _itemsLoading
-                ? const TechLoadingState(label: 'Loading tests…')
+                ? const TechTestRowsSkeleton()
                 : Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (_selectedTests.isEmpty)
+                if (_failed.contains('items'))
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: TechSpace.md),
+                    child: TechRetryBanner(
+                      message: "We couldn't load the tests of this booking.",
+                      onRetry: () => _retry(const ['items']),
+                    ),
+                  )
+                else if (_selectedTests.isEmpty)
                   const Padding(
                     padding: EdgeInsets.only(bottom: TechSpace.md),
                     child: Text('No tests on this booking yet.',
@@ -4716,8 +4838,12 @@ void _resumeJourney() {
                           NotificationListener<ScrollNotification>(
                             onNotification: _techPager.onScroll,
                             child: Container(
-                              height: (_techPager.loading || results.isEmpty)
-                                  ? 80
+                              height: _techPager.loading
+                                  ? 240
+                                  : _techPager.failed
+                                  ? null
+                                  : results.isEmpty
+                                  ? 170
                                   : (results.length * 48.0).clamp(48.0, 320.0),
                               decoration: BoxDecoration(
                                 color: Colors.white,
@@ -4726,7 +4852,9 @@ void _resumeJourney() {
                               ),
                               clipBehavior: Clip.antiAlias,
                               child: _techPager.loading
-                                  ? const Center(child: CircularProgressIndicator(strokeWidth: 2))
+                                  ? const TechPickerSkeleton()
+                                  : _techPager.failed
+                                  ? _pickerError(_techPager)
                                   : results.isEmpty
                                       ? const TechEmptyState(
                                           icon: Icons.search_off_rounded,
@@ -4820,13 +4948,20 @@ void _resumeJourney() {
           // Shown only when the booking requires a prescription OR when
           // documents have already been uploaded (to avoid hiding existing
           // uploads).
-          if (_anyDocRequired || _docUploads.isNotEmpty) _SectionCard(
+          if (_anyDocRequired || _docUploads.isNotEmpty || _failed.contains('docs')) _SectionCard(
             title: 'Prescription / Document',
             icon: Icons.description_outlined,
             badge: _anyDocRequired ? 'REQUIRED' : null,
             child: _docsLoading
-                ? const TechLoadingState(label: 'Loading documents…')
+                ? const TechDocsSkeleton()
                 : Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              if (_failed.contains('docs')) ...[
+                TechRetryBanner(
+                  message: "We couldn't load the prescriptions. Some may already be uploaded.",
+                  onRetry: () => _retry(const ['docs']),
+                ),
+                const SizedBox(height: TechSpace.md),
+              ],
               TechBanner(
                 tone: _anyDocRequired ? TechTone.warning : TechTone.info,
                 message: _anyDocRequired
@@ -5155,11 +5290,14 @@ void _resumeJourney() {
                         color: TechColors.brandSurface,
                         borderRadius: TechRadius.mdAll,
                       ),
-                      child: const Row(mainAxisAlignment: MainAxisAlignment.center, children: [
-                        Icon(Icons.check_circle_rounded, size: 20, color: TechColors.brand),
-                        SizedBox(width: 8),
-                        Text('Booking Paid ✓',
-                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: TechColors.brand)),
+                      // "Paid" only once the bill is known.
+                      child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                        if (_billReady) ...const [
+                          Icon(Icons.check_circle_rounded, size: 20, color: TechColors.brand),
+                          SizedBox(width: 8),
+                        ],
+                        Text(_billReady ? 'Booking Paid ✓' : _billFailed ? 'Bill not loaded' : 'Loading bill…',
+                            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: TechColors.brand)),
                       ]),
                     ));
                   }
@@ -5171,11 +5309,10 @@ void _resumeJourney() {
                 const SizedBox(height: TechSpace.xs),
                 Center(
                   child: TextButton.icon(
-                    onPressed: () {
-                      _refreshPaymentInfo();
-                      _loadLinkedPatients();
-                    },
-                    icon: const Icon(Icons.refresh_rounded, size: 18),
+                    onPressed: _refreshingPayment ? null : _refreshPaymentStatus,
+                    icon: _refreshingPayment
+                        ? const SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.refresh_rounded, size: 18),
                     label: const Text('Refresh payment status'),
                     style: TextButton.styleFrom(
                       foregroundColor: TechColors.textSecondary,
@@ -5376,7 +5513,7 @@ void _resumeJourney() {
               _ProofStep.uploading => 'Cancel',
               _ProofStep.saving    => 'Saving…',
             };
-      return Semantics(
+      final take = Semantics(
         button: true,
         label: 'Take sample photo for $name',
         child: Material(
@@ -5413,6 +5550,34 @@ void _resumeJourney() {
           ),
         ),
       );
+      if (isCapturing || !_failed.contains('proof$bookingId')) return take;
+      // There may be a photo already: a photo can still be taken, or looked
+      // for again.
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        take,
+        Semantics(
+          button: true,
+          label: "Couldn't load the photo of $name. Retry",
+          excludeSemantics: true,
+          child: InkWell(
+            borderRadius: TechRadius.smAll,
+            onTap: () {
+              setState(() => _failed.remove('proof$bookingId'));
+              _loadProof(bookingId!);
+            },
+            child: SizedBox(
+              width: size,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 6),
+                child: Text('Not loaded\nRetry',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(fontSize: small ? 10.5 : 11.5, fontWeight: FontWeight.w700,
+                        color: TechColors.brand)),
+              ),
+            ),
+          ),
+        ),
+      ]);
     }
 
     // Thumbnail with a ✕ to remove — hidden once the visit is OTP-verified
@@ -6723,6 +6888,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
 
   // ── Family members (loaded on init) ─────────────────────────────────────
   bool _loadingFamily = true;
+  bool _familyFailed = false;
   List<Map<String, dynamic>> _familyMembers = [];
   Map<String, dynamic>? _selectedFamilyMember;
 
@@ -6782,9 +6948,17 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
     _testSpeech.initialize().then((ok) { if (mounted) setState(() => _testSpeechAvailable = ok); });
     _loadFamilyMembers();
     _testPager.refresh();
-    ApiService.getPackageCategories().then((cats) {
-      if (mounted) setState(() => _memberCategories = cats);
-    });
+    _loadCategories();
+  }
+
+  // Filter chips of the test step. Without them the list still works.
+  Future<void> _loadCategories() async {
+    try {
+      final categories = await ApiService.getPackageCategoriesOrThrow();
+      if (mounted) setState(() => _memberCategories = categories);
+    } catch (e) {
+      debugPrint('[_loadCategories] ERROR: $e');
+    }
   }
 
   void _onFormChanged() { if (mounted) setState(() {}); }
@@ -6825,7 +6999,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
 
   Future<void> _loadFamilyMembers() async {
     try {
-      final members = await ApiService.getBookingFamily(widget.parentBookingId);
+      final members = await ApiService.getBookingFamilyOrThrow(widget.parentBookingId);
       if (!mounted) return;
       setState(() {
         _familyMembers = members;
@@ -6833,9 +7007,15 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
         // Switch to form if no selectable members remain after filtering
         if (_availableMembers.isEmpty) _mode = 'newPatient';
       });
-    } catch (_) {
-      if (mounted) setState(() { _loadingFamily = false; _mode = 'newPatient'; });
+    } catch (e) {
+      debugPrint('[_loadFamilyMembers] ERROR: $e');
+      if (mounted) setState(() { _loadingFamily = false; _familyFailed = true; });
     }
+  }
+
+  void _retryFamily() {
+    setState(() { _loadingFamily = true; _familyFailed = false; });
+    _loadFamilyMembers();
   }
 
   @override
@@ -7165,7 +7345,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
   bool get _showBackArrow =>
       _step == 1 ||
       _step == 2 ||
-      (_step == 0 && _mode == 'newPatient' && _availableMembers.isNotEmpty);
+      (_step == 0 && _mode == 'newPatient' && (_availableMembers.isNotEmpty || _familyFailed));
 
   void _onBack() {
     if (_step == 2) {
@@ -7307,7 +7487,7 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
 
   Widget _buildSelectMode(ScrollController scroll) {
     if (_loadingFamily) {
-      return const TechLoadingState(label: 'Loading family members…');
+      return const TechFamilyListSkeleton();
     }
     return SingleChildScrollView(
       controller: scroll,
@@ -7316,8 +7496,13 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
         const Text('Select a family member', style: TechText.bodySecondary),
         const SizedBox(height: TechSpace.sm),
 
+        if (_familyFailed)
+          TechRetryBanner(
+            message: "We couldn't load the family members. The person may already be on the list.",
+            onRetry: _retryFamily,
+          )
         // One bordered list, compact rows.
-        Container(
+        else Container(
           decoration: BoxDecoration(
             borderRadius: TechRadius.mdAll,
             border: Border.all(color: TechColors.border),
@@ -7664,7 +7849,10 @@ class _AddVisitMemberSheetState extends State<_AddVisitMemberSheet> {
           listenable: _testPager,
           builder: (context, _) {
             if (_testPager.loading) {
-              return const Center(child: CircularProgressIndicator(strokeWidth: 2));
+              return const TechPickerSkeleton(padding: EdgeInsets.symmetric(horizontal: 16, vertical: 4));
+            }
+            if (_testPager.failed) {
+              return SingleChildScrollView(controller: scroll, child: _pickerError(_testPager));
             }
             final results = _testPager.items
                 .where((t) => !widget.parentTestIds.contains(t.id))

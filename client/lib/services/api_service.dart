@@ -587,21 +587,27 @@ class ApiService {
 
   // Returns [{bookingItemId, productId, name, category, price}]
   static Future<List<Map<String, dynamic>>> getBookingItems(int bookingId) async {
-    final token = await getToken();
-    if (token == null) return [];
     try {
-      final res = await _client.get(
-        Uri.parse('$baseUrl/api/bookings/$bookingId/items'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      if (body['success'] == true) {
-        return (body['items'] as List).cast<Map<String, dynamic>>();
-      }
+      return await getBookingItemsOrThrow(bookingId);
     } catch (e) {
       debugPrint('[getBookingItems] ERROR: $e');
     }
     return [];
+  }
+
+  // Same list, but a failed request throws instead of looking empty.
+  static Future<List<Map<String, dynamic>>> getBookingItemsOrThrow(int bookingId) async {
+    final token = await getToken();
+    if (token == null) throw const ApiRequestFailed('booking items', 0);
+    final res = await _client.get(
+      Uri.parse('$baseUrl/api/bookings/$bookingId/items'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 15));
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    if (body['success'] == true) {
+      return (body['items'] as List).cast<Map<String, dynamic>>();
+    }
+    throw ApiRequestFailed('booking items', res.statusCode);
   }
 
   // Returns {bookingItemId, productId, name, category, price} or null on failure
@@ -730,19 +736,25 @@ class ApiService {
   // — used to render "Added"/"Not Added" and the thumbnail when the Manage
   // Booking screen loads (a retake replaces this with the newest photo).
   static Future<Map<String, dynamic>?> getCollectionProofPhoto(int bookingId) async {
-    final token = await getToken();
-    if (token == null) return null;
     try {
-      final res = await _client.get(
-        Uri.parse('$baseUrl/api/bookings/$bookingId/collection-photo'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      if (body['success'] == true) return body['doc'] as Map<String, dynamic>?;
+      return await getCollectionProofPhotoOrThrow(bookingId);
     } catch (e) {
       debugPrint('[getCollectionProofPhoto] ERROR: $e');
     }
     return null;
+  }
+
+  // Same photo (null = none taken), but a failed request throws.
+  static Future<Map<String, dynamic>?> getCollectionProofPhotoOrThrow(int bookingId) async {
+    final token = await getToken();
+    if (token == null) throw const ApiRequestFailed('collection photo', 0);
+    final res = await _client.get(
+      Uri.parse('$baseUrl/api/bookings/$bookingId/collection-photo'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 15));
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    if (body['success'] == true) return body['doc'] as Map<String, dynamic>?;
+    throw ApiRequestFailed('collection photo', res.statusCode);
   }
 
   // Records on-site payment collected by technician and marks booking paid in DB.
@@ -1169,21 +1181,25 @@ class ApiService {
   }
 
   static Future<List<Map<String, dynamic>>> getLinkedPatients(int bookingId) async {
-    final token = await getToken();
-    if (token == null) return [];
     try {
-      final res = await _client.get(
-        Uri.parse('$baseUrl/api/bookings/$bookingId/linked-patients'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      if (body['success'] == true) {
-        return (body['patients'] as List).cast<Map<String, dynamic>>();
-      }
+      return await getLinkedPatientsOrThrow(bookingId);
     } catch (e) {
       debugPrint('[getLinkedPatients] ERROR: $e');
     }
     return [];
+  }
+
+  // Same list, but a failed request throws instead of looking empty.
+  static Future<List<Map<String, dynamic>>> getLinkedPatientsOrThrow(int bookingId) async {
+    final token = await getToken();
+    if (token == null) throw const ApiRequestFailed('visit members', 0);
+    final res = await _client.get(
+      Uri.parse('$baseUrl/api/bookings/$bookingId/linked-patients'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 15));
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    if (body['success'] == true) return (body['patients'] as List).cast<Map<String, dynamic>>();
+    throw ApiRequestFailed('visit members', res.statusCode);
   }
 
   // Fetches /api/tests and maps to {id, name, category, price} for the technician catalogue
@@ -1223,21 +1239,25 @@ class ApiService {
   }
 
   static Future<List<Map<String, dynamic>>> getPrescriptions(int bookingId) async {
-    final token = await getToken();
-    if (token == null) return [];
     try {
-      final res = await _client.get(
-        Uri.parse('$baseUrl/api/prescriptions/$bookingId'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 15));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      if (body['success'] == true) {
-        return (body['docs'] as List).cast<Map<String, dynamic>>();
-      }
+      return await getPrescriptionsOrThrow(bookingId);
     } catch (e) {
       debugPrint('[getPrescriptions] ERROR: $e');
     }
     return [];
+  }
+
+  // Same list, but a failed request throws instead of looking empty.
+  static Future<List<Map<String, dynamic>>> getPrescriptionsOrThrow(int bookingId) async {
+    final token = await getToken();
+    if (token == null) throw const ApiRequestFailed('prescriptions', 0);
+    final res = await _client.get(
+      Uri.parse('$baseUrl/api/prescriptions/$bookingId'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 15));
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    if (body['success'] == true) return (body['docs'] as List).cast<Map<String, dynamic>>();
+    throw ApiRequestFailed('prescriptions', res.statusCode);
   }
 
   static Future<int?> savePrescriptionDoc({
@@ -1570,21 +1590,25 @@ class ApiService {
   }
 
   static Future<List<Map<String, dynamic>>> getBookingFamily(int bookingId) async {
-    final token = await getToken();
-    if (token == null) return [];
     try {
-      final res = await _client.get(
-        Uri.parse('$baseUrl/api/technicians/booking-family?bookingId=$bookingId'),
-        headers: {'Authorization': 'Bearer $token'},
-      ).timeout(const Duration(seconds: 10));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      if (body['success'] == true) {
-        return (body['members'] as List).cast<Map<String, dynamic>>();
-      }
+      return await getBookingFamilyOrThrow(bookingId);
     } catch (e) {
       debugPrint('[getBookingFamily] ERROR: $e');
     }
     return [];
+  }
+
+  // Same list, but a failed request throws instead of looking empty.
+  static Future<List<Map<String, dynamic>>> getBookingFamilyOrThrow(int bookingId) async {
+    final token = await getToken();
+    if (token == null) throw const ApiRequestFailed('family members', 0);
+    final res = await _client.get(
+      Uri.parse('$baseUrl/api/technicians/booking-family?bookingId=$bookingId'),
+      headers: {'Authorization': 'Bearer $token'},
+    ).timeout(const Duration(seconds: 10));
+    final body = jsonDecode(res.body) as Map<String, dynamic>;
+    if (body['success'] == true) return (body['members'] as List).cast<Map<String, dynamic>>();
+    throw ApiRequestFailed('family members', res.statusCode);
   }
 
   // ── Booking OTP (sample-collection handoff) ──────────────────────────────

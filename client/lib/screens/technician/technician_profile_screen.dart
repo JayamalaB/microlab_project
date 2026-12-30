@@ -58,6 +58,10 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
   bool _photoBusy  = false;
   List<Map<String, dynamic>> _branches = [];
   bool _branchesLoaded = false;
+  bool _branchesFailed = false; // not loaded yet, and the last try failed
+  // The ticks below were set from the saved branches. False when editing began
+  // before those had loaded: the branches are then not editable or sent.
+  bool _branchEditReady = false;
 
   // ── Branch editing (pencil): choose from the branch list, one is default ──
   List<Map<String, dynamic>> _branchOptions = []; // GET /branch-options
@@ -91,6 +95,26 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     final prefs  = await SharedPreferences.getInstance();
     final techId = prefs.getInt('user_id') ?? 0;
     if (techId > 0 && mounted) await _loadStats(techId);
+  }
+
+  // Pull: a failure is reported. The other reloads stay quiet when the
+  // profile is already on screen.
+  Future<void> _pullRefresh() async {
+    final prefs  = await SharedPreferences.getInstance();
+    final techId = prefs.getInt('user_id') ?? 0;
+    if (!mounted) return;
+    await KeepDataRefresh().run(
+      context: context,
+      hasData: _branchesLoaded,
+      load: () async {
+        if (techId == 0 || !await _loadStats(techId)) throw const RefreshFailed();
+      },
+    );
+  }
+
+  Future<void> _retryBranches() {
+    setState(() => _branchesFailed = false); // back to loading
+    return _pullRefresh();
   }
 
   // Reload on return only after 30 s or more away (utils/refresh_helper.dart).
@@ -127,10 +151,24 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     }
 
     // ── Step 2: API call for branch name + today's stats ──────────────────────
-    if (techId > 0) await _loadStats(techId);
+    if (techId > 0) {
+      await _loadStats(techId);
+    } else if (mounted) {
+      setState(() => _branchesFailed = true);
+    }
   }
 
-  Future<void> _loadStats(int techId) async {
+  // Loads can overlap (pull, return to the app, Home's refresh): a reply is
+  // not shown when a later request was already answered, and is asked for
+  // again when the profile was saved here meanwhile.
+  int _loadsStarted = 0;
+  int _lastShownLoad = 0;
+  int _saves = 0;
+
+  // Returns whether it worked. A failure keeps everything on screen.
+  Future<bool> _loadStats(int techId) async {
+    final load  = ++_loadsStarted;
+    final saves = _saves;
     try {
       final prefs = await SharedPreferences.getInstance();
       final token = prefs.getString('auth_token') ?? '';
@@ -141,8 +179,11 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
           )
           .timeout(const Duration(seconds: 8));
 
-      if (!mounted) return;
+      if (!mounted) return false;
+      if (load < _lastShownLoad) return true;
+      if (saves != _saves) return _loadStats(techId);
       if (res.statusCode == 200) {
+        _lastShownLoad = load;
         final body    = jsonDecode(res.body) as Map<String, dynamic>;
         final profile = body['profile'] as Map<String, dynamic>? ?? {};
 
@@ -151,12 +192,17 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
         final srvName  = (profile['user_name']  as String? ?? '').trim();
         final srvEmail = (profile['user_email'] as String? ?? '').trim();
         final srvPhoto = (profile['tech_photo'] as String? ?? '').trim();
+        final branches = (body['branches'] as List? ?? []).cast<Map<String, dynamic>>();
+        // The server sends an empty list when only its branch lookup failed;
+        // the list always holds the technician's own branch when there is one.
+        final branchesMissing =
+            branches.isEmpty && (profile['branch_name'] as String? ?? '').isNotEmpty;
         if (!_isEditing) {
           final prefs = await SharedPreferences.getInstance();
           if (srvName.isNotEmpty) await prefs.setString('user_name', srvName);
           await prefs.setString('user_email', srvEmail);
           await prefs.setString('tech_photo', srvPhoto);
-          if (!mounted) return;
+          if (!mounted) return false;
         }
         setState(() {
           if (!_isEditing) {
@@ -167,13 +213,24 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
           if ((profile['branch_name'] as String? ?? '').isNotEmpty) {
             _branchName = profile['branch_name'] as String;
           }
-          _branches       = (body['branches'] as List? ?? []).cast<Map<String, dynamic>>();
+          if (branchesMissing) return;
+          _branches       = branches;
           _branchesLoaded = true;
+          _branchesFailed = false;
+          // Editing began before the branches were here: tick them now.
+          if (_isEditing && !_branchEditReady) {
+            _resetBranchEdit();
+            _branchEditReady = true;
+            _keepChoosableTicks();
+          }
         });
+        if (!branchesMissing) return true;
       }
     } catch (_) {
       // keep current values
     }
+    if (mounted && !_branchesLoaded) setState(() => _branchesFailed = true);
+    return false;
   }
 
   @override
@@ -214,10 +271,23 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     setState(() {
       _isEditing = true;
       _resetBranchEdit();
+      _branchEditReady = _branchesLoaded;
       _branchSearchCtrl.clear();
       _branchQuery = '';
     });
     if (_branchOptions.isEmpty) _loadBranchOptions();
+    if (_branchesFailed) _retryBranches();
+  }
+
+  // A current branch that can't be chosen (no branch code) can't be sent to
+  // ASMX either, so it isn't kept ticked out of sight.
+  void _keepChoosableTicks() {
+    if (_branchOptions.isEmpty) return;
+    final choosable = _branchOptions.map((o) => (o['branch_id'] as num).toInt()).toSet();
+    _editBranchIds.retainWhere(choosable.contains);
+    if (_editDefaultId != null && !_editBranchIds.contains(_editDefaultId)) {
+      _editDefaultId = _editBranchIds.isEmpty ? null : _editBranchIds.first;
+    }
   }
 
   Future<void> _loadBranchOptions() async {
@@ -228,13 +298,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       _optionsLoading = false;
       if (res['success'] == true) {
         _branchOptions = (res['data'] as List? ?? []).cast<Map<String, dynamic>>();
-        // A current branch that can't be chosen (no branch code) can't be
-        // sent to ASMX either, so it isn't kept ticked out of sight.
-        final choosable = _branchOptions.map((o) => (o['branch_id'] as num).toInt()).toSet();
-        _editBranchIds.retainWhere(choosable.contains);
-        if (_editDefaultId != null && !_editBranchIds.contains(_editDefaultId)) {
-          _editDefaultId = _editBranchIds.isEmpty ? null : _editBranchIds.first;
-        }
+        _keepChoosableTicks();
       } else {
         _optionsError = AppMessages.serverMessage(res['message'],
             fallback: 'Couldn\'t load the branch list.');
@@ -296,7 +360,9 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
       AppMessages.error(context, 'Enter your full name');
       return;
     }
-    final sendBranches = _branchesChanged;
+    // Never from ticks that did not start from the saved branches: the server
+    // replaces the whole list with what is sent.
+    final sendBranches = _branchEditReady && _branchesChanged;
     if (sendBranches) {
       if (_editBranchIds.isEmpty) {
         AppMessages.error(context, 'Choose at least one branch');
@@ -316,6 +382,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     );
     if (!mounted) return;
     if (res['success'] == true) {
+      _saves++;
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('user_name', name);
       await prefs.setString('user_email', email);
@@ -419,6 +486,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
   Future<void> _applyPhotoResult(Map<String, dynamic> res, {bool removed = false}) async {
     if (!mounted) return;
     if (res['success'] == true) {
+      _saves++;
       final url = removed ? '' : ((res['profile'] as Map?)?['tech_photo'] as String? ?? '');
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('tech_photo', url);
@@ -433,8 +501,18 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     }
   }
 
+  Widget _branchesLoading() => const TechBranchListSkeleton();
+
+  Widget _branchesError() => TechRetryBanner(
+        message: _isEditing
+            ? "We couldn't load your branches, so they can't be changed now. You can still save your name and email."
+            : "We couldn't load your branches.",
+        onRetry: _retryBranches,
+      );
+
   // Branch list with a tick per branch; a ticked branch can be made the default.
   Widget _buildBranchEditor() {
+    if (!_branchEditReady) return _branchesFailed ? _branchesError() : _branchesLoading();
     if (_optionsLoading) {
       return const Padding(
         padding: EdgeInsets.symmetric(vertical: 20),
@@ -649,11 +727,7 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
     );
 
     final body = RefreshIndicator(
-      onRefresh: () async {
-        final prefs = await SharedPreferences.getInstance();
-        final techId = prefs.getInt('user_id') ?? 0;
-        if (techId > 0) await _loadStats(techId);
-      },
+      onRefresh: _pullRefresh,
       color: AppColors.brandGreen,
       child: ListView(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 80),
@@ -761,7 +835,9 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
               _InfoRow(
                   icon: Icons.location_on_outlined,
                   label: 'Branch',
-                  value: _branchName.isNotEmpty ? _branchName : '—'),
+                  value: _branchName.isNotEmpty
+                      ? _branchName
+                      : _branchesLoaded ? '—' : _branchesFailed ? "Couldn't load" : 'Loading…'),
               const _HDivider(),
 
               // ── Email (editable) ──────────────────────────
@@ -794,7 +870,11 @@ class _TechnicianProfileScreenState extends State<TechnicianProfileScreen> with 
           const TechBanner(
             tone: TechTone.warning,
             message: 'No branch assigned yet. Tap ✎ to choose your branches.',
-          ),
+          )
+        else if (_branchesFailed)
+          _branchesError()
+        else
+          _branchesLoading(),
 
         // ── Save / Cancel (name, email and branches together) ─────────────
         if (_isEditing) ...[
