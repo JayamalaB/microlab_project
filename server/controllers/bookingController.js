@@ -61,7 +61,8 @@ const serviceCharge = require('../services/serviceCharge');
 const { checkItemPrices } = require('../services/itemPrices');
 const { verifyRazorpayPayment } = require('../services/razorpayVerify');
 const { captureRazorpayPayment } = require('../services/razorpayCapture');
-const { releaseSlotIfUnused } = require('../services/slotChange');
+const { releaseSlotIfUnused, moveBookingToSlot } = require('../services/slotChange');
+const assignHistory = require('../services/assignHistory');
 
 // ── Razorpay capture (web checkout.js leaves payments as "Authorized") ─────────
 // Fire-and-forget: never blocks the booking flow. Mobile SDK auto-captures,
@@ -388,6 +389,9 @@ exports.createBooking = async (req, res) => {
 
     if (isPaid && razorpayPaymentId) captureRazorpayPayment(razorpayPaymentId, verifiedPayment.amount);
 
+    // Assignment history: the booking exists, no technician yet.
+    await assignHistory.logCreated([bookingId], userId);
+
     // If customer chose a preferred technician: assign directly, skip dispatch.
     let preferredAssigned = false;
     logPreferred(`─── booking_id=${bookingId} ref=${bookingRef} preferredTechnicianId=${preferredTechnicianId} bookingType=${bookingType}`);
@@ -409,66 +413,18 @@ exports.createBooking = async (req, res) => {
           } catch (nameErr) {
             logPreferred(`Name lookup failed — ${nameErr.message}`);
           }
-          logPreferred(`Step 3 — inserting into ip_technician_collection`);
-          const [insResult] = await db.execute(
-            `INSERT INTO ip_technician_collection (booking_id, technician_id, collection_status, collection_date, assigned_at)
-             VALUES (?, ?, 'assigned', (SELECT booking_date FROM ip_bookings WHERE booking_id = ?), NOW())
-             ON DUPLICATE KEY UPDATE technician_id = VALUES(technician_id), collection_status = 'assigned', assigned_at = NOW()`,
-            [bookingId, techId, bookingId]
-          );
-          logPreferred(`Step 4 — INSERT affectedRows=${insResult.affectedRows}`);
-          const [updResult] = await db.execute(
-            `UPDATE ip_bookings SET status = 'confirmed', updated_at = NOW() WHERE booking_id = ?`,
-            [bookingId]
-          );
-          logPreferred(`Step 5 — UPDATE booking status affectedRows=${updResult.affectedRows}`);
+          logPreferred(`Step 3 — assigning (same records as a technician accept)`);
+          await _assignPreferredTechnician([bookingId], techId, { changedBy: userId });
           preferredAssigned = true;
           blog(`👷 Preferred technician assigned — booking_id=${bookingId} technician_id=${techId}`);
 
-          // Notify the technician via FCM (fire-and-forget)
-          (async () => {
-            try {
-              logPreferred(`Step 6 — fetching FCM token for technician_id=${techId}`);
-              const [[techUser]] = await db.execute(
-                `SELECT u.user_notification_token, tll.fcm_token AS live_fcm_token, u.user_name, u.user_mobile_no
-                 FROM ip_technicians t
-                 LEFT JOIN ip_users u ON u.user_id = t.user_id
-                 LEFT JOIN ip_technician_live_location tll ON tll.technician_id = t.technician_id
-                 WHERE t.technician_id = ? LIMIT 1`,
-                [techId]
-              );
-              const fcmToken = techUser?.user_notification_token || techUser?.live_fcm_token;
-              logPreferred(`Step 7 — tech=${techUser?.user_name} fcmToken=${fcmToken ? fcmToken.slice(0,20)+'…' : 'MISSING'} messaging=${!!messaging}`);
-              if (fcmToken && messaging) {
-                // "Ref No. 183114" once the lab has numbered it, else the Admin No.
-                const label = (await refLabel(bookingId)) || `Admin No. ${bookingRef}`;
-                await messaging.send({
-                  token: fcmToken,
-                  notification: {
-                    title: 'New Booking Request 🏥',
-                    body:  `A customer has requested you for booking ${label}. Please check your app.`,
-                  },
-                  data: { bookingId: String(bookingId), type: 'preferred_assignment', refLabel: label },
-                });
-                logPreferred(`Step 8 — FCM sent ✅`);
-                blog(`📲 FCM sent to preferred technician — technician_id=${techId} booking_id=${bookingId}`);
-              } else {
-                logPreferred(`Step 8 — FCM skipped (no token or messaging not init)`);
-              }
-            } catch (fcmErr) {
-              logPreferred(`FCM error — ${fcmErr.message}`);
-              blog(`⚠️  FCM to preferred technician failed — ${fcmErr.message}`);
-              if (fcmErr.code === 'messaging/registration-token-not-registered') {
-                await db.execute(
-                  `UPDATE ip_users u JOIN ip_technicians t ON t.user_id = u.user_id
-                   SET u.user_notification_token = NULL
-                   WHERE t.technician_id = ?`,
-                  [techId]
-                ).catch(() => {});
-                logPreferred(`Step 8b — stale FCM token cleared for technician_id=${techId}`);
-              }
-            }
-          })();
+          // Tell the technician (fire-and-forget) — technician app's own token.
+          _notifyPreferredAssignment(techId, bookingId)
+            .then((r) => {
+              logPreferred(`Step 6 — push ${r.sent ? 'sent ✅' : `skipped (${r.reason})`}`);
+              if (r.sent) blog(`📲 Push sent to preferred technician — technician_id=${techId} booking_id=${bookingId}`);
+            })
+            .catch((e) => logPreferred(`Step 6 — push error — ${e.message}`));
         } else {
           logPreferred(`Step 2b — invalid techId, skipping`);
         }
@@ -944,7 +900,7 @@ exports.cancelBooking = async (req, res) => {
            ORDER BY booking_id ASC LIMIT 1`,
           [booking.visit_group_id]
         );
-        if (nextMember) await redispatchBooking(nextMember.booking_id, { reason: 'member_cancelled' });
+        if (nextMember) await redispatchBooking(nextMember.booking_id, { reason: 'member_cancelled', triggeredBy: `customer:${req.user?.user_id ?? '-'}` });
       }
     } catch (slotErr) {
       console.error(`❌ cancelBooking cleanup failed booking_id=${bookingId}: ${slotErr.message}`);
@@ -1735,6 +1691,10 @@ exports.saveCollectionProofPhoto = async (req, res) => {
     const [[booking]] = await db.execute(
       `SELECT patient_id FROM ip_bookings WHERE booking_id = ? AND deleted_at IS NULL LIMIT 1`,
       [bookingId]
+
+
+
+      
     );
     if (!booking) {
       return res.status(404).json({ success: false, message: 'Booking not found' });
@@ -2127,6 +2087,174 @@ exports.releaseResult = async (req, res) => {
     res.status(500).json({ success: false, message: 'Server error' });
   }
 };
+
+// Customer picked this technician at checkout (createBooking /
+// createFamilyBooking): the booking is theirs straight away, with the SAME
+// records a technician accept writes (bookingSocket 'booking_accepted'):
+//   ip_technician_collection  full row — technician id + name, status
+//                             'assigned', appointment date, collection address
+//                             + lat/lng, patient, slot
+//   ip_bookings               status 'assigned', technician_id, technician_name
+//   ip_patient_bookings       collection_status 'assigned'
+//   ip_booking_requests       'accepted' row for this technician (as admin assign)
+//   ip_available_slots        the time moves onto the technician's own calendar
+//                             when they have it free (else it stays as booked)
+//   ip_bookings (background)  served branch + distance, service charge worked
+//                             out (added on arrival, as after an accept)
+// bookingIds: the booking, or every member of a family visit (first = main).
+// Not written: the live-location "current job" and session count — those are
+// for the job in hand today and are set when the technician starts it.
+async function _assignPreferredTechnician(bookingIds, technicianId, { changedBy = null } = {}) {
+  const mainId = bookingIds[0];
+  const [[techRow]] = await db.execute(
+    `SELECT u.user_name FROM ip_technicians t LEFT JOIN ip_users u ON u.user_id = t.user_id
+     WHERE t.technician_id = ? LIMIT 1`,
+    [technicianId]
+  );
+  const techName = techRow?.user_name ?? null;
+
+  // The time onto the technician's own calendar first, so the rows below carry
+  // the slot actually held (one time for the whole visit).
+  try {
+    const [[cur]] = await db.execute(
+      `SELECT DATE_FORMAT(b.booking_date, '%Y-%m-%d') AS slot_date, ias.slot_time, ts.technician_id AS owner_id
+       FROM ip_bookings b
+       LEFT JOIN ip_available_slots  ias ON ias.available_slot_id = b.available_slot_id
+       LEFT JOIN ip_technician_slots ts  ON ts.tech_slot_id       = ias.technician_slot_id
+       WHERE b.booking_id = ? LIMIT 1`,
+      [mainId]
+    );
+    if (cur?.slot_time && Number(cur.owner_id) !== Number(technicianId)) {
+      const [[free]] = await db.execute(
+        `SELECT ias.available_slot_id, ias.technician_slot_id
+         FROM ip_available_slots ias
+         JOIN ip_technician_slots ts ON ts.tech_slot_id = ias.technician_slot_id
+         WHERE ts.technician_id = ? AND ts.slot_date = ? AND ias.slot_time = ? AND ias.is_available = 1
+         LIMIT 1`,
+        [technicianId, cur.slot_date, cur.slot_time]
+      );
+      const moved = free ? await moveBookingToSlot(mainId, free) : false;
+      logPreferred(moved
+        ? `Slot — moved to technician ${technicianId}'s own time ${cur.slot_date} ${cur.slot_time} (available_slot_id=${free.available_slot_id})`
+        : `Slot — technician ${technicianId} has no free time ${cur.slot_date} ${cur.slot_time}; kept the booked time`);
+    }
+  } catch (e) {
+    logPreferred(`Slot — move failed, kept the booked time — ${e.message}`);
+  }
+
+  for (const bookingId of bookingIds) {
+    const [[b]] = await db.execute(
+      `SELECT b.booking_date, b.collection_address, b.collection_latitude, b.collection_longitude,
+              COALESCE(pb.patient_id, b.patient_id) AS patient_id,
+              COALESCE(ts.slot_id, ls.slot_id, b.slot_id) AS slot_id
+       FROM ip_bookings b
+       LEFT JOIN ip_patient_bookings pb  ON pb.booking_id = b.booking_id
+       LEFT JOIN ip_available_slots  ias ON ias.available_slot_id = b.available_slot_id
+       LEFT JOIN ip_technician_slots ts  ON ts.tech_slot_id       = ias.technician_slot_id
+       LEFT JOIN ip_lab_slots        ls  ON ls.lab_slot_id        = ias.lab_slot_id
+       WHERE b.booking_id = ? LIMIT 1`,
+      [bookingId]
+    );
+    await db.execute(
+      `INSERT INTO ip_technician_collection
+         (booking_id, technician_id, technician_name, collection_status, collection_date,
+          collection_address, collection_latitude, collection_longitude,
+          patient_id, slot_id, assigned_at, created_at, updated_at)
+       VALUES (?, ?, ?, 'assigned', ?, ?, ?, ?, ?, ?, NOW(), NOW(), NOW())
+       ON DUPLICATE KEY UPDATE
+         technician_id        = VALUES(technician_id),
+         technician_name      = VALUES(technician_name),
+         collection_status    = 'assigned',
+         collection_date      = VALUES(collection_date),
+         collection_address   = VALUES(collection_address),
+         collection_latitude  = VALUES(collection_latitude),
+         collection_longitude = VALUES(collection_longitude),
+         patient_id           = VALUES(patient_id),
+         slot_id              = VALUES(slot_id),
+         assigned_at          = NOW(),
+         updated_at           = NOW()`,
+      [bookingId, technicianId, techName, b?.booking_date ?? null,
+       b?.collection_address ?? null, b?.collection_latitude ?? null, b?.collection_longitude ?? null,
+       b?.patient_id ?? null, b?.slot_id ?? null]
+    );
+    await db.execute(
+      `UPDATE ip_bookings
+       SET status = 'assigned', technician_id = ?, technician_name = ?, updated_at = NOW()
+       WHERE booking_id = ? AND status <> 'cancelled'`,
+      [technicianId, techName, bookingId]
+    );
+    await db.execute(
+      `UPDATE ip_patient_bookings SET collection_status = 'assigned' WHERE booking_id = ?`,
+      [bookingId]
+    );
+    await db.execute(
+      `INSERT INTO ip_booking_requests
+         (booking_id, technician_id, technician_name, request_status, total_attempts, max_attempts, last_sent_at, responded_at, updated_at)
+       VALUES (?, ?, ?, 'accepted', 1, 1, NOW(), NOW(), NOW())
+       ON DUPLICATE KEY UPDATE
+         technician_id = VALUES(technician_id), technician_name = VALUES(technician_name),
+         request_status = 'accepted', responded_at = NOW(), updated_at = NOW()`,
+      [bookingId, technicianId, techName ?? '']
+    );
+    logPreferred(`Assigned booking_id=${bookingId} → technician_id=${technicianId} name="${techName ?? '?'}" patient_id=${b?.patient_id ?? '-'} slot_id=${b?.slot_id ?? '-'}`);
+  }
+
+  // Assignment history: 'preferred', changed by the customer who picked them.
+  const logged = await assignHistory.logAssigned(bookingIds, {
+    technicianId, technicianName: techName, source: assignHistory.SOURCES.PREFERRED, changedByUserId: changedBy,
+  });
+  logPreferred(`History — ${logged} assign-history row(s) written`);
+
+  // Served branch (the technician's own) + service charge, as after an accept
+  // or admin assign — background, never blocks the booking.
+  (async () => {
+    try {
+      const served = await recordServingBranch(mainId, { servedBranchId: await technicianBranchId(technicianId) });
+      logPreferred(served.skipped
+        ? `Distance — not saved: ${served.skipped}`
+        : `Distance — served branch=${served.servedBranchId ?? '-'} ${served.servedDistanceKm ?? '?'} km | original branch=${served.originalBranchId ?? '-'} ${served.originalDistanceKm ?? '?'} km`);
+      const sc = await serviceCharge.calculateOnAccept(mainId, { servedDistanceKm: served.servedDistanceKm ?? null });
+      logPreferred(`Service charge — ${sc.skipped ? `skipped: ${sc.skipped}` : `${sc.status} ${sc.productName ?? ''} ${sc.price != null ? `₹${sc.price}` : ''}`}`);
+    } catch (e) {
+      logPreferred(`Distance / service charge — failed: ${e.message}`);
+    }
+  })();
+  return { technicianName: techName };
+}
+exports._assignPreferredTechnician = _assignPreferredTechnician; // for tests
+
+// Customer picked this technician at checkout: the booking is already theirs
+// (no Accept / Decline). Sent to the technician app's own token
+// (services/technicianPush), as type 'preferred_assignment', which every
+// installed technician app shows and which refreshes its booking list.
+// "You have been assigned booking Ref No. 183114 — RAJA · 30 Dec, 3:00 PM · Coimbatore."
+// members > 1: a family visit. Never throws: { sent, reason }.
+async function _notifyPreferredAssignment(technicianId, bookingId, members = 1) {
+  if (!bookingId) return { sent: false, reason: 'no booking' };
+  const { sendToTechnician } = require('../services/technicianPush');
+  const [[b]] = await db.execute(
+    `SELECT b.reference_no, b.booking_ref, b.city, p.patient_name,
+            DATE_FORMAT(b.booking_date, '%e %b')   AS slot_date,
+            TIME_FORMAT(av.slot_time, '%h:%i %p')  AS slot_time
+     FROM ip_bookings b
+     LEFT JOIN ip_patients p          ON p.patient_id = b.patient_id
+     LEFT JOIN ip_available_slots av  ON av.available_slot_id = b.available_slot_id
+     WHERE b.booking_id = ? LIMIT 1`,
+    [bookingId]
+  );
+  const ref  = refLabelOf(b);   // "Ref No. 183114" / "Admin No. …"
+  const time = b?.slot_time ? String(b.slot_time).replace(/^0/, '') : null;
+  const when = [b?.slot_date, time].filter(Boolean).join(', ');
+  const details = [b?.patient_name, when, b?.city].filter(Boolean).join(' · ');
+  const what = members > 1 ? `family visit${ref ? ` ${ref}` : ''} (${members} members)` : `booking${ref ? ` ${ref}` : ''}`;
+  return sendToTechnician(technicianId, {
+    title: 'Booking Assigned 📋',
+    body:  `You have been assigned ${what}${details ? ` — ${details}` : ''}. Open the app to view.`,
+    data:  { type: 'preferred_assignment', source: 'customer', bookingId, refLabel: ref ?? '' },
+  });
+}
+
+exports._notifyPreferredAssignment = _notifyPreferredAssignment; // for tests
 
 // Admin assigned (or moved) a booking: push to the technician who has it now,
 // and — when it was moved — to the one who had it.
@@ -3109,6 +3237,9 @@ exports.createFamilyBooking = async (req, res) => {
 
     if (isPaid && razorpayPaymentId) captureRazorpayPayment(razorpayPaymentId, verifiedPayment.amount);
 
+    // Assignment history: one 'booking' row per member booking.
+    await assignHistory.logCreated(createdBookings.map((b) => b.bookingId), userId);
+
     // Preferred technician — assign to every booking in the group (one row per booking_id)
     if (preferredTechnicianId && bookingType === 'home_collection') {
       const techId = parseInt(preferredTechnicianId, 10);
@@ -3123,51 +3254,12 @@ exports.createFamilyBooking = async (req, res) => {
           logPreferred(`[FAMILY] Customer selected technician — id=${techId} name="${techName}" visitGroupId=${visitGroupId}`);
           console.log(`[PREFERRED_TECH][FAMILY] Customer selected technician id=${techId} name="${techName}" visitGroupId=${visitGroupId}`);
 
-          for (const { bookingId, bookingRef } of createdBookings) {
-            await db.execute(
-              `INSERT INTO ip_technician_collection (booking_id, technician_id, collection_status, collection_date, assigned_at)
-               VALUES (?, ?, 'assigned', (SELECT booking_date FROM ip_bookings WHERE booking_id = ?), NOW())
-               ON DUPLICATE KEY UPDATE technician_id = VALUES(technician_id), collection_status = 'assigned', assigned_at = NOW()`,
-              [bookingId, techId, bookingId]
-            );
-            await db.execute(
-              `UPDATE ip_bookings SET status = 'confirmed', updated_at = NOW() WHERE booking_id = ?`,
-              [bookingId]
-            );
-            logPreferred(`[FAMILY] Assigned booking_id=${bookingId} ref=${bookingRef} → technician_id=${techId}`);
-          }
+          await _assignPreferredTechnician(createdBookings.map((b) => b.bookingId), techId, { changedBy: userId });
 
-          // FCM notification — once for the whole group
-          (async () => {
-            try {
-              const [[techUser]] = await db.execute(
-                `SELECT u.user_notification_token, tll.fcm_token AS live_fcm_token, u.user_name, u.user_mobile_no
-                 FROM ip_technicians t
-                 LEFT JOIN ip_users u ON u.user_id = t.user_id
-                 LEFT JOIN ip_technician_live_location tll ON tll.technician_id = t.technician_id
-                 WHERE t.technician_id = ? LIMIT 1`,
-                [techId]
-              );
-              const fcmToken = techUser?.user_notification_token || techUser?.live_fcm_token;
-              const label = visitGroupId;
-              logPreferred(`[FAMILY] FCM — tech=${techUser?.user_name} fcmToken=${fcmToken ? fcmToken.slice(0, 20) + '…' : 'MISSING'}`);
-              if (fcmToken && messaging) {
-                await messaging.send({
-                  token: fcmToken,
-                  notification: {
-                    title: 'New Family Booking Request 🏥',
-                    body:  `A customer has requested you for family visit ${label}. Please check your app.`,
-                  },
-                  data: { visitGroupId: String(visitGroupId), bookingType: 'family' },
-                });
-                logPreferred(`[FAMILY] FCM sent ✅`);
-              } else {
-                logPreferred(`[FAMILY] FCM skipped (no token or messaging not init)`);
-              }
-            } catch (fcmErr) {
-              logPreferred(`[FAMILY] FCM error — ${fcmErr.message}`);
-            }
-          })();
+          // One push for the whole visit, about its first booking.
+          _notifyPreferredAssignment(techId, createdBookings[0]?.bookingId, createdBookings.length)
+            .then((r) => logPreferred(`[FAMILY] push ${r.sent ? 'sent ✅' : `skipped (${r.reason})`}`))
+            .catch((e) => logPreferred(`[FAMILY] push error — ${e.message}`));
         } catch (assignErr) {
           logPreferred(`[FAMILY] Assignment error — ${assignErr.message}`);
           blog(`⚠️  Preferred technician assign failed (family) — ${assignErr.message}`);
@@ -3205,6 +3297,13 @@ exports.createFamilyBooking = async (req, res) => {
 // Reads booking + patient data from DB, then fires the existing dispatch engine
 // via triggerScheduledDispatch — same path the cron scheduler uses.
 // Protected by adminAuth middleware (HMAC-SHA256 shared secret).
+// Who on the admin side started a dispatch: the panel may send its user's id
+// (adminUserId / changedBy / createdBy); otherwise just "admin".
+function _adminActor(req) {
+  const id = parseInt(req.body?.adminUserId ?? req.body?.changedBy ?? req.body?.createdBy, 10);
+  return Number.isInteger(id) && id > 0 ? `admin:${id}` : 'admin';
+}
+
 exports.dispatchBooking = async (req, res) => {
   const bid = parseInt(req.params.bookingId, 10);
   console.log(`\n📡 [DISPATCH-API] ── incoming ── bookingId=${bid || 'INVALID'}  ip=${req.ip}`);
@@ -3291,6 +3390,8 @@ exports.dispatchBooking = async (req, res) => {
       slotId:          row.slot_id    ?? null,
       slotLabel:       null,
       appointmentTime: slotTime,
+      trigger:         'admin_dispatch',
+      triggeredBy:     _adminActor(req),
     }, _io);
 
     res.json({ success: true, message: 'Dispatch started', bookingId: bid });
@@ -3501,6 +3602,8 @@ exports.createAdminBooking = async (req, res) => {
         slotId:          dispRow?.slot_id    ?? null,
         slotLabel:       null,
         appointmentTime: slotTime,
+        trigger:         'admin_create',
+        triggeredBy:     _adminActor(req),
       }, _io);
 
       dispatched = true;
@@ -3760,6 +3863,8 @@ exports.rescheduleBooking = async (req, res) => {
         notifyTitle:  'Booking Rescheduled',
         notifyBody:   `Booking ${refLabelOf(booking) ?? ''} was rescheduled by the customer to ${collectionDate} at ${newSlot.slot_label}. You are no longer assigned — it will be re-dispatched.`,
         notifyType:   'booking_unassigned',
+        trigger:      'customer_reschedule',
+        triggeredBy:  `customer:${req.user?.user_id ?? '-'}`,
       });
     }
 

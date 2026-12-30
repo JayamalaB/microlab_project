@@ -136,7 +136,7 @@ describe('cancelling', () => {
     wire({ row: booking({ visit_group_id: 'VG-1' }), stillInUse: true, nextMember: { booking_id: 901 } });
     stopDispatch.mockReturnValue(true);
     await cancel();
-    expect(redispatchBooking).toHaveBeenCalledWith(901, { reason: 'member_cancelled' });
+    expect(redispatchBooking).toHaveBeenCalledWith(901, { reason: 'member_cancelled', triggeredBy: expect.stringMatching(/^customer:/) });
   });
 
   test('no search running means no new search', async () => {

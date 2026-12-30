@@ -116,6 +116,8 @@ module.exports = function initDispatchScheduler(io) {
             slotId:          row.slot_id      ?? null,
             slotLabel:       null,
             appointmentTime: slotTime,
+            trigger:         'scheduled',
+            triggeredBy:     'system',
           }, io);
         } catch (err) {
           // Hand it back, so the next tick tries again and the rest of this

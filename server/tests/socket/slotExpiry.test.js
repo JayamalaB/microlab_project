@@ -156,6 +156,7 @@ describe('no dispatch once the slot has started', () => {
     const sqls = db.execute.mock.calls.map(([s]) => s);
     expect(sqls.some((s) => /INSERT INTO ip_technician_collection/.test(s))).toBe(false);
     expect(sqls.some((s) => /UPDATE ip_bookings\s+SET status = 'assigned'/.test(s))).toBe(false);
+    expect(sqls.some((s) => /ip_booking_assign_history/.test(s))).toBe(false); // refused: no history
     expect(sqls.some((s) => /UPDATE ip_booking_requests SET request_status = 'expired'/.test(s))).toBe(true);
     expect(tech.emitted).toContainEqual(['booking_cancelled', { bookingId: 74007 }]);
     expect(sent).toContainEqual(['74007', 'booking_timeout', { bookingId: 74007, reason: 'slot_passed' }]);
@@ -173,6 +174,10 @@ describe('no dispatch once the slot has started', () => {
     const sqls = db.execute.mock.calls.map(([s]) => s);
     expect(sqls.some((s) => /INSERT INTO ip_technician_collection/.test(s))).toBe(true);
     expect(tech.emitted).not.toContainEqual(['booking_cancelled', { bookingId: 74008 }]);
+    // Assignment history: one 'accept' row, changed_by = the technician's login user.
+    const hist = db.execute.mock.calls.filter(([s]) => /INSERT INTO ip_booking_assign_history/.test(s));
+    expect(hist).toHaveLength(1);
+    expect(hist[0][1]).toEqual([4401, 'Tech 4401', 'Accepted via dispatch (technician mobile app)', 'accept', null, 4401, 'technician', 74008, 4401]);
     bookingSocket.freeTechnician(4401, 74008);
   });
 

@@ -30,6 +30,7 @@ const { slotAtBranchSql, slotAtBranchParams } = require('../services/slotBranche
 const dispatchDistance = require('../services/dispatchDistance');
 const userSessions = require('../services/userSessions');
 const serviceCharge = require('../services/serviceCharge');
+const assignHistory = require('../services/assignHistory');
 const {
   findEligibleBranches,
   technicianActiveSlots,
@@ -60,6 +61,52 @@ function dlog(bookingId, tag, details = '') {
   process.stdout.write(line);
   fs.appendFileSync(DISPATCH_LOG, line, 'utf8');
   dbLogger.logDispatchEvent(bookingId, tag, details);
+}
+
+// ── Who started a search, and how it ended (ip_dispatch_logs) ──────────────
+// Every dispatch call is recorded with its trigger and caller:
+//   DISPATCH_START   trigger=<what> by=<role:id>   — a search really began
+//   DISPATCH_END     outcome=<how>                 — that search finished
+//   DISPATCH_SKIPPED trigger=<what> by=<role:id> reason=<why> — call refused
+// trigger: customer_app | scheduled | app_did_not_start | admin_create |
+//   admin_dispatch | technician_cancel | customer_reschedule |
+//   member_cancelled | server_restart
+// by: customer:<user_id> | technician:<technician_id> | admin[:<id>] | system
+// Restart recovery resumes a booking only when its latest START/END row is a
+// START (the search was really running when the server stopped).
+const openRuns = new Map(); // bookingId → "trigger=… by=…" of the running search
+
+function _who(socket, data = {}) {
+  let by = data.triggeredBy;
+  if (!by) {
+    if (socket?.isVirtual) by = 'system';
+    else {
+      const u = socket?.data?.user;
+      const id = u ? (u.user_id ?? u.userId) : null;
+      by = u?.role === 'technician' ? `technician:${u.id ?? id ?? '-'}` : `customer:${id ?? '-'}`;
+    }
+  }
+  const trigger = data.trigger ?? (socket?.isVirtual ? 'server' : 'customer_app');
+  return `trigger=${trigger} by=${by}`;
+}
+
+function _runSkipped(bookingId, who, reason) {
+  if (bookingId != null) dlog(bookingId, 'DISPATCH_SKIPPED', `${who} reason=${reason}`);
+}
+
+function _runStart(bookingId, who) {
+  if (bookingId == null || openRuns.has(bookingId)) return;
+  openRuns.set(bookingId, who);
+  dlog(bookingId, 'DISPATCH_START', who);
+}
+
+// Logged once per search. force: write it even when this process did not start
+// the search (e.g. an accept arriving after a restart).
+function _runEnd(bookingId, outcome, { force = false } = {}) {
+  if (bookingId == null) return;
+  if (!openRuns.has(bookingId) && !force) return;
+  openRuns.delete(bookingId);
+  dlog(bookingId, 'DISPATCH_END', `outcome=${outcome}`);
 }
 
 // "06:30:00" → "6:30 AM"
@@ -308,7 +355,8 @@ async function _saveChosenTime(bookingId, { branchId, slotId, appointmentTime })
 // Returns whether a search was actually running.
 // keepRoom: the booking goes on (e.g. admin assigned a technician), so the
 // customer's room — tracking and notifications — stays.
-function _stopDispatch(io, bookingId, { keepRoom = false } = {}) {
+function _stopDispatch(io, bookingId, { keepRoom = false, outcome = 'stopped' } = {}) {
+  _runEnd(bookingId, outcome);
   const dispatch = dispatchQueues.get(bookingId);
   if (dispatch) {
     clearTimeout(dispatch.handle); // stop the 40s retry timer immediately
@@ -1014,13 +1062,13 @@ async function _dispatchAttempt(io, bookingId) {
     // Quiet stop: no "no technician" to the customer, the request row is
     // left as written (e.g. the admin's "accepted"), and the customer's room
     // stays for tracking.
-    _stopDispatch(io, bookingId, { keepRoom: true });
+    _stopDispatch(io, bookingId, { keepRoom: true, outcome: `stopped_held tech=${h.technicianId}` });
     dlog(bookingId, 'ALREADY_HELD',
       `tech ${h.technicianId}${h.technicianName ? ` (${h.technicianName})` : ''} holds this booking -> search stopped`);
     return;
   }
   if (dbState?.cancelled) {
-    _stopDispatch(io, bookingId);
+    _stopDispatch(io, bookingId, { outcome: 'cancelled' });
     dlog(bookingId, 'SEARCH_STOPPED', 'booking cancelled/deleted in DB -> search stopped');
     return;
   }
@@ -1028,7 +1076,7 @@ async function _dispatchAttempt(io, bookingId) {
   // offers. The booking stays pending for the admin.
   if (dbState?.expired) {
     _notifyPatient(io, bookingId, 'booking_timeout', { bookingId, reason: 'slot_passed' }); // needs the room
-    _stopDispatch(io, bookingId);
+    _stopDispatch(io, bookingId, { outcome: 'slot_passed' });
     _logSlotPassed(bookingId, dbState.expired, 'search stopped');
     return;
   }
@@ -1222,6 +1270,7 @@ async function _dispatchAttempt(io, bookingId) {
         // All slot-matched techs exhausted → tell patient to choose another slot.
         // Generic exhaustion → booking_timeout.
         dlog(bookingId, 'ALL_EXHAUSTED', `tried=[${[...dispatch.triedIds].join(',')}] slot=${dispatch.slotId ?? 'none'}`);
+        _runEnd(bookingId, `exhausted tried=[${[...dispatch.triedIds].join(',')}]`);
         dispatchQueues.delete(bookingId);
         if (dispatch.slotId != null) {
           dlog(bookingId, 'SLOT_EXHAUSTED', `slot=${dispatch.slotId} -> emitting slot_no_availability`);
@@ -1778,10 +1827,13 @@ function _logSlotPassed(bookingId, s, where) {
 }
 
 async function _handleBookingRequest(io, socket, data = {}) {
+  const who = _who(socket, data);
+  data = { ...data, _who: who };
   try {
     // An accepted booking is never moved to another time from here.
     if (acceptedBookings.has(data.bookingId)) {
       dlog(data.bookingId, 'ALREADY_ASSIGNED', 'booking already accepted -> request ignored');
+      _runSkipped(data.bookingId, who, 'already_accepted');
       return;
     }
     // Same, from the DB: assigned by admin, or accepted before a restart.
@@ -1789,6 +1841,7 @@ async function _handleBookingRequest(io, socket, data = {}) {
     if (holder) {
       dlog(data.bookingId, 'ALREADY_HELD',
         `tech ${holder.technicianId}${holder.technicianName ? ` (${holder.technicianName})` : ''} holds this booking -> dispatch not started`);
+      _runSkipped(data.bookingId, who, `held tech=${holder.technicianId}`);
       return;
     }
     if (data.slotChanged && data.slotId != null && !dispatchQueues.has(data.bookingId)) {
@@ -1801,6 +1854,7 @@ async function _handleBookingRequest(io, socket, data = {}) {
       const slot = await _bookingSlotExpiry(data.bookingId);
       if (slot.expired) {
         _logSlotPassed(data.bookingId, slot, 'dispatch not started');
+        _runSkipped(data.bookingId, who, 'slot_passed');
         socket.emit('booking_timeout', { bookingId: data.bookingId, reason: 'slot_passed' });
         return;
       }
@@ -1808,7 +1862,10 @@ async function _handleBookingRequest(io, socket, data = {}) {
     await _runBookingRequest(io, socket, data);
   } catch (e) {
     // A leaked claim would block every later dispatch of this booking.
-    if (dispatchQueues.get(data.bookingId)?._claiming) dispatchQueues.delete(data.bookingId);
+    if (dispatchQueues.get(data.bookingId)?._claiming) {
+      dispatchQueues.delete(data.bookingId);
+      _runEnd(data.bookingId, 'error');
+    }
     throw e;
   }
 }
@@ -1896,6 +1953,7 @@ async function _runBookingRequest(io, socket, data = {}) {
     slotId          = null,
     slotLabel       = null,
     appointmentTime = null, // "HH:MM" — exact time within slot
+    _who: who = 'trigger=? by=?',
     excludeTechnicianId = null, // set when re-dispatching after a technician-initiated cancel — that technician just said they can't do this job, so this one dispatch cycle must not re-offer it straight back to them
   } = data;
   // The branch this dispatch starts from. A redispatch is moved back to the
@@ -1903,10 +1961,11 @@ async function _runBookingRequest(io, socket, data = {}) {
   let branchId   = requestedBranchId;
   let branchName = requestedBranchName;
 
-  dlog(bookingId, 'REQUEST', `patient=${patientName} branch=${branchId} slot=${slotId ?? 'none'}${appointmentTime ? '@' + appointmentTime : ''} type=${bookingType}`);
+  dlog(bookingId, 'REQUEST', `${who} | patient=${patientName} branch=${branchId} slot=${slotId ?? 'none'}${appointmentTime ? '@' + appointmentTime : ''} type=${bookingType}`);
 
   if (!bookingId || !patientId) {
     dlog(bookingId, 'GUARD_FAILED', `missing bookingId or patientId (patientId=${patientId})`);
+    _runSkipped(bookingId, who, 'missing_patient');
     console.warn('booking_request: missing bookingId or patientId',
       { bookingId, patientId });
     return;
@@ -1930,6 +1989,7 @@ async function _runBookingRequest(io, socket, data = {}) {
       dlog(bookingId, 'DEFERRED', `booking_date=${bDate} is future (today=${todayIST}) -> cron scheduler`);
       log('📅', 'SCHEDULED_DEFER', bookingId,
         `booking_date=${bDate} is future — dispatch deferred to cron`);
+      _runSkipped(bookingId, who, `future_date ${bDate}`);
       socket.emit('booking_scheduled', { bookingId });
       return;
     }
@@ -1946,6 +2006,7 @@ async function _runBookingRequest(io, socket, data = {}) {
   if (await _bookingAlreadyTaken(bookingId)) {
     dlog(bookingId, 'ALREADY_ASSIGNED', 'booking already has a technician -> dispatch not started');
     log('🛑', 'DISPATCH_SKIPPED_ASSIGNED', bookingId, 'already accepted / assigned — no new search');
+    _runSkipped(bookingId, who, 'already_assigned');
     return;
   }
 
@@ -1982,6 +2043,7 @@ async function _runBookingRequest(io, socket, data = {}) {
   if (dispatchQueues.has(bookingId)) {
     log('⚠️', 'DUPLICATE_REQUEST', bookingId,
       `patient=${patientId} — dispatch already running`);
+    _runSkipped(bookingId, who, 'already_running');
     return;
   }
 
@@ -2009,6 +2071,7 @@ async function _runBookingRequest(io, socket, data = {}) {
     bookingData: null, queue: [], techIdx: 0, attemptNum: 1, handle: null,
     triedIds: new Set(), bookingType, _claiming: true,
   });
+  _runStart(bookingId, who);
 
   // Customer → branch distances: the original branch (saved on first
   // dispatch, kept through every redispatch) and its distance. Every dispatch
@@ -2111,6 +2174,7 @@ async function _runBookingRequest(io, socket, data = {}) {
         const assigned = await _trySlotBasedAssign(io, socket, slotCtx);
         if (!assigned) {
           dispatchQueues.delete(bookingId); // release the synchronous claim above — nobody was ever actually dispatched to
+          _runEnd(bookingId, 'no_technician_online');
           socket.emit('booking_timeout', { bookingId });
           log('⏰', 'BOOKING_TIMEOUT', bookingId, 'no actors online & no slot match');
         }
@@ -2119,6 +2183,7 @@ async function _runBookingRequest(io, socket, data = {}) {
     } else {
       // Transport has no FCM or slot fallback
       dispatchQueues.delete(bookingId); // release the synchronous claim above
+      _runEnd(bookingId, 'no_driver_online');
       socket.emit('booking_timeout', { bookingId });
       log('⏰', 'BOOKING_TIMEOUT', bookingId, 'no drivers online');
       return;
@@ -2189,6 +2254,7 @@ async function _runBookingRequest(io, socket, data = {}) {
       const assigned = await _trySlotBasedAssign(io, socket, slotCtx);
       if (!assigned) {
         dispatchQueues.delete(bookingId); // release the synchronous claim above
+        _runEnd(bookingId, 'all_busy');
         socket.emit('booking_timeout', { bookingId });
         log('⏰', 'BOOKING_TIMEOUT', bookingId, 'all actors busy & no slot match');
       }
@@ -2289,6 +2355,7 @@ async function _runBookingRequest(io, socket, data = {}) {
             const assigned = await _trySlotBasedAssign(io, socket, slotCtx);
             if (!assigned) {
               dispatchQueues.delete(bookingId); // release the synchronous claim above
+              _runEnd(bookingId, 'slot_all_busy');
               // _trySlotBasedAssign found nothing and didn't emit; we notify here.
               await _notifySlotNoAvailability(io, bookingId, slotId, branchId, bookingDate, appointmentTime);
             }
@@ -2750,6 +2817,7 @@ module.exports = function bookingSocket(io, socket) {
             if (running && !running._claiming) {
               if (running.handle) clearTimeout(running.handle);
               dispatchQueues.delete(bookingId);
+              _runEnd(bookingId, `accepted_again tech=${technicianId}`);
               dlog(bookingId, 'REPEAT_SEARCH_STOPPED', `holder ${who} accepted again -> search stopped`);
             }
             socket.emit('booking_cancelled', { bookingId });
@@ -2812,7 +2880,7 @@ module.exports = function bookingSocket(io, socket) {
         const running = dispatchQueues.get(bookingId);
         if (running && !running._claiming) {
           _notifyPatient(io, bookingId, 'booking_timeout', { bookingId, reason: 'slot_passed' });
-          _stopDispatch(io, bookingId);
+          _stopDispatch(io, bookingId, { outcome: 'slot_passed' });
         }
         _logSlotPassed(bookingId, slot, 'accept refused');
         return;
@@ -2863,6 +2931,7 @@ module.exports = function bookingSocket(io, socket) {
         if (running && !running._claiming) {
           if (running.handle) clearTimeout(running.handle);
           dispatchQueues.delete(bookingId);
+          _runEnd(bookingId, `stopped_held tech=${holder.technicianId}`);
           dlog(bookingId, 'SEARCH_STOPPED', `held by tech ${holder.technicianId}`);
         }
         dbRun(
@@ -2883,6 +2952,7 @@ module.exports = function bookingSocket(io, socket) {
     const appointmentTime = dispatch?.appointmentTime ?? null;
     const dispatchSlotId  = dispatch?.slotId         ?? null; // needed by Phase 1 slot recording
     dispatchQueues.delete(bookingId);
+    _runEnd(bookingId, `accepted tech=${actorId}`, { force: true });
 
     const actorMap   = bookingType === 'transport' ? onlineDrivers : onlineTechnicians;
     const actorEntry = actorMap.get(actorId);
@@ -2933,6 +3003,10 @@ module.exports = function bookingSocket(io, socket) {
       ).then(([r]) => {
         log('💾', 'TCB_CREATED', bookingId,
           `tech=${actorName} rows=${r.affectedRows}`);
+        // Assignment history: 'accept', by the technician (their login user).
+        assignHistory.logAssigned([bookingId], {
+          technicianId: actorId, technicianName: actorName, source: assignHistory.SOURCES.ACCEPT,
+        });
         // Mirror the technician-side status into ip_patient_bookings for
         // this booking (see plan: technician collection_status sync).
         dbRun(
@@ -2995,6 +3069,17 @@ module.exports = function bookingSocket(io, socket) {
             );
             log('💾', 'TCB_SIBLING_CASCADE', bookingId,
               `visit_group=${vgId} tech=${actorName}`);
+            // History for the other members this technician now holds.
+            const [held] = await db.execute(
+              `SELECT tc.booking_id FROM ip_technician_collection tc
+               JOIN ip_bookings b ON b.booking_id = tc.booking_id
+               WHERE b.visit_group_id = ? AND tc.booking_id != ? AND tc.technician_id = ?
+                 AND tc.collection_status <> 'cancelled'`,
+              [vgId, bookingId, actorId]
+            );
+            assignHistory.logAssigned((held ?? []).map((h) => h.booking_id), {
+              technicianId: actorId, technicianName: actorName, source: assignHistory.SOURCES.ACCEPT,
+            });
           } catch (e) {
             console.error(`❌ [TCB SIBLING CASCADE FAILED] booking=${bookingId}: ${e.message}`);
           }
@@ -3890,7 +3975,7 @@ module.exports = function bookingSocket(io, socket) {
     if (!bookingId) return;
 
     log('🚫', 'PATIENT_CANCEL_SEARCH', bookingId);
-    _stopDispatch(io, bookingId);
+    _stopDispatch(io, bookingId, { outcome: 'customer_cancelled_search' });
   });
 
   // ── Stale-notification guard ──────────────────────────────────────────────────
@@ -4089,10 +4174,10 @@ module.exports.refreshTechnicianBranches = async function (technicianId, default
 };
 
 module.exports.freeTechnician = _freeTechnician;
-module.exports.stopDispatch =(bookingId) => (_io ? _stopDispatch(_io, bookingId) : false);
+module.exports.stopDispatch =(bookingId, outcome = 'stopped') => (_io ? _stopDispatch(_io, bookingId, { outcome }) : false);
 // Ends a running search because a technician now holds the booking (admin
 // assign). The customer's room stays: the booking goes on.
-module.exports.endSearch = (bookingId) => (_io ? _stopDispatch(_io, bookingId, { keepRoom: true }) : false);
+module.exports.endSearch = (bookingId, outcome = 'admin_assigned') => (_io ? _stopDispatch(_io, bookingId, { keepRoom: true, outcome }) : false);
 // Decline from the notification without opening the app (REST).
 module.exports.declineOffer = (bookingId, technicianId, opts) =>
   (_io ? _declineOffer(_io, bookingId, technicianId, opts) : Promise.resolve({ found: false, moved: false }));
@@ -4144,6 +4229,8 @@ module.exports.unassignAndRedispatch = async function({
   // reassignment untouched.
   technicianCancelReason = null,
   technicianCancelNote = null,
+  trigger = null,      // e.g. technician_cancel / customer_reschedule
+  triggeredBy = null,  // e.g. technician:6 / customer:231
 }) {
   try {
     // The technician app's own push token (services/userSessions.js).
@@ -4213,12 +4300,19 @@ module.exports.unassignAndRedispatch = async function({
 
   await module.exports.redispatchBooking(bookingId, {
     excludeTechnicianId: excludeFromRedispatch ? technicianId : null,
-    reason: notifyType,
+    reason: trigger ?? notifyType,
+    triggeredBy,
   });
 };
 
+// redispatchBooking reason → the trigger recorded in DISPATCH_START.
+const _REDISPATCH_TRIGGERS = Object.freeze({
+  app_did_not_start_dispatch: 'app_did_not_start',
+  booking_unassigned:         'unassigned',
+});
+
 // Starts dispatch for a booking again, loading everything it needs from the DB.
-module.exports.redispatchBooking = async function(bookingId, { excludeTechnicianId = null, reason = 'redispatch' } = {}) {
+module.exports.redispatchBooking = async function(bookingId, { excludeTechnicianId = null, reason = 'redispatch', triggeredBy = 'system' } = {}) {
   if (!_io) {
     log('⚠️', 'REDISPATCH_SKIPPED', bookingId, 'io not available');
     return;
@@ -4258,6 +4352,8 @@ module.exports.redispatchBooking = async function(bookingId, { excludeTechnician
         slotLabel:       null,
         appointmentTime: dispSlotTime,
         excludeTechnicianId,
+        trigger:         _REDISPATCH_TRIGGERS[reason] ?? reason,
+        triggeredBy:     triggeredBy ?? 'system',
       });
       log('📡', 'REDISPATCH_FIRED', bookingId, `reason=${reason}`);
     }
@@ -4265,6 +4361,30 @@ module.exports.redispatchBooking = async function(bookingId, { excludeTechnician
     log('❌', 'REDISPATCH_ERROR', bookingId, dispErr.message);
   }
 };
+
+// Latest DISPATCH_START / DISPATCH_END row per booking (ip_dispatch_logs):
+// bookingId → { tag, details }. Empty on error, so recovery then behaves as
+// before (resumes).
+async function _lastRunMarks(bookingIds) {
+  const marks = new Map();
+  const ids = [...new Set(bookingIds.map(Number).filter(Boolean))];
+  if (!ids.length) return marks;
+  try {
+    const ph = ids.map(() => '?').join(',');
+    const [rows] = await db.execute(
+      `SELECT l.booking_id, l.tag, l.details
+       FROM ip_dispatch_logs l
+       JOIN (SELECT booking_id, MAX(id) AS max_id FROM ip_dispatch_logs
+             WHERE booking_id IN (${ph}) AND tag IN ('DISPATCH_START', 'DISPATCH_END')
+             GROUP BY booking_id) last ON last.max_id = l.id`,
+      ids
+    );
+    for (const r of rows ?? []) marks.set(Number(r.booking_id), { tag: r.tag, details: r.details });
+  } catch (e) {
+    console.error(`[STARTUP] dispatch run lookup failed — resuming as before: ${e.message}`);
+  }
+  return marks;
+}
 
 // ── Restart recovery for searches ───────────────────────────────────────────────
 // A running search lives only in memory, so a restart ends it. Called from
@@ -4287,9 +4407,21 @@ module.exports.recoverPendingDispatches = async function () {
                AND b2.status IN ('pending', 'confirmed') AND b2.deleted_at IS NULL))`,
     [today]
   );
+  const lastRun = await _lastRunMarks(rows.map((r) => r.booking_id));
   let skipped = 0;
+  let ended = 0;
   const due = [];
   for (const { booking_id: bookingId } of rows) {
+    // A search that had already finished (no technician — the customer was
+    // told — or stopped) is not brought back: only one still running when
+    // the server stopped is. No START/END rows yet (older bookings) → resumed
+    // as before.
+    const mark = lastRun.get(Number(bookingId));
+    if (mark?.tag === 'DISPATCH_END') {
+      ended++;
+      dlog(bookingId, 'NOT_RESUMED', `search had ended (${mark.details ?? 'outcome ?'}) -> not restarted after server restart`);
+      continue;
+    }
     const slot = await _bookingSlotExpiry(bookingId);
     if (slot.expired) {
       skipped++;
@@ -4298,7 +4430,7 @@ module.exports.recoverPendingDispatches = async function () {
       due.push(bookingId);
     }
   }
-  console.log(`[STARTUP] ${rows.length} booking(s) still need a technician — ${skipped} skipped (slot passed), restarting ${due.length}`);
+  console.log(`[STARTUP] ${rows.length} booking(s) still need a technician — ${ended} skipped (search had ended), ${skipped} skipped (slot passed), restarting ${due.length}`);
   for (const bookingId of due) {
     await module.exports.redispatchBooking(bookingId, { reason: 'server_restart' });
   }
